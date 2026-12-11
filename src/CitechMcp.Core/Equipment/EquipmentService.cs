@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using CitechMcp.Core.Backups;
 using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Seams;
@@ -2232,22 +2233,8 @@ namespace CitechMcp.Core.Equipment
         private string BackupTable(string projectName, LoadedTable loaded, string operationId, string operationTimestamp)
         {
             string backupDirectory = Path.Combine(ResolveBackupsRoot(), projectName.Trim());
-            Directory.CreateDirectory(backupDirectory);
-            string operationToken = operationId.Length >= 8 ? operationId.Substring(0, 8) : operationId;
-            string destination = Path.Combine(
-                backupDirectory,
-                loaded.ActualFileName + "." + operationTimestamp + "." + operationToken + ".bak");
-            int suffix = 2;
-            string candidate = destination;
-            while (File.Exists(candidate))
-            {
-                candidate = Path.Combine(
-                    backupDirectory,
-                    loaded.ActualFileName + "." + operationTimestamp + "." + operationToken + "-" + suffix + ".bak");
-                suffix++;
-            }
-
-            File.Copy(loaded.FilePath, candidate);
+            string candidate = SnapshotBackupStore.CopySnapshot(loaded.FilePath, backupDirectory, loaded.ActualFileName, operationId, operationTimestamp);
+            SnapshotBackupStore.PruneSource(backupDirectory, loaded.ActualFileName);
             return candidate;
         }
 

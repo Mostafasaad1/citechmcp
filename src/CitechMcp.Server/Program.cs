@@ -61,6 +61,8 @@ namespace CitechMcp.Server
             registry.Register(DeleteEquipmentTool.CreateDefinition());
             registry.Register(PackProjectTool.CreateDefinition());
             registry.Register(CompileProjectTool.CreateDefinition());
+            registry.Register(ListBackupsTool.CreateDefinition());
+            registry.Register(RestoreBackupTool.CreateDefinition());
 
             IGraphicsBuilderBridge graphicsBuilder = new GraphicsBuilderBridge(hostEnvironment, logger);
 

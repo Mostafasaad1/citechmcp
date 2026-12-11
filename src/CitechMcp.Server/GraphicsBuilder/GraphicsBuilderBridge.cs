@@ -27,7 +27,9 @@ namespace CitechMcp.Server.GraphicsBuilder
     /// (by <b>AN</b>), <see cref="ProbeGenieSchema"/> (library property
     /// enumeration — live-proven read-only; the scratch-page placement
     /// proof is deferred, see ADR), <see cref="ProjectCompile"/>,
-    /// <see cref="PackProject"/>, <see cref="DetectModalDialog"/>.
+    /// <see cref="PackProject"/>, <see cref="ReloadGraphicsPage"/> (the
+    /// page-restore reopen lane; live re-verification deferred to
+    /// hardening), <see cref="DetectModalDialog"/>.
     /// <see cref="ApplyMutation"/> and <see cref="CapturePreview"/>
     /// remain clearly <see cref="NotSupportedException"/> until the
     /// later graphics tickets prove placement/preview on a disposable
@@ -384,6 +386,45 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 EnsureAttachedOnSta(projectName);
                 InvokeOnSta(MemberProjectPackDatabase);
+                return true;
+            });
+        }
+
+        /// <summary>
+        /// Reload a <b>Graphics Page</b> from disk after its <c>.ctg</c> file
+        /// was swapped by backup restore. No <c>PageClose</c> member was
+        /// proven by the ADR 0007 spike, so the close/reopen is expressed
+        /// through the proven surface only: modal fail-fast, same-Project
+        /// attach verification, then a fresh <c>PageOpen(project, page)</c>
+        /// (re-issued even when the page is already active, so Builder
+        /// re-reads the restored file) and an active-page re-verification.
+        /// Live re-verification of the reopen-after-swap behavior is
+        /// deferred to the hardening suite.
+        /// </summary>
+        public void ReloadGraphicsPage(string projectName, string pageName)
+        {
+            RequireProjectName(projectName);
+            RequirePageName(pageName);
+            ThrowIfModalDialog();
+            RunSta<bool>("ReloadGraphicsPage", _pageTimeout, delegate
+            {
+                EnsureAttachedOnSta(projectName);
+                InvokeOnSta(MemberPageOpen, projectName, pageName);
+                string active = SafeReadPageNameOnSta();
+                if (!string.Equals(active, pageName, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ToolException(
+                        ToolErrorCode.InternalError,
+                        "Graphics Builder did not activate Page '" + pageName + "' in Project '" + projectName + "' after PageOpen reload (active page: '" + (active ?? "(none)") + "').",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "page_name", pageName },
+                            { "active_page", active }
+                        });
+                }
+
+                MarkVerified(projectName, pageName);
                 return true;
             });
         }

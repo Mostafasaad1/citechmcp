@@ -26,6 +26,7 @@ namespace CitechMcp.Tests.Fakes
             GenieSchemas = new Dictionary<string, GenieSchema>(StringComparer.OrdinalIgnoreCase);
             AppliedMutations = new List<GraphicsPageMutation>();
             PackedProjects = new List<string>();
+            ReloadedPages = new List<string>();
             CallLog = new List<string>();
             PreviewBytes = new byte[0];
             CompileReportToReturn = new CompileReport
@@ -48,6 +49,9 @@ namespace CitechMcp.Tests.Fakes
 
         public List<string> PackedProjects { get; }
 
+        /// <summary><b>Graphics Page</b> names passed to <see cref="ReloadGraphicsPage"/>, in call order.</summary>
+        public List<string> ReloadedPages { get; }
+
         public byte[] PreviewBytes { get; set; }
 
         public CompileReport CompileReportToReturn { get; set; }
@@ -66,6 +70,9 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>When set, ProjectCompile throws this after logging the attempt.</summary>
         public Exception CompileFailure { get; set; }
 
+        /// <summary>When set, ReloadGraphicsPage throws this after logging the attempt.</summary>
+        public Exception ReloadFailure { get; set; }
+
         public int PackCallCount
         {
             get { return CallLog.FindAll(entry => entry == "PackProject").Count; }
@@ -74,6 +81,11 @@ namespace CitechMcp.Tests.Fakes
         public int CompileCallCount
         {
             get { return CallLog.FindAll(entry => entry == "ProjectCompile").Count; }
+        }
+
+        public int ReloadCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "ReloadGraphicsPage").Count; }
         }
 
         public void AttachOrLaunch(string projectName)
@@ -152,6 +164,21 @@ namespace CitechMcp.Tests.Fakes
             }
 
             PackedProjects.Add(projectName);
+        }
+
+        public void ReloadGraphicsPage(string projectName, string pageName)
+        {
+            CallLog.Add("ReloadGraphicsPage");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (ReloadFailure != null)
+            {
+                throw ReloadFailure;
+            }
+
+            ActiveProject = projectName;
+            ActivePage = pageName;
+            ReloadedPages.Add(pageName);
         }
 
         private void ThrowIfModalDialog()

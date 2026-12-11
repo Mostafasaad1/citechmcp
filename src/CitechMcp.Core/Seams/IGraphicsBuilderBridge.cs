@@ -50,6 +50,17 @@ namespace CitechMcp.Core.Seams
         /// <summary>Run <b>Pack</b>: remove logically deleted records and rebuild clean indexes.</summary>
         void PackProject(string projectName);
 
+        /// <summary>
+        /// Reload the named <b>Graphics Page</b> from disk into the Builder
+        /// session (page identity is the page <c>NAME</c>, matched
+        /// case-insensitively): attach-verify the named <b>Project</b>, then
+        /// re-open the page so the in-memory page reflects the on-disk
+        /// <c>.ctg</c> file. Used by page <b>Snapshot Backup</b> restore
+        /// after the file swap; modal/project-mismatch failures propagate
+        /// with their frozen <c>builder_*</c> codes.
+        /// </summary>
+        void ReloadGraphicsPage(string projectName, string pageName);
+
         /// <summary>The blocking modal dialog currently shown by Graphics Builder, or null when none is present.</summary>
         ModalDialogInfo DetectModalDialog();
     }

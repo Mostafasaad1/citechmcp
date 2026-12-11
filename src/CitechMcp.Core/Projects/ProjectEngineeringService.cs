@@ -6,6 +6,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using CitechMcp.Core.Backups;
 using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Seams;
@@ -1924,22 +1925,8 @@ namespace CitechMcp.Core.Projects
         private string BackupFile(string backupKey, string sourceFilePath, string actualFileName, string operationId, string operationTimestamp)
         {
             string backupDirectory = Path.Combine(ResolveBackupsRoot(), backupKey.Trim());
-            Directory.CreateDirectory(backupDirectory);
-            string operationToken = operationId.Length >= 8 ? operationId.Substring(0, 8) : operationId;
-            string destination = Path.Combine(
-                backupDirectory,
-                actualFileName + "." + operationTimestamp + "." + operationToken + ".bak");
-            int suffix = 2;
-            string candidate = destination;
-            while (File.Exists(candidate))
-            {
-                candidate = Path.Combine(
-                    backupDirectory,
-                    actualFileName + "." + operationTimestamp + "." + operationToken + "-" + suffix + ".bak");
-                suffix++;
-            }
-
-            File.Copy(sourceFilePath, candidate);
+            string candidate = SnapshotBackupStore.CopySnapshot(sourceFilePath, backupDirectory, actualFileName, operationId, operationTimestamp);
+            SnapshotBackupStore.PruneSource(backupDirectory, actualFileName);
             return candidate;
         }
 

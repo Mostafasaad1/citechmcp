@@ -298,6 +298,41 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void ReloadGraphicsPageReopensPageInVerifiedProject()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            string active = "Home";
+            _invoker.On("PageName", delegate { return new ComInvocationResult(active, null); });
+            _invoker.On("PageOpen", delegate(object[] args)
+            {
+                active = (string)args[1];
+                return new ComInvocationResult(null, null);
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                // Even though Home is already active, reload must re-issue
+                // PageOpen so Builder re-reads the restored .ctg from disk.
+                bridge.ReloadGraphicsPage("qq", "Home");
+
+                Assert.Equal(1, _invoker.CallCount("PageOpen"));
+                Assert.True(bridge.VerifyActivePage("qq", "Home"));
+            }
+        }
+
+        [Fact]
+        public void ReloadGraphicsPageOnWrongProjectFailsMismatchWithoutPageOpen()
+        {
+            _invoker.OnReturns("ProjectSelected", "Example");
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                ToolException ex = Assert.Throws<ToolException>(() => bridge.ReloadGraphicsPage("qq", "Home"));
+                Assert.Equal("builder_project_mismatch", ex.Code.ToWireString());
+                Assert.Equal(0, _invoker.CallCount("PageOpen"));
+            }
+        }
+
+        [Fact]
         public void MutationAndPreviewAreClearlyNotSupportedYet()
         {
             using (GraphicsBuilderBridge bridge = CreateBridge())

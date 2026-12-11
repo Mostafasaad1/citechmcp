@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using CitechMcp.Core.Backups;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
@@ -345,7 +346,6 @@ namespace CitechMcp.Core.Build
                 OperationId = Guid.NewGuid().ToString("N")
             };
             string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
-            string operationToken = snapshot.OperationId.Length >= 8 ? snapshot.OperationId.Substring(0, 8) : snapshot.OperationId;
 
             List<string> dbfFiles = Directory.GetFiles(projectDirectory)
                 .Where(file => string.Equals(Path.GetExtension(file), ".dbf", StringComparison.OrdinalIgnoreCase))
@@ -359,23 +359,12 @@ namespace CitechMcp.Core.Build
             foreach (string file in dbfFiles)
             {
                 string actualFileName = Path.GetFileName(file);
-                string destination = Path.Combine(
-                    backupDirectory,
-                    actualFileName + "." + operationTimestamp + "." + operationToken + ".bak");
-                int suffix = 2;
-                string candidate = destination;
-                while (File.Exists(candidate))
-                {
-                    candidate = Path.Combine(
-                        backupDirectory,
-                        actualFileName + "." + operationTimestamp + "." + operationToken + "-" + suffix + ".bak");
-                    suffix++;
-                }
-
-                File.Copy(file, candidate);
+                string candidate = SnapshotBackupStore.CopySnapshot(file, backupDirectory, actualFileName, snapshot.OperationId, operationTimestamp);
                 snapshot.PackedFiles.Add(actualFileName);
                 snapshot.Backups.Add(candidate);
             }
+
+            SnapshotBackupStore.PruneSources(backupDirectory, snapshot.PackedFiles);
 
             return snapshot;
         }
