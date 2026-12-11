@@ -536,8 +536,21 @@ namespace CitechMcp.Tests
                     "Genie placement live-unproven (discovery exhausted) — running place_symbol fallback lane.");
             }
 
+            // --- PageNew diagnosis (Phase J Part B, harness STA lane) ---
+            // Try the evidenced combos before the tool lane; stop at the
+            // first that succeeds + persists via PageSaveAs.
+            bool diagnosedCreated = _fixture.DiagnosePageNewCombos(templateStyle);
+            ToolResult createResult = null;
+            if (diagnosedCreated)
+            {
+                _output.WriteLine(
+                    "Live page created via PageNew diagnostic combo + PageSaveAs: " + PageName + ".");
+            }
+            else
+            {
+
             // --- Create Graphics Page from a real Template ---
-            ToolResult createResult = _fixture.Call("create_graphics_page", Args(
+            createResult = _fixture.Call("create_graphics_page", Args(
                 "project_name", ProjectName,
                 "page_name", PageName,
                 "template_name", templateStyle));
@@ -559,6 +572,23 @@ namespace CitechMcp.Tests
 
             _fixture.RequireBuilderOk(createResult, "create_graphics_page");
             _output.WriteLine("Live page created (template '" + templateStyle + "' attempted): " + PageName + ".");
+
+            } // end tool-create fallback (diagnostic combo did not persist)
+
+            // Phase J PlaceEx diagnosis on the just-created page
+            // (diagnostic placements discarded via PageClose).
+            if (useGenie && _fixture.DiagnosePlaceExCoordinates(genie))
+            {
+                _output.WriteLine(
+                    "PlaceEx winner: project='" + _fixture.PlaceWinnerProject + "' library='"
+                    + _fixture.PlaceWinnerLibrary + "' genieOrSymbol=" + _fixture.PlaceWinnerGenieOrSymbol + ".");
+                genie.LibraryProjectName = _fixture.PlaceWinnerProject;
+                genie.Library = _fixture.PlaceWinnerLibrary;
+            }
+            else if (useGenie)
+            {
+                _output.WriteLine("PlaceEx diagnostics: no combo placed; tool mutate will record its own failure.");
+            }
 
             // --- Mutate: place Genie (or Symbol fallback) + rectangle +
             // ellipse, then set_properties on the rectangle and delete
@@ -612,10 +642,27 @@ namespace CitechMcp.Tests
                 "operations", new List<object>
                 {
                     Op("kind", "set_properties", "an", rectangleAn,
-                        "properties", new Dictionary<string, object> { { "fill_color", 5 } }),
+                        "properties", new Dictionary<string, object>
+                        {
+                            { "fill_color", 5 },
+                            { "visibility", KeptTag },
+                            { "display_value", KeptTag }
+                        }),
+                    Op("kind", "set_properties", "an", genieAn,
+                        "properties", new Dictionary<string, object>
+                        {
+                            { "display_value", "NoSuchTag_Live17" }
+                        }),
                     Op("kind", "delete_objects", "ans", new List<object> { ellipseAn })
                 }));
-            _fixture.RequireBuilderOk(batch2, "mutate_graphics_page(set_properties+delete)");
+            Dictionary<string, object> batch2Data = _fixture.RequireBuilderOk(batch2, "mutate_graphics_page(set_properties+delete)");
+            List<object> wiringWarnings = Assert.IsType<List<object>>(batch2Data["warnings"]);
+            _output.WriteLine(
+                "Live wiring warnings: " + wiringWarnings.Count + " (unresolved-reference op must warn, non-blocking).");
+            Assert.Contains(wiringWarnings, w =>
+                Convert.ToString(w).IndexOf("NoSuchTag_Live17", StringComparison.Ordinal) >= 0
+                || (w is Dictionary<string, object> dict
+                    && dict.Values.Any(v => Convert.ToString(v).IndexOf("NoSuchTag_Live17", StringComparison.Ordinal) >= 0)));
 
             // --- Inspect: live AN enumeration proof + scratch-fidelity
             // record (ticket #4/#14 deferral). The bridge DTO carries
@@ -1853,6 +1900,7 @@ namespace CitechMcp.Tests
                             "G4");
                         VerifyProductionStamp();
                         CopyLibrariesIntoOwnProject();
+                        AppendExampleIncludeRow();
                         break;
 
                     case RegistryVariant.RegisteredExampleOnlyG4b:
@@ -1862,6 +1910,7 @@ namespace CitechMcp.Tests
                             "G4b");
                         VerifyProductionStamp();
                         CopyLibrariesIntoOwnProject();
+                        AppendExampleIncludeRow();
                         RemoveTabIncludeRowFromOwnProject();
                         break;
 
@@ -2266,6 +2315,146 @@ namespace CitechMcp.Tests
                 _output.WriteLine(
                     "G3 removed Tab_Style_Include row from own INCLUDE.DBF (temp copy): records "
                     + before + " -> " + table.Records.Count + ".");
+            }
+
+            /// <summary>
+            /// Phase J: append an `Example` include row to the temp
+            /// project's own INCLUDE.DBF (Core engine, temp copy only)
+            /// so Builder's include chain resolves the hunted Genie's
+            /// source project (production `create_project` clones the
+            /// starter's own include list, which lacks Example).
+            /// </summary>
+            private void AppendExampleIncludeRow()
+            {
+                string includePath = Directory.GetFiles(_projectDirectory)
+                    .FirstOrDefault(f => string.Equals(
+                        Path.GetFileName(f), "INCLUDE.DBF", StringComparison.OrdinalIgnoreCase));
+                Assert.True(includePath != null, "INCLUDE.DBF not found in temp project: " + _projectDirectory);
+                DbfTableFile table = DbfTableFile.ReadFromFile(includePath);
+                bool present = table.Records.Any(record => !record.IsDeleted
+                    && string.Equals(
+                        Convert.ToString(record.Values["NAME"]).Trim(), "Example", StringComparison.OrdinalIgnoreCase));
+                if (present)
+                {
+                    _output.WriteLine("G4: Example include row already present; not appended.");
+                    return;
+                }
+
+                byte[] raw = table.CreateBlankRecordBytes();
+                DbfFieldDefinition nameField = table.FindField("NAME");
+                Assert.True(nameField != null, "INCLUDE.DBF has no NAME field for Example append.");
+                table.ApplyFieldValue(raw, nameField, "Example");
+                table.Records.Add(new DbfRecord(table.Records.Count, false, raw, table.DecodeRecord(raw)));
+                File.WriteAllBytes(includePath, table.ToBytes());
+                string ndx = Path.ChangeExtension(includePath, ".NDX");
+                if (File.Exists(ndx))
+                {
+                    File.Delete(ndx);
+                }
+
+                _output.WriteLine("G4 appended Example include row to own INCLUDE.DBF (temp copy).");
+            }
+
+            /// <summary>Winning PlaceEx coordinates from DiagnosePlaceExCoordinates (null when none).</summary>
+            public string PlaceWinnerProject { get; private set; }
+            public string PlaceWinnerLibrary { get; private set; }
+            public short PlaceWinnerGenieOrSymbol { get; private set; }
+
+            /// <summary>
+            /// Phase J PlaceEx diagnosis (harness STA lane): try the
+            /// evidenced coordinate sets for placing the chosen Genie
+            /// on the just-created page, discarding each diagnostic
+            /// placement via PageClose + PageOpen restore. Records the
+            /// first winner's coordinates for the tool mutate attempt.
+            /// </summary>
+            public bool DiagnosePlaceExCoordinates(GenieChoice genie)
+            {
+                if (genie == null)
+                {
+                    return false;
+                }
+
+                string sourceProject = !string.IsNullOrEmpty(genie.LibraryProjectName)
+                    ? genie.LibraryProjectName
+                    : (string.IsNullOrEmpty(HuntSourceProject) ? ProjectName : HuntSourceProject);
+                var combos = new[]
+                {
+                    Tuple.Create("source-genie1", new object[] { sourceProject, genie.Library, genie.Name, (short)1, true, (short)120, (short)120 }),
+                    Tuple.Create("source-auto0", new object[] { sourceProject, genie.Library, genie.Name, (short)0, true, (short)120, (short)120 }),
+                    Tuple.Create("own-genie1", new object[] { ProjectName, genie.Library, genie.Name, (short)1, true, (short)120, (short)120 })
+                };
+                foreach (Tuple<string, object[]> combo in combos)
+                {
+                    string outcome = TryPlaceExCombo(combo.Item2);
+                    _output.WriteLine("PlaceEx combo " + combo.Item1 + ": " + outcome + ".");
+                    if (outcome != null && outcome.StartsWith("PLACED", StringComparison.Ordinal))
+                    {
+                        PlaceWinnerProject = Convert.ToString(combo.Item2[0]);
+                        PlaceWinnerLibrary = Convert.ToString(combo.Item2[1]);
+                        PlaceWinnerGenieOrSymbol = (short)combo.Item2[3];
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            private string TryPlaceExCombo(object[] placeArgs)
+            {
+                string result = null;
+                var thread = new Thread(delegate ()
+                {
+                    object application = null;
+                    try
+                    {
+                        var invoker = new RawComDispatchInvoker();
+                        application = invoker.BindActiveApplication();
+                        try
+                        {
+                            invoker.Invoke(application, "LibraryObjectPlaceEx", placeArgs);
+                        }
+                        catch (ComInvocationException ex)
+                        {
+                            result = "PlaceEx failed HRESULT 0x" + ex.HResultCode.ToString("X8")
+                                + " (" + ex.Message + ")";
+                            return;
+                        }
+
+                        string discard;
+                        try
+                        {
+                            invoker.Invoke(application, "PageClose", null);
+                            invoker.Invoke(application, "PageOpen", new object[] { ProjectName, PageName });
+                            discard = "discarded via PageClose + page reopened";
+                        }
+                        catch (Exception ex)
+                        {
+                            discard = "discard/reopen failed: " + ex.Message;
+                        }
+
+                        result = "PLACED (" + discard + ")";
+                    }
+                    catch (Exception ex)
+                    {
+                        result = "PlaceEx combo threw " + ex.GetType().Name + ": " + ex.Message;
+                    }
+                    finally
+                    {
+                        if (application != null)
+                        {
+                            try { Marshal.ReleaseComObject(application); } catch { }
+                        }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                if (!thread.Join(TimeSpan.FromSeconds(90)))
+                {
+                    return "PlaceEx combo thread did not finish within 90s";
+                }
+
+                return result ?? "(no combo result)";
             }
 
             private void PruneTempRegistryRawBytes()
@@ -2915,6 +3104,110 @@ namespace CitechMcp.Tests
                 }
 
                 return result ?? "(no variant result)";
+            }
+
+            /// <summary>
+            /// Phase J Part B PageNew diagnosis (harness STA lane,
+            /// production bridge untouched): try the evidenced combos
+            /// in order — template `blank@HD1080` (present in the
+            /// tab_style_1.ctt strings) with Resolution=2 (help
+            /// example), then Resolution=0 (Default). Combo 3 (blank
+            /// style/template) is skipped: no `blank` template/style
+            /// for the target project is evidenced (the help example's
+            /// `blank` lives in Include/standard). Each combo records
+            /// HRESULT + EXCEPINFO text; success requires PageSaveAs
+            /// plus the `.ctg` file on disk. Stops at first success.
+            /// </summary>
+            public bool DiagnosePageNewCombos(string templateStyle)
+            {
+                _output.WriteLine(
+                    "PageNew combo3 skipped: no evidenced 'blank' template/style for target Project '"
+                    + ProjectName + "' (help example blank is Include/standard).");
+                var combos = new[]
+                {
+                    Tuple.Create("template-res2", new object[] { ProjectName, templateStyle, "blank@HD1080", (short)2, true, true }),
+                    Tuple.Create("template-res0", new object[] { ProjectName, templateStyle, "blank@HD1080", (short)0, true, true })
+                };
+                foreach (Tuple<string, object[]> combo in combos)
+                {
+                    string outcome = TryPageNewCombo(combo.Item2);
+                    bool persisted = outcome != null
+                        && outcome.StartsWith("SAVED", StringComparison.Ordinal)
+                        && PageFileExistsOnDisk();
+                    _output.WriteLine(
+                        "PageNew combo " + combo.Item1 + ": " + outcome
+                        + (persisted ? " + .ctg exists on disk -> PERSISTED" : string.Empty) + ".");
+                    if (persisted)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            private bool PageFileExistsOnDisk()
+            {
+                return Directory.Exists(_projectDirectory)
+                    && Directory.GetFiles(_projectDirectory)
+                        .Any(f => string.Equals(
+                            Path.GetFileNameWithoutExtension(f), PageName, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(Path.GetExtension(f), ".ctg", StringComparison.OrdinalIgnoreCase));
+            }
+
+            private string TryPageNewCombo(object[] pageNewArgs)
+            {
+                string result = null;
+                var thread = new Thread(delegate ()
+                {
+                    object application = null;
+                    try
+                    {
+                        var invoker = new RawComDispatchInvoker();
+                        application = invoker.BindActiveApplication();
+                        try
+                        {
+                            invoker.Invoke(application, "PageNew", pageNewArgs);
+                        }
+                        catch (ComInvocationException ex)
+                        {
+                            result = "PageNew failed HRESULT 0x" + ex.HResultCode.ToString("X8")
+                                + " (" + ex.Message + ")";
+                            return;
+                        }
+
+                        try
+                        {
+                            invoker.Invoke(application, "PageSaveAs", new object[] { ProjectName, PageName });
+                            result = "SAVED (PageNew+PageSaveAs returned)";
+                        }
+                        catch (ComInvocationException ex)
+                        {
+                            result = "PageNew ok; PageSaveAs failed HRESULT 0x" + ex.HResultCode.ToString("X8")
+                                + " (" + ex.Message + ")";
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        result = "PageNew combo threw " + ex.GetType().Name + ": " + ex.Message;
+                    }
+                    finally
+                    {
+                        if (application != null)
+                        {
+                            try { Marshal.ReleaseComObject(application); } catch { }
+                        }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                if (!thread.Join(TimeSpan.FromSeconds(90)))
+                {
+                    return "PageNew combo thread did not finish within 90s";
+                }
+
+                return result ?? "(no combo result)";
             }
 
             /// <summary>

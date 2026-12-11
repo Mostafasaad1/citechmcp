@@ -676,7 +676,7 @@ namespace CitechMcp.Tests
                 Assert.Equal("Include", pageNewArgs[0]);
                 Assert.Equal("standard", pageNewArgs[1]);
                 Assert.Equal("blank@XGA", pageNewArgs[2]);
-                Assert.Equal((short)0, pageNewArgs[3]);
+                Assert.Equal((short)2, pageNewArgs[3]);
                 Assert.Equal(true, pageNewArgs[4]);
                 Assert.Equal(true, pageNewArgs[5]);
                 Assert.Equal(1, _invoker.CallCount("PageSaveAs"));

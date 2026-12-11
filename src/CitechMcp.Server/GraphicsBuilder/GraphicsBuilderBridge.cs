@@ -517,7 +517,11 @@ namespace CitechMcp.Server.GraphicsBuilder
                 else
                 {
                     string chosenTemplate = template ?? PickDefaultTemplateOnSta(templateProject, style);
-                    InvokeOnSta(MemberPageNew, templateProject, style, chosenTemplate, (short)0, true, true);
+                    // Resolution=2 (SVGA) per the PageNew help example;
+                    // live-proven ticket #17 Phase J (Resolution=0
+                    // template/blank forms threw DISP_E_EXCEPTION in
+                    // the embedded Builder).
+                    InvokeOnSta(MemberPageNew, templateProject, style, chosenTemplate, (short)2, true, true);
                 }
 
                 InvokeOnSta(MemberPageSaveAs, projectName, pageName);
