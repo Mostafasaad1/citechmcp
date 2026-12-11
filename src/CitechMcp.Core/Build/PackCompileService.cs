@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using CitechMcp.Core.Backups;
+using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
@@ -13,35 +14,26 @@ namespace CitechMcp.Core.Build
 {
     /// <summary>
     /// Service behind the <c>pack_project</c> and <c>compile_project</c>
-    /// tools (stories 23–25): explicit <b>Pack</b> and Graphics Builder
-    /// compile over the <see cref="IGraphicsBuilderBridge"/> seam, behind
-    /// the same write-guard family as the DBF tools (per-service duplication
-    /// of the lock/backup helpers, as in the existing services).
+    /// tools (ADR 0010):
     ///
-    /// Guard order for <c>pack_project</c>: <b>System Project</b> block
-    /// (<c>system_project_readonly</c>) → <b>Studio Lockout</b>
-    /// (<c>studio_lockout</c>; Pack rewrites tables/indexes, so the
-    /// DBF-write rationale applies) → per-<b>Project</b> write lock held for
-    /// the whole operation (fail-fast <c>validation_failed</c> +
-    /// <c>reason=project_write_lock_held</c>, the #5/#6 pattern) →
-    /// <b>Snapshot Backup</b> of every <c>*.dbf</c> file in the Project
-    /// directory under one <c>operation_id</c> (#5 naming scheme) → bridge
-    /// <c>PackProject</c> under the bridge's same-Project attach rule.
-    /// Bridge mismatch/modal/timeout failures propagate with their frozen
-    /// codes (details augmented with the snapshot manifest). Nothing else
-    /// in the server triggers Pack implicitly.
-    ///
-    /// <c>compile_project</c> blocks <b>System Projects</b> and holds the
-    /// per-Project write lock across the whole call, but <b>Studio Lockout
-    /// does not block Compile itself</b> — compiling alongside a running
-    /// Citect Studio is the normal Citect workflow; only Pack and DBF
-    /// writes are lockout-guarded. With <c>pack_first=true</c> the Pack
-    /// phase (including its lockout guard and snapshot) runs first inside
-    /// the same lock; a Pack failure aborts the call with that failure
-    /// (pack diagnostics in details) and Compile is never invoked.
-    /// A compile that ran but failed is data, not a tool error:
-    /// <c>ok:true</c> with <c>success:false</c>, structured
-    /// <b>Compile Diagnostics</b>, and the raw compile text preserved.
+    /// <list type="bullet">
+    /// <item><b>Native DBF Pack (<c>pack_project</c>)</b>: compacts all
+    /// dBASE III <c>*.dbf</c> tables in the Project directory directly via
+    /// <see cref="DbfTableFile"/> (removing logically deleted <c>0x2A</c>
+    /// rows), swaps each modified table atomically via
+    /// <see cref="File.Replace(string, string, string)"/>, and deletes
+    /// stale <c>*.ndx</c> index files — behind <b>System Project</b> block,
+    /// <b>Studio Lockout</b>, per-Project write lock, and external
+    /// <b>Snapshot Backups</b>. This eliminates the Citect 2018 R2 Catch-22
+    /// where launching <c>CtDraw32.exe</c> spawns <c>CitectIDE.exe</c> and
+    /// triggers Studio Lockout.</item>
+    /// <item><b>Compile (<c>compile_project</c>)</b>: invokes
+    /// <see cref="IGraphicsBuilderBridge.ProjectCompile"/>, then checks
+    /// <c>Errlog.dbf</c> via <see cref="ErrlogDbfReader"/> so compile
+    /// errors are surfaced with structured <b>Compile Diagnostics</b> and
+    /// <c>success:false</c> even when Graphics Builder COM returns
+    /// <c>S_OK</c>.</item>
+    /// </list>
     /// </summary>
     public sealed class PackCompileService
     {
@@ -57,10 +49,12 @@ namespace CitechMcp.Core.Build
             public string OperationId;
             public List<string> PackedFiles = new List<string>();
             public List<string> Backups = new List<string>();
+            public int RemovedRecords;
+            public int RemovedIndexes;
         }
 
         // ------------------------------------------------------------------
-        // pack_project
+        // pack_project (native DBF compaction — no COM required)
         // ------------------------------------------------------------------
 
         public ToolResult PackProject(IReadOnlyDictionary<string, object> arguments)
@@ -72,16 +66,7 @@ namespace CitechMcp.Core.Build
             using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
             {
                 string directory = ResolveProjectDirectoryOrThrow(projectName);
-                PackSnapshot snapshot = SnapshotAllDbfFiles(projectName, directory);
-
-                try
-                {
-                    RequireBridge().PackProject(projectName);
-                }
-                catch (ToolException ex)
-                {
-                    throw AugmentPackFailure(ex, projectName, snapshot);
-                }
+                PackSnapshot snapshot = ExecuteNativeDbfPack(projectName, directory);
 
                 Dictionary<string, object> data = new Dictionary<string, object>
                 {
@@ -89,6 +74,8 @@ namespace CitechMcp.Core.Build
                     { "operation_id", snapshot.OperationId },
                     { "packed_files", snapshot.PackedFiles.Cast<object>().ToList() },
                     { "packed_count", snapshot.PackedFiles.Count },
+                    { "removed_records", snapshot.RemovedRecords },
+                    { "removed_indexes", snapshot.RemovedIndexes },
                     { "backups", snapshot.Backups.Cast<object>().ToList() }
                 };
                 return ToolResult.Success(data);
@@ -108,27 +95,34 @@ namespace CitechMcp.Core.Build
             if (packFirst)
             {
                 // Studio Lockout guards the Pack phase only; Compile itself
-                // is never lockout-blocked (see class remarks).
+                // is never lockout-blocked.
                 ThrowIfStudioRunning(projectName);
             }
 
             using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
             {
+                string projectDirectory = TryResolveProjectDirectory(projectName);
+
                 PackSnapshot snapshot = null;
                 if (packFirst)
                 {
                     string directory = ResolveProjectDirectoryOrThrow(projectName);
-                    snapshot = SnapshotAllDbfFiles(projectName, directory);
+                    projectDirectory = directory;
                     try
                     {
-                        RequireBridge().PackProject(projectName);
+                        snapshot = ExecuteNativeDbfPack(projectName, directory);
                     }
                     catch (ToolException ex)
                     {
-                        // Pack failure aborts: Compile is never called.
                         throw AugmentPackFailure(ex, projectName, snapshot, packFirst: true);
                     }
                 }
+
+                // Capture Errlog.dbf timestamp prior to compiling so stale
+                // diagnostics from an earlier run are not mistaken for new ones.
+                DateTime? preCompileErrlogUtc = projectDirectory != null
+                    ? ErrlogDbfReader.TryGetLastWriteUtc(projectDirectory)
+                    : null;
 
                 CompileReport report;
                 try
@@ -156,6 +150,50 @@ namespace CitechMcp.Core.Build
                 }
 
                 IReadOnlyList<CompileDiagnostic> diagnostics = ResolveDiagnostics(report);
+                string rawText = report.RawOutput ?? string.Empty;
+
+                // ADR 0010: always merge structured diagnostics persisted by
+                // CtCmp32.exe into Errlog.dbf (ProjectCompile() returns S_OK
+                // on dispatch even when compilation fails, and bridge window
+                // text may carry only part of the picture). Dedupe on the
+                // diagnostic identity so bridge-parsed duplicates don't double.
+                if (projectDirectory != null)
+                {
+                    string errlogRaw;
+                    List<CompileDiagnostic> errlogDiagnostics =
+                        ErrlogDbfReader.ReadDiagnostics(projectDirectory, preCompileErrlogUtc, out errlogRaw);
+                    if (errlogDiagnostics.Count > 0)
+                    {
+                        var merged = new List<CompileDiagnostic>(diagnostics);
+                        var seen = new HashSet<string>(
+                            merged.Select(DiagnosticKey), StringComparer.OrdinalIgnoreCase);
+                        int added = 0;
+                        foreach (CompileDiagnostic errlogDiagnostic in errlogDiagnostics)
+                        {
+                            if (seen.Add(DiagnosticKey(errlogDiagnostic)))
+                            {
+                                merged.Add(errlogDiagnostic);
+                                added++;
+                            }
+                        }
+
+                        if (added > 0)
+                        {
+                            diagnostics = merged;
+                            if (string.IsNullOrWhiteSpace(rawText))
+                            {
+                                rawText = errlogRaw;
+                            }
+                            else if (!string.IsNullOrWhiteSpace(errlogRaw))
+                            {
+                                rawText = rawText.TrimEnd() + global::System.Environment.NewLine + errlogRaw;
+                            }
+                        }
+                    }
+                }
+
+                bool success = report.Passed && !ErrlogDbfReader.HasBlockingErrors(diagnostics);
+
                 List<object> diagnosticRows = new List<object>();
                 foreach (CompileDiagnostic diagnostic in diagnostics)
                 {
@@ -179,12 +217,12 @@ namespace CitechMcp.Core.Build
                 Dictionary<string, object> data = new Dictionary<string, object>
                 {
                     { "project_name", projectName },
-                    { "success", report.Passed },
+                    { "success", success },
                     { "pack_first", packFirst },
                     { "packed", packFirst },
                     { "diagnostics", diagnosticRows },
                     { "diagnostic_count", diagnosticRows.Count },
-                    { "raw_text", report.RawOutput ?? string.Empty }
+                    { "raw_text", rawText }
                 };
                 AddPackManifest(data, snapshot);
                 return ToolResult.Success(data);
@@ -192,8 +230,116 @@ namespace CitechMcp.Core.Build
         }
 
         // ------------------------------------------------------------------
-        // Diagnostics resolution: bridge-parsed when present, otherwise the
-        // tolerant Core parser over the preserved raw text.
+        // Native DBF Pack implementation (validate -> snapshot -> compact -> .ndx)
+        // ------------------------------------------------------------------
+
+        private PackSnapshot ExecuteNativeDbfPack(string projectName, string projectDirectory)
+        {
+            List<string> dbfFiles = Directory.GetFiles(projectDirectory)
+                .Where(file => string.Equals(Path.GetExtension(file), ".dbf", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(file => Path.GetFileName(file), StringComparer.OrdinalIgnoreCase)
+                .ThenBy(file => Path.GetFileName(file), StringComparer.Ordinal)
+                .ToList();
+
+            // Pre-parse all .dbf tables in memory before writing anything.
+            var parsedTables = new List<Tuple<string, string, DbfTableFile, int>>();
+            foreach (string filePath in dbfFiles)
+            {
+                string fileName = Path.GetFileName(filePath);
+                DbfTableFile table;
+                try
+                {
+                    table = DbfTableFile.ReadFromFile(filePath);
+                }
+                catch (Exception ex)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "Cannot pack table '" + fileName + "' in Project '" + projectName + "': " + ex.Message,
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "table", fileName },
+                            { "reason", "dbf_parse_failed" }
+                        });
+                }
+
+                int deletedCount = table.Records.Count(r => r != null && r.IsDeleted);
+                parsedTables.Add(Tuple.Create(filePath, fileName, table, deletedCount));
+            }
+
+            // Snapshot every .dbf file externally under one operation_id.
+            PackSnapshot snapshot = SnapshotAllDbfFiles(projectName, projectDirectory, dbfFiles);
+
+            // Rewrite only tables that actually contained logically deleted rows.
+            foreach (Tuple<string, string, DbfTableFile, int> item in parsedTables)
+            {
+                if (item.Item4 <= 0)
+                {
+                    continue;
+                }
+
+                item.Item3.Records.RemoveAll(r => r != null && r.IsDeleted);
+                WriteTableAtomically(item.Item3, item.Item1, projectDirectory, item.Item2);
+                snapshot.RemovedRecords += item.Item4;
+            }
+
+            // Remove all stale .ndx index files so Citect rebuilds clean indexes.
+            foreach (string ndxFile in Directory.GetFiles(projectDirectory)
+                .Where(file => string.Equals(Path.GetExtension(file), ".ndx", StringComparison.OrdinalIgnoreCase)))
+            {
+                File.Delete(ndxFile);
+                snapshot.RemovedIndexes++;
+            }
+
+            return snapshot;
+        }
+
+        private static void WriteTableAtomically(
+            DbfTableFile table,
+            string targetFilePath,
+            string projectDirectory,
+            string actualFileName)
+        {
+            byte[] bytes = table.ToBytes();
+            string tempPath = Path.Combine(
+                projectDirectory,
+                actualFileName + ".citechmcp-tmp-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (FileStream stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
+
+                if (File.Exists(targetFilePath))
+                {
+                    File.Replace(tempPath, targetFilePath, null);
+                }
+                else
+                {
+                    File.Move(tempPath, targetFilePath);
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Best-effort temp cleanup; the swapped target is already durable.
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Diagnostics resolution
         // ------------------------------------------------------------------
 
         private static IReadOnlyList<CompileDiagnostic> ResolveDiagnostics(CompileReport report)
@@ -206,9 +352,26 @@ namespace CitechMcp.Core.Build
             return CompileDiagnosticParser.Parse(report.RawOutput);
         }
 
+        private static string DiagnosticKey(CompileDiagnostic diagnostic)
+        {
+            if (diagnostic == null)
+            {
+                return string.Empty;
+            }
+
+            return string.Join("|", new[]
+            {
+                diagnostic.Severity ?? string.Empty,
+                diagnostic.Code ?? string.Empty,
+                diagnostic.Table ?? string.Empty,
+                diagnostic.Record ?? string.Empty,
+                diagnostic.Field ?? string.Empty,
+                diagnostic.Message ?? string.Empty
+            });
+        }
+
         // ------------------------------------------------------------------
-        // Guards (system block → studio lockout → write lock; lock/studio
-        // helpers mirror the #5/#6 services)
+        // Guards
         // ------------------------------------------------------------------
 
         private static string RequireProjectName(IReadOnlyDictionary<string, object> arguments)
@@ -300,27 +463,31 @@ namespace CitechMcp.Core.Build
             {
                 throw new ToolException(
                     ToolErrorCode.InternalError,
-                    "Pack/Compile tools require a Graphics Builder bridge, which is not configured.");
+                    "Compile tools require a Graphics Builder bridge, which is not configured.");
             }
 
             return _context.GraphicsBuilder;
         }
 
-        private string ResolveProjectDirectoryOrThrow(string projectName)
+        private string TryResolveProjectDirectory(string projectName)
         {
-            string directory = null;
             try
             {
-                directory = _context != null && _context.HostEnvironment != null
+                string dir = _context != null && _context.HostEnvironment != null
                     ? _context.HostEnvironment.ResolveProjectDirectory(projectName)
                     : null;
+                return !string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) ? dir : null;
             }
             catch (Exception)
             {
-                directory = null;
+                return null;
             }
+        }
 
-            if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        private string ResolveProjectDirectoryOrThrow(string projectName)
+        {
+            string directory = TryResolveProjectDirectory(projectName);
+            if (directory == null)
             {
                 throw new ToolException(
                     ToolErrorCode.NotFound,
@@ -336,22 +503,16 @@ namespace CitechMcp.Core.Build
         }
 
         // ------------------------------------------------------------------
-        // Snapshot Backup of all *.dbf files (one operation_id, #5 naming)
+        // Snapshot Backup of all *.dbf files
         // ------------------------------------------------------------------
 
-        private PackSnapshot SnapshotAllDbfFiles(string projectName, string projectDirectory)
+        private PackSnapshot SnapshotAllDbfFiles(string projectName, string projectDirectory, List<string> dbfFiles)
         {
             var snapshot = new PackSnapshot
             {
                 OperationId = Guid.NewGuid().ToString("N")
             };
             string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
-
-            List<string> dbfFiles = Directory.GetFiles(projectDirectory)
-                .Where(file => string.Equals(Path.GetExtension(file), ".dbf", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(file => Path.GetFileName(file), StringComparer.OrdinalIgnoreCase)
-                .ThenBy(file => Path.GetFileName(file), StringComparer.Ordinal)
-                .ToList();
 
             string backupDirectory = Path.Combine(ResolveBackupsRoot(), projectName.Trim());
             Directory.CreateDirectory(backupDirectory);
@@ -365,13 +526,11 @@ namespace CitechMcp.Core.Build
             }
 
             SnapshotBackupStore.PruneSources(backupDirectory, snapshot.PackedFiles);
-
             return snapshot;
         }
 
         // ------------------------------------------------------------------
-        // Failure augmentation: the original frozen code/message survive;
-        // details gain the pack manifest and the nested pack error.
+        // Failure augmentation
         // ------------------------------------------------------------------
 
         private static void AddPackManifest(Dictionary<string, object> target, PackSnapshot snapshot)
@@ -383,6 +542,8 @@ namespace CitechMcp.Core.Build
 
             target["operation_id"] = snapshot.OperationId;
             target["packed_files"] = snapshot.PackedFiles.Cast<object>().ToList();
+            target["removed_records"] = snapshot.RemovedRecords;
+            target["removed_indexes"] = snapshot.RemovedIndexes;
             target["backups"] = snapshot.Backups.Cast<object>().ToList();
         }
 
@@ -441,10 +602,6 @@ namespace CitechMcp.Core.Build
 
             return details;
         }
-
-        // ------------------------------------------------------------------
-        // Directory resolution (same seams as the #5/#10 services)
-        // ------------------------------------------------------------------
 
         private string ResolveLocksDirectory()
         {

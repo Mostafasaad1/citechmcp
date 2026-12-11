@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading;
 using CitechMcp.Core.Build;
+using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Core.Topology;
@@ -41,9 +44,17 @@ namespace CitechMcp.Tests
             Directory.CreateDirectory(_locksDirectory);
             Directory.CreateDirectory(_backupsDirectory);
 
-            File.WriteAllBytes(Path.Combine(_projectDirectory, "VARIABLE.DBF"), new byte[] { 1, 1, 1 });
-            File.WriteAllBytes(Path.Combine(_projectDirectory, "UNITS.DBF"), new byte[] { 2, 2 });
-            File.WriteAllBytes(Path.Combine(_projectDirectory, "equip.dbf"), new byte[] { 3, 3, 3, 3 });
+            // Valid minimal dBASE III files (native pack parses + rewrites them).
+            WriteDbf(Path.Combine(_projectDirectory, "VARIABLE.DBF"),
+                new[] { "NAME", "TYPE" }, new[] { 'C', 'C' }, new[] { 20, 8 },
+                new object[] { false, "PumpRun", "REAL" },
+                new object[] { true, "OldTag", "REAL" });
+            WriteDbf(Path.Combine(_projectDirectory, "UNITS.DBF"),
+                new[] { "NAME" }, new[] { 'C' }, new[] { 20 },
+                new object[] { false, "Dev1" });
+            WriteDbf(Path.Combine(_projectDirectory, "equip.dbf"),
+                new[] { "NAME" }, new[] { 'C' }, new[] { 20 },
+                new object[] { false, "Eq1" });
             File.WriteAllBytes(Path.Combine(_projectDirectory, "PAGE.NDX"), new byte[] { 9 });
             File.WriteAllText(Path.Combine(_projectDirectory, "notes.txt"), "not a table");
 
@@ -89,8 +100,11 @@ namespace CitechMcp.Tests
         // --------------------------------------------------------------
 
         [Fact]
-        public void Pack_SnapshotsAllDbfFiles_CallsBridgeOnce_ReturnsManifest()
+        public void Pack_NativePack_SnapshotsAllDbfFiles_RemovesDeletedRowsAndIndexes_ReturnsManifest()
         {
+            string variablePath = Path.Combine(_projectDirectory, "VARIABLE.DBF");
+            byte[] variableBefore = File.ReadAllBytes(variablePath);
+
             ToolResult result = Dispatch("pack_project", Args(Project));
 
             Assert.True(result.Ok);
@@ -103,6 +117,8 @@ namespace CitechMcp.Tests
             List<object> packedFiles = Assert.IsType<List<object>>(data["packed_files"]);
             Assert.Equal(new object[] { "equip.dbf", "UNITS.DBF", "VARIABLE.DBF" }, packedFiles.ToArray());
             Assert.Equal(3, data["packed_count"]);
+            Assert.Equal(1, data["removed_records"]);
+            Assert.Equal(1, data["removed_indexes"]);
 
             List<object> backups = Assert.IsType<List<object>>(data["backups"]);
             Assert.Equal(3, backups.Count);
@@ -114,14 +130,20 @@ namespace CitechMcp.Tests
                 Assert.Equal(Path.Combine(_backupsDirectory, Project), Path.GetDirectoryName(path));
                 Assert.Contains(operationToken, Path.GetFileName(path));
                 Assert.EndsWith(".bak", path);
+                if (Path.GetFileName(path).StartsWith("VARIABLE.DBF", StringComparison.OrdinalIgnoreCase))
+                {
+                    Assert.Equal(variableBefore, File.ReadAllBytes(path));
+                }
             }
 
-            // Originals untouched by the snapshot; only Pack would rewrite.
-            Assert.Equal(new byte[] { 1, 1, 1 }, File.ReadAllBytes(Path.Combine(_projectDirectory, "VARIABLE.DBF")));
+            // Native pack: the deleted row is physically gone, live row intact.
+            DbfTableFile packed = DbfTableFile.ReadFromFile(variablePath);
+            Assert.Equal("PumpRun", Assert.Single(packed.Records).Values["NAME"]);
+            Assert.False(File.Exists(Path.Combine(_projectDirectory, "PAGE.NDX")));
 
-            Assert.Equal(new[] { "PackProject" }, _graphics.CallLog.ToArray());
-            Assert.Equal(new[] { Project }, _graphics.PackedProjects.ToArray());
-            Assert.Equal(1, _graphics.PackCallCount);
+            // Pack no longer touches the COM bridge at all (ADR 0010).
+            Assert.Empty(_graphics.CallLog);
+            Assert.Equal(0, _graphics.PackCallCount);
             Assert.Equal(0, _graphics.CompileCallCount);
         }
 
@@ -212,8 +234,11 @@ namespace CitechMcp.Tests
             Assert.False(string.IsNullOrWhiteSpace(Assert.IsType<string>(data["operation_id"])));
             Assert.Equal(3, Assert.IsType<List<object>>(data["backups"]).Count);
             Assert.Equal(3, Assert.IsType<List<object>>(data["packed_files"]).Count);
+            Assert.Equal(1, data["removed_records"]);
 
-            Assert.Equal(new[] { "PackProject", "ProjectCompile" }, _graphics.CallLog.ToArray());
+            // Native pack runs without the bridge; only Compile goes through COM.
+            Assert.Equal(new[] { "ProjectCompile" }, _graphics.CallLog.ToArray());
+            Assert.Equal(0, _graphics.PackCallCount);
         }
 
         [Fact]
@@ -242,27 +267,24 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void Compile_PackFirstTrue_PackModalFailureAbortsWithoutCompile()
+        public void Compile_PackFirstTrue_CorruptDbfAbortsWithoutCompile()
         {
-            _graphics.ModalDialog = new ModalDialogInfo { Title = "Pack Database", Text = "Cancel pack?" };
+            File.WriteAllBytes(Path.Combine(_projectDirectory, "VARIABLE.DBF"), new byte[] { 1, 1, 1 });
 
             ToolResult result = Dispatch("compile_project", Args(Project, packFirst: true));
 
             Assert.False(result.Ok);
-            Assert.Equal("builder_modal_dialog", result.Error.WireCode);
+            Assert.Equal("validation_failed", result.Error.WireCode);
 
             Dictionary<string, object> details = ErrorDetailsOf(result);
-            Assert.Equal("Pack Database", details["title"]);
-            Assert.Equal("Cancel pack?", details["text"]);
+            Assert.Equal("VARIABLE.DBF", details["table"]);
+            Assert.Equal("dbf_parse_failed", details["reason"]);
             Assert.Equal(true, details["pack_first"]);
-            Assert.Equal(false, details["packed"]);
-            Assert.False(string.IsNullOrWhiteSpace(Assert.IsType<string>(details["operation_id"])));
-            Assert.Equal(3, Assert.IsType<List<object>>(details["backups"]).Count);
             Dictionary<string, object> packError = Assert.IsType<Dictionary<string, object>>(details["pack_error"]);
-            Assert.Equal("builder_modal_dialog", packError["code"]);
+            Assert.Equal("validation_failed", packError["code"]);
 
-            // Pack was attempted exactly once; Compile was never called.
-            Assert.Equal(new[] { "PackProject" }, _graphics.CallLog.ToArray());
+            // Native pack failed during pre-parse; Compile was never called.
+            Assert.Empty(_graphics.CallLog);
             Assert.Equal(0, _graphics.CompileCallCount);
         }
 
@@ -357,6 +379,52 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Compile_ErrlogErrorRow_FlipsSuccessFalseDespiteBridgePassed()
+        {
+            // Errlog.dbf shape verified live on Citect 2018 R2 (2026-12-11):
+            // E_TYPE, E_REC, E_PAGE, E_FIELD, E_TABLE, E_ERROR, E_CONTEXT, E_TAG.
+            string errlogPath = Path.Combine(_projectDirectory, "errlog.DBF");
+            WriteDbf(errlogPath,
+                new[] { "E_TYPE", "E_REC", "E_PAGE", "E_FIELD", "E_TABLE", "E_ERROR", "E_CONTEXT", "E_TAG" },
+                new[] { 'C', 'C', 'C', 'C', 'C', 'C', 'C', 'C' },
+                new[] { 8, 6, 64, 16, 240, 96, 240, 64 },
+                new object[] { false, "ERROR", "1", "LivePage17", "UNIT", "VARIABLE", "E2010 Primary IO device not found", "{LivePage17}", "PumpRun" },
+                new object[] { false, "WARNING", "2", "LivePage17", "ADDR", "VARIABLE", "W1000 Low limit", "{LivePage17}", "PumpRun" });
+            File.SetLastWriteTimeUtc(errlogPath, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+            // Simulate CtCmp32 rewriting Errlog.dbf during the compile.
+            _graphics.OnProjectCompile = delegate
+            {
+                Thread.Sleep(15);
+                File.SetLastWriteTimeUtc(errlogPath, DateTime.UtcNow);
+            };
+            _graphics.CompileReportToReturn = new CompileReport
+            {
+                Passed = true,
+                Diagnostics = new List<CompileDiagnostic>(),
+                RawOutput = string.Empty
+            };
+
+            ToolResult result = Dispatch("compile_project", Args(Project));
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(false, data["success"]);
+            Assert.Equal(2, data["diagnostic_count"]);
+            Assert.Contains("E2010", Assert.IsType<string>(data["raw_text"]));
+
+            List<Dictionary<string, object>> diagnostics = DiagnosticsOf(data);
+            Assert.Equal("ERROR", diagnostics[0]["severity"]);
+            Assert.Equal("VARIABLE", diagnostics[0]["table"]);
+            Assert.Equal("PumpRun", diagnostics[0]["record"]);
+            Assert.Equal("UNIT", diagnostics[0]["field"]);
+            Assert.Equal("E2010", diagnostics[0]["code"]);
+            Assert.Contains("Primary IO device not found", Assert.IsType<string>(diagnostics[0]["message"]));
+            Assert.Equal("{LivePage17}", diagnostics[0]["context"]);
+            Assert.Equal("WARNING", diagnostics[1]["severity"]);
+        }
+
+        [Fact]
         public void Compile_ProjectMismatch_PropagatesAsToolError()
         {
             _graphics.OpenProjectOverride = "OtherProj";
@@ -372,7 +440,7 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void Compile_PackFirstTrue_PackMismatchAbortsWithoutCompile()
+        public void Compile_PackFirstTrue_NativePackRunsThenMismatchAtCompile()
         {
             _graphics.OpenProjectOverride = "OtherProj";
 
@@ -380,8 +448,17 @@ namespace CitechMcp.Tests
 
             Assert.False(result.Ok);
             Assert.Equal("builder_project_mismatch", result.Error.WireCode);
-            Assert.Equal(new[] { "PackProject" }, _graphics.CallLog.ToArray());
-            Assert.Equal(0, _graphics.CompileCallCount);
+            Dictionary<string, object> details = ErrorDetailsOf(result);
+            Assert.Equal(true, details["packed"]);
+            Assert.False(string.IsNullOrWhiteSpace(Assert.IsType<string>(details["operation_id"])));
+
+            // Native pack already ran (deleted row physically gone); only the
+            // Compile step touched the bridge, where the mismatch surfaced.
+            Assert.Equal(new[] { "ProjectCompile" }, _graphics.CallLog.ToArray());
+            Assert.Equal(0, _graphics.PackCallCount);
+            Assert.Equal(1, _graphics.CompileCallCount);
+            DbfTableFile packed = DbfTableFile.ReadFromFile(Path.Combine(_projectDirectory, "VARIABLE.DBF"));
+            Assert.Single(packed.Records);
         }
 
         [Fact]
@@ -399,7 +476,8 @@ namespace CitechMcp.Tests
             Dictionary<string, object> details = ErrorDetailsOf(result);
             Assert.Equal(true, details["packed"]);
             Assert.False(string.IsNullOrWhiteSpace(Assert.IsType<string>(details["operation_id"])));
-            Assert.Equal(new[] { "PackProject", "ProjectCompile" }, _graphics.CallLog.ToArray());
+            Assert.Equal(new[] { "ProjectCompile" }, _graphics.CallLog.ToArray());
+            Assert.Equal(0, _graphics.PackCallCount);
         }
 
         [Fact]
@@ -443,6 +521,52 @@ namespace CitechMcp.Tests
         private ToolResult Dispatch(string toolName, Dictionary<string, object> arguments)
         {
             return _registry.Dispatch(toolName, arguments, _context);
+        }
+
+        /// <summary>Writes a minimal valid dBASE III file: rows are [deleted(bool), value...] in field order.</summary>
+        private static void WriteDbf(string path, string[] names, char[] types, int[] widths, params object[][] rows)
+        {
+            int headerLength = 32 + (32 * names.Length) + 1;
+            int recordLength = 1 + widths.Sum();
+            using (var stream = new MemoryStream())
+            {
+                var header = new byte[32];
+                header[0] = 0x03;
+                Array.Copy(BitConverter.GetBytes(rows.Length), 0, header, 4, 4);
+                Array.Copy(BitConverter.GetBytes((short)headerLength), 0, header, 8, 2);
+                Array.Copy(BitConverter.GetBytes((short)recordLength), 0, header, 10, 2);
+                stream.Write(header, 0, header.Length);
+
+                for (int f = 0; f < names.Length; f++)
+                {
+                    var descriptor = new byte[32];
+                    byte[] nameBytes = Encoding.ASCII.GetBytes(names[f]);
+                    Array.Copy(nameBytes, 0, descriptor, 0, Math.Min(nameBytes.Length, 11));
+                    descriptor[11] = (byte)types[f];
+                    descriptor[16] = (byte)widths[f];
+                    stream.Write(descriptor, 0, descriptor.Length);
+                }
+
+                stream.WriteByte(0x0D);
+                foreach (object[] row in rows)
+                {
+                    stream.WriteByte((bool)row[0] ? (byte)'*' : (byte)' ');
+                    for (int f = 0; f < names.Length; f++)
+                    {
+                        string value = (string)row[f + 1];
+                        byte[] valueBytes = Encoding.ASCII.GetBytes(value);
+                        Assert.True(valueBytes.Length <= widths[f], "fixture value wider than field " + names[f]);
+                        stream.Write(valueBytes, 0, valueBytes.Length);
+                        for (int p = valueBytes.Length; p < widths[f]; p++)
+                        {
+                            stream.WriteByte((byte)' ');
+                        }
+                    }
+                }
+
+                stream.WriteByte(0x1A);
+                File.WriteAllBytes(path, stream.ToArray());
+            }
         }
 
         private static Dictionary<string, object> Args(string projectName, bool? packFirst = null)

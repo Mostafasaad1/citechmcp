@@ -388,6 +388,9 @@ namespace CitechMcp.Tests.Fakes
             };
         }
 
+        /// <summary>Optional hook invoked inside ProjectCompile (simulates CtCmp32 side effects such as Errlog.dbf writes).</summary>
+        public Action OnProjectCompile { get; set; }
+
         public CompileReport ProjectCompile(string projectName)
         {
             CallLog.Add("ProjectCompile");
@@ -396,6 +399,11 @@ namespace CitechMcp.Tests.Fakes
             if (CompileFailure != null)
             {
                 throw CompileFailure;
+            }
+
+            if (OnProjectCompile != null)
+            {
+                OnProjectCompile();
             }
 
             CompileReport report = CompileReportToReturn;

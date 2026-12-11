@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
@@ -126,6 +128,7 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberPropertyVisibility = "PropertyVisibility";
         private const string MemberAlarmIndicatorSetExpr = "AlarmIndicatorSetExpr";
         private const string MemberAlarmIndicatorSetEnabled = "AlarmIndicatorSetEnabled";
+        private const string MemberOptionDisplayPropertiesOnNew = "OptionDisplayPropertiesOnNew";
 
         /// <summary>GenieOrSymbol codes for <c>LibraryObjectPlaceEx</c> (Place help, ADR 0008).</summary>
         private const short GenieOrSymbolGenie = 1;
@@ -159,6 +162,7 @@ namespace CitechMcp.Server.GraphicsBuilder
         private object _application;
         private bool _launchedByUs;
         private bool _launchSelectDone;
+        private bool _propertyDialogsSuppressed;
 
         private volatile bool _sessionVerified;
         private string _verifiedProject;
@@ -575,6 +579,11 @@ namespace CitechMcp.Server.GraphicsBuilder
             });
 
             bool passed = failureText == null;
+            if (passed)
+            {
+                WaitForCompilerExit(_compileTimeout);
+            }
+
             string raw;
             if (passed)
             {
@@ -596,6 +605,52 @@ namespace CitechMcp.Server.GraphicsBuilder
                 Diagnostics = ParseDiagnostics(raw),
                 RawOutput = raw
             };
+        }
+
+        private void WaitForCompilerExit(TimeSpan timeout)
+        {
+            DateTime started = DateTime.UtcNow;
+            DateTime deadline = started.Add(timeout);
+            bool seenCompiler = false;
+            while (DateTime.UtcNow < deadline)
+            {
+                Process[] compilers = null;
+                try
+                {
+                    compilers = Process.GetProcessesByName("CtCmp32");
+                    if (compilers.Length == 0)
+                    {
+                        // CtCmp32 is spawned asynchronously by ProjectCompile;
+                        // give it a short grace window to appear before
+                        // concluding there is nothing to wait for.
+                        if (seenCompiler || DateTime.UtcNow.Subtract(started) > TimeSpan.FromSeconds(2))
+                        {
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        seenCompiler = true;
+                    }
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                finally
+                {
+                    if (compilers != null)
+                    {
+                        foreach (Process p in compilers)
+                        {
+                            try { p.Dispose(); } catch { }
+                        }
+                    }
+                }
+
+                ThrowIfModalDialog();
+                Thread.Sleep(250);
+            }
         }
 
         public void PackProject(string projectName)
@@ -1451,6 +1506,7 @@ namespace CitechMcp.Server.GraphicsBuilder
             string selected = ReadSelectedProjectOnSta();
             if (SelectedMatchesProject(selected, projectName))
             {
+                TrySuppressPropertyDialogsOnSta();
                 MarkVerified(projectName, _verifiedPage);
                 return;
             }
@@ -1464,6 +1520,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 selected = ReadSelectedProjectOnSta();
                 if (SelectedMatchesProject(selected, projectName))
                 {
+                    TrySuppressPropertyDialogsOnSta();
                     MarkVerified(projectName, null);
                     return;
                 }
@@ -1478,6 +1535,32 @@ namespace CitechMcp.Server.GraphicsBuilder
                     { "expected_project", projectName },
                     { "actual_project", selected }
                 });
+        }
+
+        /// <summary>
+        /// Suppresses Graphics Builder's automatic new-object property-sheet
+        /// modals (Rectangle/Button/Ellipse/Pipe Properties) once per bound
+        /// COM session (ADR 0010). Best-effort so mocked invokers without
+        /// OptionDisplayPropertiesOnNew scripted remain unaffected.
+        /// </summary>
+        private void TrySuppressPropertyDialogsOnSta()
+        {
+            if (_propertyDialogsSuppressed || _application == null)
+            {
+                return;
+            }
+
+            try
+            {
+                PropertyPutOnSta(MemberOptionDisplayPropertiesOnNew, false);
+                _propertyDialogsSuppressed = true;
+                LogInfo("Set Graphics Builder OptionDisplayPropertiesOnNew = false.");
+            }
+            catch (ComInvocationException ex)
+            {
+                _propertyDialogsSuppressed = true;
+                LogWarning("Could not set OptionDisplayPropertiesOnNew: " + ex.Message);
+            }
         }
 
         private void EnsurePageOpenOnSta(string projectName, string pageName)
@@ -1699,6 +1782,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 _verifiedPage = null;
                 _sessionVerified = false;
                 _schemaCache.Clear();
+                _propertyDialogsSuppressed = false;
             }
         }
 
