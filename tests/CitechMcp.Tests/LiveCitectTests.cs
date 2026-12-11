@@ -386,7 +386,14 @@ namespace CitechMcp.Tests
             _output.WriteLine("Live template style='" + templateStyle + "', genie library hint='" + genieLibraryHint + "'.");
 
             // --- Genie discovery + probing (FirstPropertyEx route) ---
+            // Phase D bind-not-spawn proof: Builder PID identity must
+            // be identical before the first bridge-attached tool call
+            // and after it (bridge binds the verified instance).
+            List<int> builderPidsBeforeFirstTool = _fixture.CurrentBuilderPids();
             GenieChoice genie = _fixture.DiscoverGenie(genieLibraryHint);
+            Assert.Equal(
+                builderPidsBeforeFirstTool,
+                _fixture.CurrentBuilderPids());
             _output.WriteLine(
                 "Live Genie chosen: '" + genie.Name + "' in library '" + genie.Library
                 + "' (source '" + genie.SourceProject + "'), parameters: "
@@ -587,13 +594,15 @@ namespace CitechMcp.Tests
             private readonly ICitectHostEnvironment _host;
             private readonly string _realHome;
             private readonly string _realIniPath;
+            private readonly string _realUserRoot;
             private Process _builderProcess;
             private int _builderPid;
             private Process _studioProcess;
             private int _studioPid;
             private string _tempIniPath;
             private readonly List<int> _launchedPids = new List<int>();
-            private bool _childIniMismatch;
+            private volatile bool _childIniMismatch;
+            private DateTime _attemptStartUtc;
 
             public LiveFixture(ITestOutputHelper output)
             {
@@ -611,6 +620,7 @@ namespace CitechMcp.Tests
                 _realHome = realHome.Path;
 
                 string realUserRoot = probe.ResolveUserRootPath().Path;
+                _realUserRoot = realUserRoot;
                 if (string.IsNullOrWhiteSpace(realUserRoot) || !Directory.Exists(realUserRoot))
                 {
                     throw LiveSkip.Because(
@@ -1077,9 +1087,16 @@ namespace CitechMcp.Tests
                         reason + " (re-checked immediately before the alt-ini launch; nothing was killed)");
                 }
 
+                _attemptStartUtc = DateTime.UtcNow;
                 string tempIni = PrepareAltIni();
                 _tempIniPath = tempIni;
                 string binDirectory = Path.Combine(_realHome, "Bin");
+
+                // Phase D fix 1: prune the temp registry to populated
+                // project folders only (eliminates Studio's
+                // Remove-Project modals for copied MASTER rows whose
+                // folders were never populated in the temp root).
+                PruneTempRegistry();
 
                 if (studioFirst)
                 {
@@ -1090,57 +1107,55 @@ namespace CitechMcp.Tests
                     LaunchCtDrawOnly(tempIni);
                 }
 
-                // Poll via the bridge's STA attach lane (the first
-                // attempt polled GetActiveObject from the xUnit MTA
-                // thread, where COM is uninitialized and the ROT
-                // lookup never succeeds). Each AttachOrLaunch either
-                // binds+verifies on the STA queue (success), or fails
-                // with the selected-project mismatch / bind error we
-                // record; retry until the deadline. Bound instances
-                // are never ProjectSelect-ed (ADR 0007), so a retry
-                // can only succeed once auto-open actually happened.
-                DateTime deadline = DateTime.UtcNow.AddSeconds(studioFirst ? 120 : 180);
-                ToolException lastError = null;
+                // Phase D fix 2 (Studio-first lane): BIND-ONLY poll.
+                // Until ProjectSelected == Live17Proj is verified by
+                // STA diagnostic reads (GetActiveObject +
+                // ProjectSelected), NO bridge attach call is made, so
+                // the bridge can never COM-spawn a real-ini
+                // `-Embedding` Builder (Phase C attempt 2 hazard).
+                // The Phase B CtDraw-only lane keeps its historical
+                // bridge AttachOrLaunch poll below.
                 bool attached = false;
                 bool exitedEarly = false;
                 int exitCode = 0;
-                while (DateTime.UtcNow < deadline && !attached)
+                ToolException lastError = null;
+                string pollTimeline = null;
+                string pollLastError = null;
+                if (studioFirst)
                 {
-                    if (_childIniMismatch)
+                    attached = PollBindOnly(out pollTimeline, out pollLastError);
+                    _output.WriteLine("Bind-only poll timeline: " + pollTimeline);
+                }
+                else
+                {
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(180);
+                    while (DateTime.UtcNow < deadline && !attached)
                     {
-                        break;
-                    }
-
-                    if (studioFirst)
-                    {
-                        TrackCtDrawChildren();
-                        if (_studioProcess != null && _studioProcess.HasExited
-                            && Process.GetProcessesByName("CtDraw32").Length == 0)
+                        if (_childIniMismatch)
                         {
-                            exitedEarly = true;
-                            exitCode = _studioProcess.ExitCode;
                             break;
                         }
-                    }
-                    else if (_builderProcess.HasExited)
-                    {
-                        exitedEarly = true;
-                        exitCode = _builderProcess.ExitCode;
-                        break;
-                    }
 
-                    try
-                    {
-                        _bridge.AttachOrLaunch(ProjectName);
-                        attached = true;
-                    }
-                    catch (ToolException tex)
-                    {
-                        lastError = tex;
-                        _output.WriteLine(
-                            "Attach poll attempt failed: (" + tex.Code.ToWireString() + "): "
-                            + tex.Message + " Details: " + DescribeDetails(tex.Details) + ".");
-                        Thread.Sleep(2000);
+                        if (_builderProcess.HasExited)
+                        {
+                            exitedEarly = true;
+                            exitCode = _builderProcess.ExitCode;
+                            break;
+                        }
+
+                        try
+                        {
+                            _bridge.AttachOrLaunch(ProjectName);
+                            attached = true;
+                        }
+                        catch (ToolException tex)
+                        {
+                            lastError = tex;
+                            _output.WriteLine(
+                                "Attach poll attempt failed: (" + tex.Code.ToWireString() + "): "
+                                + tex.Message + " Details: " + DescribeDetails(tex.Details) + ".");
+                            Thread.Sleep(2000);
+                        }
                     }
                 }
 
@@ -1149,13 +1164,15 @@ namespace CitechMcp.Tests
                 if (!attached)
                 {
                     string diagnostic = DescribeStaDiagnostic();
-                    string last = lastError == null
-                        ? "(no attach attempt completed)"
-                        : "(" + lastError.Code.ToWireString() + "): " + lastError.Message
-                            + " Details: " + DescribeDetails(lastError.Details);
+                    string last = studioFirst
+                        ? "bind-only poll last error: " + (pollLastError ?? "(none)")
+                        : (lastError == null
+                            ? "(no attach attempt completed)"
+                            : "(" + lastError.Code.ToWireString() + "): " + lastError.Message
+                                + " Details: " + DescribeDetails(lastError.Details));
                     string bundle =
                         "LIVE-BLOCKED alt-ini auto-open (" + (studioFirst ? "Studio-first" : "CtDraw-only")
-                        + " lane): bridge attach never verified Project '" + ProjectName + "'."
+                        + " lane): ProjectSelected never verified == '" + ProjectName + "'."
                         + (_childIniMismatch
                             ? " INI MISMATCH: a launched process's command line does not contain the temp ini (see process observation). Stop-and-report; no attach-semantics improvisation."
                             : string.Empty)
@@ -1163,9 +1180,13 @@ namespace CitechMcp.Tests
                             ? " Launcher exited early (exit code " + exitCode + ", PID "
                                 + (studioFirst ? _studioPid : _builderPid) + ")."
                             : string.Empty)
-                        + " Last attach error: " + last
+                        + (studioFirst && !string.IsNullOrEmpty(pollTimeline)
+                            ? " Poll timeline: " + pollTimeline + "."
+                            : string.Empty)
+                        + " Last error: " + last
                         + ". STA diagnostic: " + diagnostic
                         + ". Builder logs: " + DescribeBuilderLogs()
+                        + ". Studio logs: " + DescribeStudioLogs()
                         + ". Process observation: " + DescribeCitectProcesses()
                         + ". ini='" + tempIni + "', cwd='" + binDirectory + "'."
                         + " Cleanup closes only ini-verified launched PIDs (see Dispose).";
@@ -1221,29 +1242,8 @@ namespace CitechMcp.Tests
                     _childIniMismatch = true;
                 }
 
-                DateTime childDeadline = DateTime.UtcNow.AddSeconds(60);
-                while (DateTime.UtcNow < childDeadline)
-                {
-                    TrackCtDrawChildren();
-                    if (_builderPid != 0 || _childIniMismatch)
-                    {
-                        break;
-                    }
-
-                    if (_studioProcess.HasExited)
-                    {
-                        _output.WriteLine(
-                            "Studio-first: CitectIDE exited early (exit code "
-                            + _studioProcess.ExitCode + ") before spawning CtDraw32.");
-                        break;
-                    }
-
-                    Thread.Sleep(1000);
-                }
-
-                _output.WriteLine(
-                    "Studio-first child wait done: builder PID=" + _builderPid
-                    + ", iniMismatch=" + _childIniMismatch + ".");
+                // No child-wait here (Phase D): the bind-only poll
+                // discovers/tracks the CtDraw32 child itself.
             }
 
             /// <summary>
@@ -1276,6 +1276,394 @@ namespace CitechMcp.Tests
             }
 
             /// <summary>
+            /// Phase D fix 1: rewrite the temp `MASTER.DBF` (temp copy
+            /// only, Core DBF engine) keeping ONLY live rows whose
+            /// project folder exists in the temp root AND is populated
+            /// (the full-copied Include projects + the project created
+            /// by the DBF sequence). The copied real registry lists
+            /// projects whose folders were never populated here;
+            /// Studio prunes those with "Remove Project" modals
+            /// ("project could not be located"), which is eliminated
+            /// by keeping the temp registry exactly the populated set.
+            /// Logs kept vs pruned names and verifies `list_projects`
+            /// returns exactly the kept rows.
+            /// </summary>
+            private void PruneTempRegistry()
+            {
+                string masterPath = Path.Combine(_userRoot, "MASTER.DBF");
+                Assert.True(File.Exists(masterPath), "Temp MASTER.DBF missing before prune: " + masterPath);
+                DbfTableFile table = DbfTableFile.ReadFromFile(masterPath);
+
+                var keptNames = new List<string>();
+                var prunedNames = new List<string>();
+                var keptRecords = new List<DbfRecord>();
+                foreach (DbfRecord record in table.Records)
+                {
+                    if (record.IsDeleted)
+                    {
+                        continue;
+                    }
+
+                    string name = Convert.ToString(record.Values["NAME"]).Trim();
+                    if (name.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    string directory = Path.Combine(_userRoot, name);
+                    bool populated = Directory.Exists(directory)
+                        && Directory.EnumerateFileSystemEntries(directory).Any();
+                    if (populated)
+                    {
+                        keptNames.Add(name);
+                        keptRecords.Add(record);
+                    }
+                    else
+                    {
+                        prunedNames.Add(name);
+                    }
+                }
+
+                table.Records.Clear();
+                for (int i = 0; i < keptRecords.Count; i++)
+                {
+                    DbfRecord original = keptRecords[i];
+                    table.Records.Add(new DbfRecord(i, original.IsDeleted, original.RawBytes, original.Values));
+                }
+
+                File.WriteAllBytes(masterPath, table.ToBytes());
+                _output.WriteLine(
+                    "Pruned temp MASTER.DBF: kept=[" + string.Join(", ", keptNames.ToArray())
+                    + "] pruned=[" + string.Join(", ", prunedNames.ToArray()) + "].");
+
+                // Temp registry must still parse and list exactly the kept rows.
+                ToolResult listed = Call("list_projects", Args());
+                Dictionary<string, object> data = DataOf(listed);
+                var listedNames = new List<string>();
+                foreach (object item in Assert.IsType<List<object>>(data["projects"]))
+                {
+                    listedNames.Add(Convert.ToString(((Dictionary<string, object>)item)["name"]));
+                }
+
+                Assert.Equal(
+                    keptNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
+                    listedNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList());
+                _output.WriteLine("Temp registry verified via list_projects: exactly the kept rows.");
+            }
+
+            /// <summary>
+            /// Phase D fix 2: bind-only startup poll on a dedicated
+            /// STA thread. Only `GetActiveObject` + `ProjectSelected`
+            /// diagnostic reads — **never** bridge `AttachOrLaunch`
+            /// (or any attaching tool) — so the bridge cannot
+            /// COM-spawn a real-ini `-Embedding` Builder during
+            /// startup. Records a timeline: ROT bind, child PID
+            /// appearance (+ command lines), `ProjectSelected`
+            /// changes, process snapshots, and best-effort modal
+            /// window texts (change-only). Bounded at 120s.
+            /// </summary>
+            private bool PollBindOnly(out string timelineSummary, out string lastErrorSummary)
+            {
+                var timeline = new List<string>();
+                object gate = new object();
+                Action<string> log = delegate (string message)
+                {
+                    lock (gate)
+                    {
+                        timeline.Add(DateTime.Now.ToString("HH:mm:ss") + " " + message);
+                    }
+                };
+
+                bool verified = false;
+                string lastError = null;
+                var thread = new Thread(delegate ()
+                {
+                    var invoker = new RawComDispatchInvoker();
+                    object application = null;
+                    string lastSelected = null;
+                    var seenModals = new HashSet<string>(StringComparer.Ordinal);
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(120);
+                    int iteration = 0;
+                    while (DateTime.UtcNow < deadline && !verified)
+                    {
+                        iteration++;
+                        TrackCtDrawChildren(log);
+                        if (_childIniMismatch)
+                        {
+                            log("INI mismatch detected; stopping bind-only poll.");
+                            break;
+                        }
+
+                        if (iteration == 1 || iteration % 15 == 0)
+                        {
+                            log("processes: " + DescribeCitectProcesses());
+                        }
+
+                        foreach (string modal in DescribeVisibleDialogTexts())
+                        {
+                            if (seenModals.Add(modal))
+                            {
+                                log("modal: " + modal);
+                            }
+                        }
+
+                        if (application == null)
+                        {
+                            try
+                            {
+                                application = invoker.BindActiveApplication();
+                                log("ROT bound (GetActiveObject).");
+                            }
+                            catch (Exception ex)
+                            {
+                                lastError = "Bind: " + ex.Message;
+                                Thread.Sleep(1000);
+                                continue;
+                            }
+                        }
+
+                        try
+                        {
+                            string selected = Convert.ToString(
+                                invoker.Invoke(application, "ProjectSelected", null).ReturnValue);
+                            if (!string.Equals(selected, lastSelected, StringComparison.Ordinal))
+                            {
+                                log("ProjectSelected='" + (selected ?? "(null)") + "'");
+                                lastSelected = selected;
+                            }
+
+                            if (string.Equals(selected, ProjectName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                verified = true;
+                                log("ProjectSelected verified == '" + ProjectName + "'.");
+                                break;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            lastError = "ProjectSelected: " + ex.Message;
+                            log("ProjectSelected read failed: " + ex.Message);
+                            try { Marshal.ReleaseComObject(application); } catch { }
+                            application = null;
+                        }
+
+                        if (_studioProcess != null && _studioProcess.HasExited
+                            && Process.GetProcessesByName("CtDraw32").Length == 0)
+                        {
+                            log("Studio and Builder both exited during bind-only poll.");
+                            break;
+                        }
+
+                        Thread.Sleep(1000);
+                    }
+
+                    if (application != null)
+                    {
+                        try { Marshal.ReleaseComObject(application); } catch { }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                if (!thread.Join(TimeSpan.FromSeconds(135)))
+                {
+                    log("bind-only poll thread did not finish within 135s.");
+                }
+
+                lock (gate)
+                {
+                    timelineSummary = string.Join(" | ", timeline.ToArray());
+                }
+
+                lastErrorSummary = lastError ?? "(none)";
+                return verified;
+            }
+
+            private delegate bool EnumWindowProc(IntPtr hWnd, IntPtr lParam);
+
+            [DllImport("user32.dll")]
+            private static extern bool EnumWindows(EnumWindowProc lpEnumFunc, IntPtr lParam);
+
+            [DllImport("user32.dll")]
+            private static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowProc lpEnumFunc, IntPtr lParam);
+
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+            [DllImport("user32.dll")]
+            private static extern bool IsWindowVisible(IntPtr hWnd);
+
+            [DllImport("user32.dll")]
+            private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+            private static string WindowTextOf(IntPtr hWnd)
+            {
+                var builder = new StringBuilder(512);
+                GetWindowText(hWnd, builder, builder.Capacity);
+                return builder.ToString();
+            }
+
+            /// <summary>
+            /// Best-effort visible dialog (`#32770`) texts with owning
+            /// PIDs — watchdog-style window enumeration in test code
+            /// (Phase D fix 2). Returns ""-joined entries; empty when
+            /// no dialog is visible.
+            /// </summary>
+            private static List<string> DescribeVisibleDialogTexts()
+            {
+                var results = new List<string>();
+                try
+                {
+                    EnumWindowProc collect = delegate (IntPtr hWnd, IntPtr lParam)
+                    {
+                        try
+                        {
+                            if (!IsWindowVisible(hWnd))
+                            {
+                                return true;
+                            }
+
+                            var className = new StringBuilder(64);
+                            GetClassName(hWnd, className, className.Capacity);
+                            if (!string.Equals(className.ToString(), "#32770", StringComparison.Ordinal))
+                            {
+                                return true;
+                            }
+
+                            uint pid;
+                            GetWindowThreadProcessId(hWnd, out pid);
+                            string title = WindowTextOf(hWnd);
+                            var texts = new List<string>();
+                            if (title.Length > 0)
+                            {
+                                texts.Add(title);
+                            }
+
+                            EnumWindowProc child = delegate (IntPtr childHWnd, IntPtr childLParam)
+                            {
+                                string text = WindowTextOf(childHWnd).Trim();
+                                if (text.Length > 0)
+                                {
+                                    texts.Add(text);
+                                }
+
+                                return true;
+                            };
+                            EnumChildWindows(hWnd, child, IntPtr.Zero);
+                            string joined = string.Join(" | ", texts.Take(8).ToArray());
+                            if (joined.Length > 0)
+                            {
+                                results.Add("PID " + pid + " [" + title + "] "
+                                    + joined.Substring(0, Math.Min(400, joined.Length)));
+                            }
+                        }
+                        catch
+                        {
+                            // Best-effort modal capture only.
+                        }
+
+                        return results.Count < 5;
+                    };
+                    EnumWindows(collect, IntPtr.Zero);
+                }
+                catch
+                {
+                    return new List<string>();
+                }
+
+                return results;
+            }
+
+            /// <summary>
+            /// Phase D fix 3: tails of the newest log files from the
+            /// real install Logs directory and the temp builder-logs,
+            /// filtered to the attempt window (read-only).
+            /// </summary>
+            private string DescribeStudioLogs()
+            {
+                string realLogsDir = null;
+                if (!string.IsNullOrEmpty(_realUserRoot))
+                {
+                    string dataRoot = Path.GetDirectoryName(
+                        _realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    if (dataRoot != null)
+                    {
+                        realLogsDir = Path.Combine(dataRoot, "Logs");
+                    }
+                }
+
+                return DescribeLogDir(realLogsDir, "real Logs")
+                    + " | " + DescribeLogDir(
+                        Path.Combine(_root, "AppData", "CitechMcp", "builder-logs"), "temp builder-logs");
+            }
+
+            private string DescribeLogDir(string directory, string label)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+                    {
+                        return label + ": (none)";
+                    }
+
+                    DateTime windowStart = _attemptStartUtc.AddSeconds(-10);
+                    List<string> files = Directory.GetFiles(directory)
+                        .Where(f => File.GetLastWriteTimeUtc(f) >= windowStart)
+                        .OrderByDescending(f => File.GetLastWriteTimeUtc(f))
+                        .Take(3)
+                        .ToList();
+                    if (files.Count == 0)
+                    {
+                        return label + ": (no files in attempt window)";
+                    }
+
+                    var parts = new List<string>();
+                    foreach (string file in files)
+                    {
+                        string[] lines;
+                        try { lines = File.ReadAllLines(file); }
+                        catch { lines = new string[0]; }
+
+                        string tail = string.Join(" | ",
+                            lines.Skip(Math.Max(0, lines.Length - 8)).Take(8).ToArray());
+                        parts.Add(Path.GetFileName(file) + ": " + tail);
+                    }
+
+                    return label + ": " + string.Join(" ;; ", parts.ToArray());
+                }
+                catch (Exception ex)
+                {
+                    return label + ": (read failed " + ex.GetType().Name + ")";
+                }
+            }
+
+            public List<int> CurrentBuilderPids()
+            {
+                var ids = new List<int>();
+                Process[] processes = Process.GetProcessesByName("CtDraw32");
+                try
+                {
+                    foreach (Process process in processes)
+                    {
+                        ids.Add(process.Id);
+                    }
+                }
+                finally
+                {
+                    foreach (Process process in processes)
+                    {
+                        process.Dispose();
+                    }
+                }
+
+                ids.Sort();
+                return ids;
+            }
+
+            /// <summary>
             /// Discover CtDraw32 processes spawned after our Studio
             /// launch (none were running at test start, per the
             /// guard), record their PIDs as launched-by-this-phase,
@@ -1284,8 +1672,9 @@ namespace CitechMcp.Tests
             /// poll then stops into the diagnostic bundle; cleanup
             /// still only closes ini-verified PIDs).
             /// </summary>
-            private void TrackCtDrawChildren()
+            private void TrackCtDrawChildren(Action<string> log = null)
             {
+                Action<string> sink = log ?? _output.WriteLine;
                 Process[] processes = Process.GetProcessesByName("CtDraw32");
                 try
                 {
@@ -1300,7 +1689,7 @@ namespace CitechMcp.Tests
                         bool match = CommandLineContainsTempIni(commandLine);
                         _launchedPids.Add(process.Id);
                         _builderPid = process.Id;
-                        _output.WriteLine(
+                        sink(
                             "Discovered CtDraw32 PID " + process.Id + " spawned during Studio-first lane. "
                             + "CommandLine: " + (commandLine ?? "(unavailable)")
                             + " tempIniMatch=" + match + ".");
