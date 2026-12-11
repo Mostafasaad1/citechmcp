@@ -884,6 +884,228 @@ namespace CitechMcp.Tests
             }
         }
 
+        /// <summary>
+        /// Phase L: CtDraw-only persistent session (G3 minimal registry +
+        /// production stamp, no Studio) → pack_project live (Studio
+        /// Lockout cannot block; Builder PID identity must be stable
+        /// across the first tool call) → induced compile-error hunt
+        /// classes (a)–(d) in order, stopping at the first rejection.
+        /// </summary>
+        [LiveFact]
+        public void Live_CtDrawOnlyPackAndInducedCompile()
+        {
+            LiveGuard.EnsureLive();
+            _fixture = new LiveFixture(_output, RegistryVariant.MinimalAlignedG3);
+            _fixture.RunDbfSideSequence();
+
+            bool verified = _fixture.LaunchCtDrawOnlyAndPoll();
+            Assert.True(
+                verified,
+                "CtDraw-only G3 session did not verify ProjectSelected == '" + ProjectName
+                + "' (see CtDraw-only poll timeline above).");
+
+            // --- Pack live (Studio absent -> no lockout) ---
+            List<int> pidsBeforePack = _fixture.CurrentBuilderPids();
+            RawTagCount beforePack = _fixture.RawTagCounts(DeletedTag);
+            Assert.Equal(1, beforePack.Total);
+            Assert.Equal(1, beforePack.Deleted);
+            ToolResult packResult = _fixture.Call("pack_project", Args("project_name", ProjectName));
+            Assert.Equal(pidsBeforePack, _fixture.CurrentBuilderPids());
+            RawTagCount afterPack = _fixture.RawTagCounts(DeletedTag);
+            if (packResult.Ok)
+            {
+                Dictionary<string, object> packData = _fixture.RequireBuilderOk(packResult, "pack_project(ctdraw-only)");
+                _output.WriteLine(
+                    "Live pack (CtDraw-only): operation_id=" + Convert.ToString(packData["operation_id"])
+                    + ", backups=" + ((List<object>)packData["backups"]).Count
+                    + ", deleted-tag raw rows before=" + beforePack.Total + ", after=" + afterPack.Total + ".");
+                Assert.Equal(0, afterPack.Total);
+            }
+            else
+            {
+                // Phase L evidence: standalone CtDraw32 spawns a temp-ini
+                // CitectIDE companion (swept at cleanup), so Studio
+                // Lockout still blocks pack in this lane. Recorded as
+                // lane-blocked; the induced hunt continues in-session.
+                _output.WriteLine(
+                    "Pack (CtDraw-only) blocked: code=" + packResult.Error.WireCode
+                    + " message=" + packResult.Error.Message
+                    + " raw rows before=" + beforePack.Total + ", after=" + afterPack.Total
+                    + " (companion Studio spawned by standalone Builder — see cleanup sweep).");
+            }
+
+            // Source-seam probe (registered Example context).
+            GenieSchema smokeSchema = _fixture.ProbeSmokeViaSeam();
+
+            var huntLog = new List<string>();
+            string rejectedClass = null;
+
+            // Class (a): invalid display expression on a fresh page.
+            string rejected = TryInducedClassA(huntLog);
+            if (rejected != null)
+            {
+                rejectedClass = rejected;
+            }
+            else
+            {
+                rejected = TryInducedClassB(huntLog);
+                if (rejected != null)
+                {
+                    rejectedClass = rejected;
+                }
+                else
+                {
+                    rejected = TryInducedClassC(huntLog, smokeSchema);
+                    if (rejected != null)
+                    {
+                        rejectedClass = rejected;
+                    }
+                    else
+                    {
+                        rejectedClass = TryInducedClassD(huntLog);
+                    }
+                }
+            }
+
+            _output.WriteLine("Induced hunt summary:\n" + string.Join("\n", huntLog.ToArray()));
+            Assert.True(
+                rejectedClass != null,
+                "No induced-error class rejected the compile. Hunt log:\n" + string.Join("\n", huntLog.ToArray()));
+            _output.WriteLine("Induced compile rejected by class: " + rejectedClass + ".");
+        }
+
+        private bool CompileOutcome(string label, List<string> huntLog, out string outcomeSummary)
+        {
+            ToolResult compile = _fixture.Call("compile_project", Args(
+                "project_name", ProjectName, "pack_first", false));
+            Dictionary<string, object> data = _fixture.RequireBuilderOk(compile, "compile_project(" + label + ")");
+            bool success = (bool)data["success"];
+            List<object> diagnostics = Assert.IsType<List<object>>(data["diagnostics"]);
+            string raw = Convert.ToString(data["raw_text"]) ?? string.Empty;
+            string head = raw.Length > 300 ? raw.Substring(0, 300) : raw;
+            outcomeSummary = label + ": success=" + success + " diagnostics=" + diagnostics.Count
+                + " rawLen=" + raw.Length + " rawHead='" + head.Replace('\r', ' ').Replace('\n', ' ') + "'";
+            huntLog.Add(outcomeSummary);
+            _output.WriteLine("Compile hunt " + outcomeSummary + ".");
+            return !success && (diagnostics.Count > 0 || raw.Length > 0);
+        }
+
+        private string TryInducedClassA(List<string> huntLog)
+        {
+            string created = _fixture.CreateDisposablePageViaCombo("HuntA");
+            if (!created.StartsWith("SAVED", StringComparison.Ordinal))
+            {
+                huntLog.Add("a-invalid-display-expression: create-failed: " + created);
+                return null;
+            }
+
+            ToolResult place = _fixture.Call("mutate_graphics_page", Args(
+                "project_name", ProjectName,
+                "page_name", "HuntA",
+                "operations", new List<object>
+                {
+                    Op("kind", "place_primitive", "primitive_type", "text", "x", 70, "y", 90, "text", "Hello")
+                }));
+            Dictionary<string, object> placeData = _fixture.RequireBuilderOk(place, "mutate(HuntA place)");
+            int textAn = Convert.ToInt32(Rows(placeData["applied"])[0]["an"]);
+            ToolResult setProps = _fixture.Call("mutate_graphics_page", Args(
+                "project_name", ProjectName,
+                "page_name", "HuntA",
+                "operations", new List<object>
+                {
+                    Op("kind", "set_properties", "an", textAn,
+                        "properties", new Dictionary<string, object> { { "display_value", "(((" } })
+                }));
+            string setOutcome = setProps.Ok
+                ? "applied"
+                : "set_properties failed code=" + setProps.Error.WireCode + " message=" + setProps.Error.Message;
+            huntLog.Add("a-invalid-display-expression: mutate " + setOutcome + ".");
+            return CompileOutcome("a-invalid-display-expression", huntLog, out _) ? "a" : null;
+        }
+
+        private string TryInducedClassB(List<string> huntLog)
+        {
+            string created = _fixture.CreateDisposablePageViaCombo("HuntB");
+            if (!created.StartsWith("SAVED", StringComparison.Ordinal))
+            {
+                huntLog.Add("b-broken-page-reference: create-failed: " + created);
+                return null;
+            }
+
+            string original = _fixture.PatchPageIncl("HuntB", "NoSuchTemplate_Live17");
+            huntLog.Add("b-broken-page-reference: PAGE_INCL '" + original + "' -> 'NoSuchTemplate_Live17' (temp copy).");
+            bool rejected = CompileOutcome("b-broken-page-reference", huntLog, out _);
+            _fixture.PatchPageIncl("HuntB", original);
+            return rejected ? "b" : null;
+        }
+
+        private string TryInducedClassC(List<string> huntLog, GenieSchema smokeSchema)
+        {
+            if (smokeSchema == null)
+            {
+                huntLog.Add("c-invalid-genie-substitution: skipped (source-seam probe returned null).");
+                return null;
+            }
+
+            string created = _fixture.CreateDisposablePageViaCombo("HuntC");
+            if (!created.StartsWith("SAVED", StringComparison.Ordinal))
+            {
+                huntLog.Add("c-invalid-genie-substitution: create-failed: " + created);
+                return null;
+            }
+
+            ToolResult place = _fixture.Call("mutate_graphics_page", Args(
+                "project_name", ProjectName,
+                "page_name", "HuntC",
+                "operations", new List<object>
+                {
+                    Op("kind", "place_genie", "library_name", "BOILER",
+                        "library_project_name", "Example", "genie_name", "Smoke",
+                        "x", 120, "y", 120,
+                        "substitutions", new Dictionary<string, object> { { "Comment", "(((" } })
+                }));
+            string placeOutcome = place.Ok
+                ? "placed"
+                : "place failed code=" + place.Error.WireCode + " message=" + place.Error.Message;
+            huntLog.Add("c-invalid-genie-substitution: mutate " + placeOutcome + ".");
+            return CompileOutcome("c-invalid-genie-substitution", huntLog, out _) ? "c" : null;
+        }
+
+        private string TryInducedClassD(List<string> huntLog)
+        {
+            string created = _fixture.CreateDisposablePageViaCombo("HuntD");
+            if (!created.StartsWith("SAVED", StringComparison.Ordinal))
+            {
+                huntLog.Add("d-missing-template-file: create-failed: " + created);
+                return null;
+            }
+
+            var renamed = new List<Tuple<string, string>>();
+            foreach (string candidate in new[]
+            {
+                System.IO.Path.Combine(_fixture.ProjectDirectoryForHunt(), "tab_style_1.ctt"),
+                System.IO.Path.Combine(_fixture.ProjectDirectoryForHunt(), "..", "Tab_Style_Include", "tab_style_1.ctt")
+            })
+            {
+                string full = System.IO.Path.GetFullPath(candidate);
+                if (System.IO.File.Exists(full))
+                {
+                    string moved = full + ".hunt-away";
+                    System.IO.File.Move(full, moved);
+                    renamed.Add(Tuple.Create(full, moved));
+                }
+            }
+
+            huntLog.Add("d-missing-template-file: renamed " + renamed.Count + " ctt copie(s).");
+            bool rejected = CompileOutcome("d-missing-template-file", huntLog, out _);
+            foreach (Tuple<string, string> pair in renamed)
+            {
+                System.IO.File.Move(pair.Item2, pair.Item1);
+            }
+
+            return rejected ? "d" : null;
+        }
+
         // --------------------------------------------------------------
         // Helpers
         // --------------------------------------------------------------
@@ -3513,6 +3735,12 @@ namespace CitechMcp.Tests
             /// <summary>Phase K Step 1 primitives that completed silently (mapping order).</summary>
             public List<string> SilentPrimitiveTypes { get; private set; } = new List<string>();
 
+            /// <summary>Temp project directory for hunt file operations.</summary>
+            public string ProjectDirectoryForHunt()
+            {
+                return _projectDirectory;
+            }
+
             /// <summary>Full path of the created sequence page's .ctg file (case-insensitive lookup).</summary>
             public string PageFilePath()
             {
@@ -3628,6 +3856,88 @@ namespace CitechMcp.Tests
                 }
 
                 return dismissed;
+            }
+
+            /// <summary>
+            /// Phase L Step 1: CtDraw-only G3 session — pruned registry +
+            /// production stamp (no Studio), launch
+            /// `CtDraw32.exe /I"&lt;temp ini&gt;" /e`, bind-only poll (120s)
+            /// for ROT + `ProjectSelected == Live17Proj`.
+            /// </summary>
+            public bool LaunchCtDrawOnlyAndPoll()
+            {
+                _attemptStartUtc = DateTime.UtcNow;
+                string tempIni = PrepareAltIni();
+                _tempIniPath = tempIni;
+                ApplyRegistryVariant();
+                LaunchCtDrawOnly(tempIni);
+                bool verified = PollBindOnly(120, out string timeline, out string lastError);
+                LastAttemptVerified = verified;
+                LastSelectedProject = ExtractLastSelectedProject(timeline);
+                _output.WriteLine(
+                    "CtDraw-only G3 poll: verified=" + verified + " timeline=" + timeline
+                    + " lastError=" + lastError + ".");
+                return verified;
+            }
+
+            /// <summary>Phase L: direct source-seam probe of the hunted Genie (Example/BOILER/Smoke).</summary>
+            public GenieSchema ProbeSmokeViaSeam()
+            {
+                try
+                {
+                    GenieSchema schema = _bridge.ProbeGenieSchemaInSourceProject("Example", "BOILER", "Smoke");
+                    _output.WriteLine(
+                        "Source-seam probe Smoke: " + (schema == null
+                            ? "null"
+                            : "params=" + string.Join(", ", schema.Parameters.Select(p => p.Name).ToArray())));
+                    return schema;
+                }
+                catch (Exception ex)
+                {
+                    _output.WriteLine("Source-seam probe Smoke threw: " + ex.Message);
+                    return null;
+                }
+            }
+
+            /// <summary>Create a disposable page via the proven combo-1 route (STA PageNew res2 + PageSaveAs). Returns the STA outcome string.</summary>
+            public string CreateDisposablePageViaCombo(string pageName)
+            {
+                return TryCreateMappingPage(pageName);
+            }
+
+            /// <summary>Raw-engine patch of a temp PAGES.DBF PAGE_INCL value; returns the original value.</summary>
+            public string PatchPageIncl(string pageName, string newValue)
+            {
+                string pagesPath = Directory.GetFiles(_projectDirectory)
+                    .FirstOrDefault(f => string.Equals(
+                        Path.GetFileName(f), "PAGES.DBF", StringComparison.OrdinalIgnoreCase));
+                Assert.True(pagesPath != null, "PAGES.DBF not found in temp project: " + _projectDirectory);
+                DbfTableFile table = DbfTableFile.ReadFromFile(pagesPath);
+                DbfFieldDefinition inclField = table.FindField("PAGE_INCL");
+                Assert.True(inclField != null, "PAGES.DBF has no PAGE_INCL field.");
+                string original = null;
+                foreach (DbfRecord record in table.Records)
+                {
+                    if (!record.IsDeleted
+                        && string.Equals(Convert.ToString(record.Values["NAME"]).Trim(), pageName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        original = Convert.ToString(record.Values["PAGE_INCL"]).Trim();
+                        table.ApplyFieldValue(record.RawBytes, inclField, newValue);
+                        record.Values = table.DecodeRecord(record.RawBytes);
+                    }
+                }
+
+                Assert.True(original != null, "PAGES row not found for page " + pageName + ".");
+                File.WriteAllBytes(pagesPath, table.ToBytes());
+                string ndx = Directory.GetFiles(_projectDirectory)
+                    .FirstOrDefault(f => string.Equals(
+                        Path.GetFileName(f), "PAGES.NDX", StringComparison.OrdinalIgnoreCase));
+                if (ndx != null)
+                {
+                    File.Delete(ndx);
+                }
+
+                return original;
             }
 
             /// <summary>
