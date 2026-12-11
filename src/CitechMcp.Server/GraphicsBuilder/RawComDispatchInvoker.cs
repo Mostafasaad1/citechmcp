@@ -32,6 +32,12 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const uint LcidSystemDefault = 0x400;
         private const short DispatchMethod = 1;
 
+        /// <summary><c>DISPATCH_PROPERTYPUT</c> wFlags (ticket #15, ADR 0008).</summary>
+        private const short DispatchPropertyPut = 4;
+
+        /// <summary><c>DISPID_PROPERTYPUT</c>: the named-argument dispid carrying a property-put value.</summary>
+        private const int DispIdPropertyPut = -3;
+
         private readonly Dictionary<string, int> _dispIdCache = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private object _cachedApplication;
 
@@ -139,6 +145,55 @@ namespace CitechMcp.Server.GraphicsBuilder
                 for (int i = 0; i < inBstrs.Count; i++) Marshal.FreeBSTR(inBstrs[i]);
                 for (int i = 0; i < slots.Count; i++) Marshal.FreeCoTaskMem(slots[i]);
                 Marshal.FreeCoTaskMem(rgvarg);
+                Marshal.FreeCoTaskMem(dispParams);
+                Marshal.FreeCoTaskMem(pResult);
+                Marshal.FreeCoTaskMem(pExcepInfo);
+            }
+        }
+
+        public ComInvocationResult InvokePropertyPut(object application, string member, object value)
+        {
+            if (application == null) throw new ArgumentNullException("application");
+            if (member == null) throw new ArgumentNullException("member");
+
+            IDispatchRaw dispatch = (IDispatchRaw)application;
+            int dispId = ResolveDispId(dispatch, application, member);
+
+            IntPtr rgvarg = Marshal.AllocCoTaskMem(VariantSize);
+            IntPtr namedArgs = Marshal.AllocCoTaskMem(IntPtr.Size);
+            IntPtr dispParams = Marshal.AllocCoTaskMem(DispParamsSize);
+            IntPtr pResult = Marshal.AllocCoTaskMem(VariantSize);
+            IntPtr pExcepInfo = Marshal.AllocCoTaskMem(ExcepInfoSize);
+            var slots = new List<IntPtr>();
+            var inBstrs = new List<IntPtr>();
+            try
+            {
+                Zero(pExcepInfo, ExcepInfoSize);
+                WriteArgument(rgvarg, value, slots, inBstrs);
+                Marshal.WriteInt32(namedArgs, 0, DispIdPropertyPut);
+                Marshal.WriteIntPtr(dispParams, 0, rgvarg);
+                Marshal.WriteIntPtr(dispParams, IntPtr.Size, namedArgs);
+                Marshal.WriteInt32(dispParams, 2 * IntPtr.Size, 1);
+                Marshal.WriteInt32(dispParams, 2 * IntPtr.Size + 4, 1);
+                WriteVariant(pResult, VtEmpty, 0);
+
+                Guid iid = Guid.Empty;
+                uint argErr;
+                int hr = dispatch.Invoke(dispId, ref iid, LcidSystemDefault, DispatchPropertyPut, dispParams, pResult, pExcepInfo, out argErr);
+                if (hr != 0)
+                {
+                    string description = ReadExcepInfoDescription(pExcepInfo);
+                    throw new ComInvocationException(member, hr, description, argErr);
+                }
+
+                return new ComInvocationResult(null, new object[0]);
+            }
+            finally
+            {
+                for (int i = 0; i < inBstrs.Count; i++) Marshal.FreeBSTR(inBstrs[i]);
+                for (int i = 0; i < slots.Count; i++) Marshal.FreeCoTaskMem(slots[i]);
+                Marshal.FreeCoTaskMem(rgvarg);
+                Marshal.FreeCoTaskMem(namedArgs);
                 Marshal.FreeCoTaskMem(dispParams);
                 Marshal.FreeCoTaskMem(pResult);
                 Marshal.FreeCoTaskMem(pExcepInfo);

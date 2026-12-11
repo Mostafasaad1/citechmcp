@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using CitechMcp.Core.Build;
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Seams;
@@ -32,11 +34,13 @@ namespace CitechMcp.Server.GraphicsBuilder
     /// <see cref="ProjectCompile"/>,
     /// <see cref="PackProject"/>, <see cref="ReloadGraphicsPage"/> (the
     /// page-restore reopen lane; live re-verification deferred to
-    /// hardening), <see cref="DetectModalDialog"/>.
-    /// <see cref="ApplyMutation"/> and <see cref="CapturePreview"/>
-    /// remain clearly <see cref="NotSupportedException"/> until the
-    /// later graphics tickets prove placement/preview on a disposable
-    /// instance.
+    /// hardening), <see cref="ApplyMutationBatch"/> /
+    /// <see cref="ApplyMutation"/> (placement/drawing/selection/
+    /// property-puts on the evidenced member surface of ADR 0008;
+    /// live placement proof deferred to hardening while a user Builder
+    /// session runs), <see cref="DetectModalDialog"/>.
+    /// <see cref="CapturePreview"/> remains clearly
+    /// <see cref="NotSupportedException"/> until the preview ticket.
     /// </summary>
     public sealed class GraphicsBuilderBridge : IGraphicsBuilderBridge, IDisposable
     {
@@ -70,6 +74,48 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberPageSaveAs = "PageSaveAs";
         private const string MemberProjectCompile = "ProjectCompile";
         private const string MemberProjectPackDatabase = "ProjectPackDatabase";
+
+        // Mutation lane (ticket #15; member evidence in ADR 0008).
+        private const string MemberLibraryObjectPlaceEx = "LibraryObjectPlaceEx";
+        private const string MemberLibraryObjectPutProperty = "LibraryObjectPutProperty";
+        private const string MemberDrawLine = "DrawLine";
+        private const string MemberDrawRectangle = "DrawRectangle";
+        private const string MemberDrawEllipse = "DrawEllipse";
+        private const string MemberDrawText = "DrawText";
+        private const string MemberDrawButton = "DrawButton";
+        private const string MemberDrawNumber = "DrawNumber";
+        private const string MemberDrawPipeStart = "DrawPipeStart";
+        private const string MemberDrawPipeSection = "DrawPipeSection";
+        private const string MemberDrawPipeEnd = "DrawPipeEnd";
+        private const string MemberPageSelectObject = "PageSelectObject";
+        private const string MemberPageDeleteObject = "PageDeleteObject";
+        private const string MemberPageSave = "PageSave";
+        private const string MemberPositionAt = "PositionAt";
+        private const string MemberAttributeX = "AttributeX";
+        private const string MemberAttributeY = "AttributeY";
+        private const string MemberPropertiesButtonPut = "PropertiesButtonPut";
+        private const string MemberPropertiesDisplayValuePut = "PropertiesDisplayValuePut";
+        private const string MemberPropertiesInputTouchPut = "PropertiesInputTouchPut";
+
+        // Property-put members (TLB invkind 4; see ADR 0008).
+        private const string MemberAttributeFillColour = "AttributeFillColour";
+        private const string MemberAttributeLineColour = "AttributeLineColour";
+        private const string MemberAttributeTextColour = "AttributeTextColour";
+        private const string MemberAttributeText = "AttributeText";
+        private const string MemberPropertyVisibility = "PropertyVisibility";
+        private const string MemberAlarmIndicatorSetExpr = "AlarmIndicatorSetExpr";
+        private const string MemberAlarmIndicatorSetEnabled = "AlarmIndicatorSetEnabled";
+
+        /// <summary>GenieOrSymbol codes for <c>LibraryObjectPlaceEx</c> (Place help, ADR 0008).</summary>
+        private const short GenieOrSymbolGenie = 1;
+
+        private const short GenieOrSymbolSymbol = 2;
+
+        /// <summary>Touch action code for <c>PropertiesInputTouchPut</c>: Down (help).</summary>
+        private const short TouchActionDown = 1;
+
+        /// <summary>Repeat rate passed with a Down touch action (help range 1..32000).</summary>
+        private const short TouchRepeatRateForDown = 1000;
 
         private readonly ICitectHostEnvironment _host;
         private readonly ICitechMcpLogger _logger;
@@ -239,43 +285,48 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 EnsureAttachedOnSta(projectName);
                 EnsurePageOpenOnSta(projectName, pageName);
+                return EnumerateOnSta(projectName, pageName);
+            });
+        }
 
-                var objects = new List<GraphicsPageObject>();
-                bool hasObject;
+        /// <summary>AN enumeration on the STA thread (page already open/verified by the caller).</summary>
+        private List<GraphicsPageObject> EnumerateOnSta(string projectName, string pageName)
+        {
+            var objects = new List<GraphicsPageObject>();
+            bool hasObject;
+            try
+            {
+                InvokeOnSta(MemberPageAllGetFirstAN);
+                hasObject = true;
+            }
+            catch (ComInvocationException)
+            {
+                hasObject = false;
+            }
+
+            while (hasObject)
+            {
+                int an = Convert.ToInt32(InvokeOnSta(MemberAttributeAN).ReturnValue);
+                string objectClass = InvokeOnSta(MemberAttributeClass).ReturnValue as string;
+                objects.Add(new GraphicsPageObject
+                {
+                    ProjectName = projectName,
+                    PageName = pageName,
+                    AnimationNumber = an,
+                    ObjectType = objectClass
+                });
+
                 try
                 {
-                    InvokeOnSta(MemberPageAllGetFirstAN);
-                    hasObject = true;
+                    InvokeOnSta(MemberPageAllGetNextAN);
                 }
                 catch (ComInvocationException)
                 {
                     hasObject = false;
                 }
+            }
 
-                while (hasObject)
-                {
-                    int an = Convert.ToInt32(InvokeOnSta(MemberAttributeAN).ReturnValue);
-                    string objectClass = InvokeOnSta(MemberAttributeClass).ReturnValue as string;
-                    objects.Add(new GraphicsPageObject
-                    {
-                        ProjectName = projectName,
-                        PageName = pageName,
-                        AnimationNumber = an,
-                        ObjectType = objectClass
-                    });
-
-                    try
-                    {
-                        InvokeOnSta(MemberPageAllGetNextAN);
-                    }
-                    catch (ComInvocationException)
-                    {
-                        hasObject = false;
-                    }
-                }
-
-                return objects;
-            });
+            return objects;
         }
 
         // ------------------------------------------------------------------
@@ -532,10 +583,447 @@ namespace CitechMcp.Server.GraphicsBuilder
         // Not yet proven lanes (later graphics tickets)
         // ------------------------------------------------------------------
 
+        /// <summary>
+        /// Apply one mutation as a batch of one (shared save/verify
+        /// path). Batch failures surface as their underlying frozen
+        /// <see cref="ToolException"/> code (the caller of this legacy
+        /// single-op lane owns no rollback snapshot).
+        /// </summary>
         public GraphicsPageObject ApplyMutation(string projectName, string pageName, GraphicsPageMutation mutation)
         {
-            throw new NotSupportedException(
-                "Graphics Builder mutation is not implemented in the bridge skeleton ticket: placement/editing requires disposable-instance proof (see docs/adr/0007). This lane arrives with the graphics authoring tickets.");
+            if (mutation == null) throw new ArgumentNullException("mutation");
+            GraphicsMutationBatchResult result;
+            try
+            {
+                result = ApplyMutationBatch(projectName, pageName, new[] { mutation });
+            }
+            catch (GraphicsMutationBatchException bex)
+            {
+                throw new ToolException(bex.FailureCode, bex.FailureMessage, bex.FailureDetails);
+            }
+
+            GraphicsMutationResult first = result.Results.Count > 0 ? result.Results[0] : null;
+            return new GraphicsPageObject
+            {
+                ProjectName = projectName,
+                PageName = pageName,
+                AnimationNumber = first != null && first.AnimationNumber.HasValue ? first.AnimationNumber.Value : 0,
+                ObjectType = first != null && first.ObjectType != null ? first.ObjectType : mutation.Operation
+            };
+        }
+
+        /// <summary>
+        /// Execute a fail-fast mutation batch (ADR 0008): attach/open
+        /// first (mismatch/modal propagate plainly), then one STA item
+        /// per operation, a single <c>PageSave</c>, and re-enumeration
+        /// verification. Any failure after operations begin raises
+        /// <see cref="GraphicsMutationBatchException"/> with the applied
+        /// indexes for caller rollback.
+        /// </summary>
+        public GraphicsMutationBatchResult ApplyMutationBatch(string projectName, string pageName, IReadOnlyList<GraphicsPageMutation> mutations)
+        {
+            RequireProjectName(projectName);
+            RequirePageName(pageName);
+            if (mutations == null || mutations.Count == 0)
+            {
+                throw new ArgumentException("At least one mutation operation is required.", "mutations");
+            }
+
+            ThrowIfModalDialog();
+            RunSta<bool>("ApplyMutationBatchAttach", _pageTimeout, delegate
+            {
+                EnsureAttachedOnSta(projectName);
+                EnsurePageOpenOnSta(projectName, pageName);
+                return true;
+            });
+
+            var results = new List<GraphicsMutationResult>();
+            var applied = new List<int>();
+            for (int i = 0; i < mutations.Count; i++)
+            {
+                int index = i;
+                GraphicsPageMutation mutation = mutations[i];
+                if (mutation == null)
+                {
+                    throw new GraphicsMutationBatchException(
+                        new List<int>(applied), index, "operations",
+                        ToolErrorCode.ValidationFailed,
+                        "Mutation operation at index " + index + " is null.",
+                        new Dictionary<string, object> { { "operation_index", index } });
+                }
+
+                try
+                {
+                    ThrowIfModalDialog();
+                    GraphicsMutationResult result = RunSta<GraphicsMutationResult>("ApplyMutation", _pageTimeout, delegate
+                    {
+                        return ExecuteMutationOnSta(projectName, pageName, mutation, index);
+                    });
+                    results.Add(result);
+                    applied.Add(index);
+                }
+                catch (ToolException tex)
+                {
+                    throw new GraphicsMutationBatchException(
+                        new List<int>(applied), index, "operations", tex.Code, tex.Message, tex.Details);
+                }
+            }
+
+            try
+            {
+                RunSta<bool>("PageSave", _pageTimeout, delegate
+                {
+                    InvokeOnSta(MemberPageSave);
+                    return true;
+                });
+            }
+            catch (ToolException tex)
+            {
+                throw new GraphicsMutationBatchException(
+                    new List<int>(applied), null, "save", tex.Code, tex.Message, tex.Details);
+            }
+
+            try
+            {
+                RunSta<bool>("ApplyMutationVerify", _pageTimeout, delegate
+                {
+                    var present = new HashSet<int>(
+                        EnumerateOnSta(projectName, pageName).Select(o => o.AnimationNumber));
+                    foreach (GraphicsMutationResult result in results)
+                    {
+                        bool isDelete = string.Equals(result.Operation, "delete_objects", StringComparison.Ordinal);
+                        foreach (int an in result.AnimationNumbers)
+                        {
+                            bool expectedPresent = !isDelete;
+                            if (expectedPresent && !present.Contains(an))
+                            {
+                                throw VerificationFailure(projectName, pageName, result, an, expectedPresent);
+                            }
+
+                            if (!expectedPresent && present.Contains(an))
+                            {
+                                throw VerificationFailure(projectName, pageName, result, an, expectedPresent);
+                            }
+                        }
+                    }
+
+                    return true;
+                });
+            }
+            catch (ToolException tex)
+            {
+                throw new GraphicsMutationBatchException(
+                    new List<int>(applied), null, "verify", tex.Code, tex.Message, tex.Details);
+            }
+
+            return new GraphicsMutationBatchResult { Results = results, Saved = true };
+        }
+
+        private static ToolException VerificationFailure(string projectName, string pageName, GraphicsMutationResult result, int an, bool expectedPresent)
+        {
+            return new ToolException(
+                ToolErrorCode.InternalError,
+                "Post-save verification failed on Graphics Page '" + pageName + "' in Project '" + projectName
+                + "': AN " + an + " from operation " + result.OperationIndex + " (" + result.Operation
+                + ") is " + (expectedPresent ? "missing" : "still present") + " after PageSave re-enumeration.",
+                new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "page_name", pageName },
+                    { "operation_index", result.OperationIndex },
+                    { "operation", result.Operation },
+                    { "an", an },
+                    { "expected_present", expectedPresent }
+                });
+        }
+
+        // ------------------------------------------------------------------
+        // Per-operation execution (all COM access inside STA delegates;
+        // member evidence in ADR 0008)
+        // ------------------------------------------------------------------
+
+        private GraphicsMutationResult ExecuteMutationOnSta(string projectName, string pageName, GraphicsPageMutation mutation, int operationIndex)
+        {
+            string operation = mutation.Operation ?? string.Empty;
+            switch (operation)
+            {
+                case "place_genie":
+                    InvokeOnSta(
+                        MemberLibraryObjectPlaceEx,
+                        mutation.LibraryProjectName ?? projectName,
+                        mutation.LibraryName ?? string.Empty,
+                        mutation.ItemName ?? string.Empty,
+                        GenieOrSymbolGenie,
+                        true,
+                        (short)(mutation.X ?? 0),
+                        (short)(mutation.Y ?? 0));
+                    if (mutation.Substitutions != null)
+                    {
+                        foreach (string key in mutation.Substitutions.Keys.OrderBy(k => k, StringComparer.Ordinal))
+                        {
+                            InvokeOnSta(MemberLibraryObjectPutProperty, key, mutation.Substitutions[key] ?? string.Empty);
+                        }
+                    }
+
+                    return PlacementResult(operationIndex, operation, ReadAnimationNumberOnSta(), ReadClassOnSta());
+
+                case "place_symbol":
+                    InvokeOnSta(
+                        MemberLibraryObjectPlaceEx,
+                        mutation.LibraryProjectName ?? projectName,
+                        mutation.LibraryName ?? string.Empty,
+                        mutation.ItemName ?? string.Empty,
+                        GenieOrSymbolSymbol,
+                        true,
+                        (short)(mutation.X ?? 0),
+                        (short)(mutation.Y ?? 0));
+                    return PlacementResult(operationIndex, operation, ReadAnimationNumberOnSta(), ReadClassOnSta());
+
+                case "place_primitive":
+                    ExecutePrimitiveOnSta(mutation);
+                    return PlacementResult(operationIndex, operation, ReadAnimationNumberOnSta(), ReadClassOnSta());
+
+                case "set_properties":
+                    int targetAn = mutation.AnimationNumber ?? BagInt(mutation.Properties, "an", 0);
+                    InvokeOnSta(MemberPageSelectObject, (short)targetAn);
+                    ApplyPropertiesOnSta(mutation);
+                    return new GraphicsMutationResult
+                    {
+                        OperationIndex = operationIndex,
+                        Operation = operation,
+                        AnimationNumbers = new List<int> { targetAn },
+                        ObjectType = ReadClassOnSta()
+                    };
+
+                case "delete_objects":
+                    IReadOnlyList<int> targets = mutation.TargetAnimationNumbers;
+                    if ((targets == null || targets.Count == 0) && mutation.Properties != null)
+                    {
+                        object bagTargets;
+                        targets = mutation.Properties.TryGetValue("ans", out bagTargets)
+                            ? bagTargets as IReadOnlyList<int>
+                            : null;
+                    }
+
+                    var deleted = new List<int>();
+                    if (targets != null)
+                    {
+                        foreach (int an in targets)
+                        {
+                            InvokeOnSta(MemberPageSelectObject, (short)an);
+                            InvokeOnSta(MemberPageDeleteObject);
+                            deleted.Add(an);
+                        }
+                    }
+
+                    return new GraphicsMutationResult
+                    {
+                        OperationIndex = operationIndex,
+                        Operation = operation,
+                        AnimationNumbers = deleted,
+                        ObjectType = null
+                    };
+
+                default:
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "Unsupported graphics mutation operation '" + operation + "' at index " + operationIndex + ".",
+                        new Dictionary<string, object>
+                        {
+                            { "operation_index", operationIndex },
+                            { "operation", operation }
+                        });
+            }
+        }
+
+        private static GraphicsMutationResult PlacementResult(int operationIndex, string operation, int an, string objectClass)
+        {
+            return new GraphicsMutationResult
+            {
+                OperationIndex = operationIndex,
+                Operation = operation,
+                AnimationNumbers = new List<int> { an },
+                ObjectType = objectClass
+            };
+        }
+
+        private void ExecutePrimitiveOnSta(GraphicsPageMutation mutation)
+        {
+            short x = (short)(mutation.X ?? 0);
+            short y = (short)(mutation.Y ?? 0);
+            short width = (short)(mutation.Width ?? 0);
+            short height = (short)(mutation.Height ?? 0);
+            short toX = (short)(x + width);
+            short toY = (short)(y + height);
+            switch (mutation.PrimitiveType ?? string.Empty)
+            {
+                case "line_pipe":
+                    InvokeOnSta(MemberDrawPipeStart, x, y);
+                    InvokeOnSta(MemberDrawPipeSection, toX, toY);
+                    InvokeOnSta(MemberDrawPipeEnd);
+                    break;
+
+                case "rectangle":
+                    InvokeOnSta(MemberDrawRectangle, x, y, toX, toY);
+                    break;
+
+                case "ellipse":
+                    InvokeOnSta(MemberDrawEllipse, x, y, toX, toY);
+                    break;
+
+                case "text":
+                    InvokeOnSta(MemberDrawText, mutation.Text ?? string.Empty, x, y);
+                    break;
+
+                case "button":
+                    InvokeOnSta(MemberDrawButton, x, y, toX, toY);
+                    if (mutation.Text != null)
+                    {
+                        InvokeOnSta(MemberPropertiesButtonPut, (short)0, mutation.Text, string.Empty, string.Empty, string.Empty);
+                    }
+
+                    break;
+
+                case "number_display":
+                    InvokeOnSta(MemberDrawNumber, x, y);
+                    if (mutation.Text != null)
+                    {
+                        InvokeOnSta(MemberPropertiesDisplayValuePut, (short)3, mutation.Text, string.Empty, string.Empty, string.Empty, string.Empty);
+                    }
+
+                    break;
+
+                default:
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "Unsupported primitive type '" + (mutation.PrimitiveType ?? string.Empty) + "'.",
+                        new Dictionary<string, object> { { "primitive_type", mutation.PrimitiveType } });
+            }
+        }
+
+        /// <summary>
+        /// Apply allow-listed <c>set_properties</c> values to the
+        /// currently selected object in a fixed order (geometry first,
+        /// then text/colors/visibility/display/touch/alarm) so batch
+        /// behaviour is deterministic regardless of bag ordering.
+        /// </summary>
+        private void ApplyPropertiesOnSta(GraphicsPageMutation mutation)
+        {
+            IReadOnlyDictionary<string, object> properties =
+                mutation.Properties ?? new Dictionary<string, object>();
+
+            object value;
+            bool hasX = properties.TryGetValue("x", out value) && value != null;
+            int newX = hasX ? Convert.ToInt32(value, CultureInfo.InvariantCulture) : 0;
+            bool hasY = properties.TryGetValue("y", out value) && value != null;
+            int newY = hasY ? Convert.ToInt32(value, CultureInfo.InvariantCulture) : 0;
+            if (hasX || hasY)
+            {
+                if (!hasX) newX = Convert.ToInt32(InvokeOnSta(MemberAttributeX).ReturnValue);
+                if (!hasY) newY = Convert.ToInt32(InvokeOnSta(MemberAttributeY).ReturnValue);
+                InvokeOnSta(MemberPositionAt, (short)newX, (short)newY);
+            }
+
+            if (properties.TryGetValue("text", out value) && value != null)
+            {
+                PropertyPutOnSta(MemberAttributeText, Convert.ToString(value, CultureInfo.InvariantCulture));
+            }
+
+            if (properties.TryGetValue("fill_color", out value) && value != null)
+            {
+                PropertyPutOnSta(MemberAttributeFillColour, (short)Convert.ToInt32(value, CultureInfo.InvariantCulture));
+            }
+
+            if (properties.TryGetValue("line_color", out value) && value != null)
+            {
+                PropertyPutOnSta(MemberAttributeLineColour, (short)Convert.ToInt32(value, CultureInfo.InvariantCulture));
+            }
+
+            if (properties.TryGetValue("text_color", out value) && value != null)
+            {
+                PropertyPutOnSta(MemberAttributeTextColour, (short)Convert.ToInt32(value, CultureInfo.InvariantCulture));
+            }
+
+            if (properties.TryGetValue("visibility", out value) && value != null)
+            {
+                PropertyPutOnSta(MemberPropertyVisibility, Convert.ToString(value, CultureInfo.InvariantCulture));
+            }
+
+            if (properties.TryGetValue("display_value", out value) && value != null)
+            {
+                string expression = Convert.ToString(value, CultureInfo.InvariantCulture);
+                short displayType = DisplayTypeFromBag(properties);
+                InvokeOnSta(
+                    MemberPropertiesDisplayValuePut,
+                    displayType, expression, string.Empty, string.Empty, string.Empty, string.Empty);
+            }
+
+            if (properties.TryGetValue("touch_cicode", out value) && value != null)
+            {
+                InvokeOnSta(
+                    MemberPropertiesInputTouchPut,
+                    TouchActionDown,
+                    Convert.ToString(value, CultureInfo.InvariantCulture),
+                    string.Empty,
+                    TouchRepeatRateForDown);
+            }
+
+            if (properties.TryGetValue("alarm_indicator", out value) && value != null)
+            {
+                PropertyPutOnSta(MemberAlarmIndicatorSetExpr, Convert.ToString(value, CultureInfo.InvariantCulture));
+                PropertyPutOnSta(MemberAlarmIndicatorSetEnabled, true);
+            }
+
+            if (properties.TryGetValue("alarm_indicator_enabled", out value) && value != null)
+            {
+                PropertyPutOnSta(MemberAlarmIndicatorSetEnabled, Convert.ToBoolean(value, CultureInfo.InvariantCulture));
+            }
+        }
+
+        private short DisplayTypeFromBag(IReadOnlyDictionary<string, object> properties)
+        {
+            object explicitType;
+            if (properties.TryGetValue("display_value_type", out explicitType) && explicitType != null)
+            {
+                string kind = Convert.ToString(explicitType, CultureInfo.InvariantCulture);
+                switch ((kind ?? string.Empty).Trim().ToLowerInvariant())
+                {
+                    case "on_off": return 0;
+                    case "multistate": return 1;
+                    case "array": return 2;
+                    case "numeric": return 3;
+                    case "string": return 4;
+                    default: break;
+                }
+            }
+
+            // ADR 0008 heuristic: Text objects take String (4); every
+            // other selected class takes Numeric (3). Live fidelity of
+            // the class probe is deferred to hardening.
+            return string.Equals(ReadClassOnSta(), "Text", StringComparison.OrdinalIgnoreCase) ? (short)4 : (short)3;
+        }
+
+        private int ReadAnimationNumberOnSta()
+        {
+            return Convert.ToInt32(InvokeOnSta(MemberAttributeAN).ReturnValue);
+        }
+
+        private string ReadClassOnSta()
+        {
+            return InvokeOnSta(MemberAttributeClass).ReturnValue as string;
+        }
+
+        private void PropertyPutOnSta(string member, object value)
+        {
+            _invoker.InvokePropertyPut(_application, member, value);
+        }
+
+        private static int BagInt(IReadOnlyDictionary<string, object> properties, string key, int fallback)
+        {
+            object value;
+            return properties != null && properties.TryGetValue(key, out value) && value != null
+                ? Convert.ToInt32(value, CultureInfo.InvariantCulture)
+                : fallback;
         }
 
         public byte[] CapturePreview(string projectName, string pageName)

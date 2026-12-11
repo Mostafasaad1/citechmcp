@@ -39,6 +39,16 @@ namespace CitechMcp.Server.GraphicsBuilder
         /// failed HRESULT.
         /// </summary>
         ComInvocationResult Invoke(object application, string member, object[] args);
+
+        /// <summary>
+        /// Write a single-value dispatch property by name
+        /// (<c>DISPATCH_PROPERTYPUT</c> with the named argument
+        /// <c>DISPID_PROPERTYPUT (-3)</c>), for the <c>Attribute*</c> /
+        /// <c>PropertyVisibility</c> / <c>AlarmIndicatorSet*</c> members
+        /// the TLB models as invkind-4 properties (ADR 0008). Throws
+        /// <see cref="ComInvocationException"/> on a failed HRESULT.
+        /// </summary>
+        ComInvocationResult InvokePropertyPut(object application, string member, object value);
     }
 
     /// <summary>

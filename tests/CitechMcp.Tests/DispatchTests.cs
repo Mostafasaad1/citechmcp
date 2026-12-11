@@ -158,7 +158,7 @@ namespace CitechMcp.Tests
             Assert.Equal(true, data["active_page_verified"]);
             Assert.Equal(1, data["object_count"]);
             Assert.Equal(7, data["first_animation_number"]);
-            Assert.Equal(42, data["mutated_animation_number"]);
+            Assert.Equal(100, data["mutated_animation_number"]);
             Assert.Equal("place_genie", data["mutated_object_type"]);
             Assert.Equal(4, data["preview_byte_count"]);
             Assert.Equal(new[] { "Equipment", "StatusTag" }, Assert.IsAssignableFrom<IReadOnlyList<string>>(data["genie_substitutions"]));

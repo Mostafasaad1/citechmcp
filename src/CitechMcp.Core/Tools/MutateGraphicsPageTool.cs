@@ -1,0 +1,49 @@
+using System.Collections.Generic;
+
+namespace CitechMcp.Core.Tools
+{
+    /// <summary>
+    /// <c>mutate_graphics_page</c>: fail-fast batch mutation of one
+    /// Graphics Page (place Genies/Symbols/Primitives, set allow-listed
+    /// properties, delete by AN) with a pre-batch Snapshot Backup,
+    /// rollback on any failure, and non-blocking wiring warnings.
+    /// </summary>
+    public static class MutateGraphicsPageTool
+    {
+        public const string ToolName = "mutate_graphics_page";
+
+        public static ToolDefinition CreateDefinition()
+        {
+            return new ToolDefinition(
+                ToolName,
+                "Mutate one Graphics Page through the Graphics Builder bridge as a fail-fast batch with a pre-batch Snapshot Backup and rollback on any failure. "
+                + "Arguments: project_name, page_name, operations (required non-empty array). Operation kinds (closed allow-list; unknown kinds/primitives/properties fail pre-validation with zero Builder calls): "
+                + "place_genie {library_name, genie_name, x, y, substitutions{param:value}} (substitutions validated against the probed Genie schema); "
+                + "place_symbol {library_name, symbol_name, x, y}; "
+                + "place_primitive {primitive_type: line_pipe|rectangle|ellipse|text|button|number_display, x, y, width?, height?, text?} (text only for text/button/number_display; primitives default to 100x50, line_pipe 100x0, button 100x30); "
+                + "set_properties {an, properties{...}} with properties limited to x, y, fill_color, line_color, text_color (0-255), text, visibility, display_value (+ optional display_value_type), touch_cicode, alarm_indicator, alarm_indicator_enabled; "
+                + "delete_objects {ans:[...]}. "
+                + "width/height on place_genie/place_symbol/set_properties are rejected at validation (no evidenced COM resize member, ADR 0008); Super Genie placement is rejected at validation (ADR 0007, V2). "
+                + "System Projects are blocked; the per-Project write lock is held and the .ctg is backed up first (operation_id/backup_id returned). On any op failure the page is restored from the backup and errors carry applied_then_rolled_back indexes plus the failure diagnostic. "
+                + "Returns applied operations with AN handles and non-blocking warnings[] for unresolved tag/Equipment references in display_value/touch_cicode/alarm_indicator and Genie substitutions (valid Cicode calls, literals, and macros never warn).",
+                new Dictionary<string, object>
+                {
+                    { "type", "object" },
+                    {
+                        "properties", new Dictionary<string, object>
+                        {
+                            { "project_name", new Dictionary<string, object> { { "type", "string" } } },
+                            { "page_name", new Dictionary<string, object> { { "type", "string" } } },
+                            { "operations", new Dictionary<string, object> { { "type", "array" } } }
+                        }
+                    },
+                    { "required", new List<object> { "project_name", "page_name", "operations" } },
+                    { "additionalProperties", false }
+                },
+                delegate (ToolContext context, IReadOnlyDictionary<string, object> arguments)
+                {
+                    return new Graphics.GraphicsMutationService(context).MutateGraphicsPage(arguments);
+                });
+        }
+    }
+}

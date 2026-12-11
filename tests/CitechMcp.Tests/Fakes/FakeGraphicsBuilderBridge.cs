@@ -146,14 +146,128 @@ namespace CitechMcp.Tests.Fakes
 
         public GraphicsPageObject ApplyMutation(string projectName, string pageName, GraphicsPageMutation mutation)
         {
-            AppliedMutations.Add(mutation);
+            GraphicsMutationBatchResult result = ApplyMutationBatch(projectName, pageName, new[] { mutation });
+            GraphicsMutationResult first = result.Results.Count > 0 ? result.Results[0] : null;
             return new GraphicsPageObject
             {
                 ProjectName = projectName,
                 PageName = pageName,
-                AnimationNumber = mutation != null && mutation.AnimationNumber.HasValue ? mutation.AnimationNumber.Value : 42,
-                ObjectType = mutation != null ? mutation.Operation : null
+                AnimationNumber = first != null && first.AnimationNumber.HasValue ? first.AnimationNumber.Value : 0,
+                ObjectType = first != null && first.ObjectType != null ? first.ObjectType : (mutation != null ? mutation.Operation : null)
             };
+        }
+
+        /// <summary>When set, the batch operation at this index fails (after <see cref="BatchOperationHook"/> runs).</summary>
+        public int? BatchFailureAtIndex { get; set; }
+
+        /// <summary>Failure thrown for <see cref="BatchFailureAtIndex"/> / save / verify phases (ToolException codes are preserved).</summary>
+        public Exception BatchFailure { get; set; }
+
+        /// <summary>When true, the fake PageSave step fails with a batch failure (phase <c>save</c>).</summary>
+        public bool BatchFailAtSave { get; set; }
+
+        /// <summary>When true, the fake verification step fails with a batch failure (phase <c>verify</c>).</summary>
+        public bool BatchFailAtVerify { get; set; }
+
+        /// <summary>Hook invoked per operation index before the failure check (simulates partial on-disk writes).</summary>
+        public Action<int> BatchOperationHook { get; set; }
+
+        /// <summary>Next fake AN assigned to a placement; increments per placement.</summary>
+        public int NextAnimationNumber { get; set; } = 100;
+
+        /// <summary>Pages the fake batch saved, in call order ("project|page").</summary>
+        public List<string> SavedPages { get; } = new List<string>();
+
+        public int BatchCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "ApplyMutationBatch").Count; }
+        }
+
+        public int PageSaveCallCount
+        {
+            get { return SavedPages.Count; }
+        }
+
+        public GraphicsMutationBatchResult ApplyMutationBatch(string projectName, string pageName, IReadOnlyList<GraphicsPageMutation> mutations)
+        {
+            CallLog.Add("ApplyMutationBatch");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (mutations == null || mutations.Count == 0)
+            {
+                throw new ArgumentException("At least one mutation operation is required.", "mutations");
+            }
+
+            ActiveProject = projectName;
+            ActivePage = pageName;
+            var results = new List<GraphicsMutationResult>();
+            var applied = new List<int>();
+            for (int i = 0; i < mutations.Count; i++)
+            {
+                GraphicsPageMutation mutation = mutations[i];
+                if (BatchOperationHook != null)
+                {
+                    BatchOperationHook(i);
+                }
+
+                if (BatchFailureAtIndex.HasValue && BatchFailureAtIndex.Value == i)
+                {
+                    throw BatchFailureFor(new List<int>(applied), i, "operations");
+                }
+
+                AppliedMutations.Add(mutation);
+                applied.Add(i);
+                var result = new GraphicsMutationResult
+                {
+                    OperationIndex = i,
+                    Operation = mutation != null ? mutation.Operation : null
+                };
+                string operation = mutation != null ? mutation.Operation : null;
+                if (operation == "delete_objects")
+                {
+                    if (mutation.TargetAnimationNumbers != null)
+                    {
+                        result.AnimationNumbers = new List<int>(mutation.TargetAnimationNumbers);
+                    }
+
+                    result.ObjectType = null;
+                }
+                else if (operation == "set_properties")
+                {
+                    int target = mutation.AnimationNumber ?? 0;
+                    result.AnimationNumbers = new List<int> { target };
+                    result.ObjectType = "Genie";
+                }
+                else
+                {
+                    result.AnimationNumbers = new List<int> { NextAnimationNumber++ };
+                    result.ObjectType = operation;
+                }
+
+                results.Add(result);
+            }
+
+            if (BatchFailAtSave)
+            {
+                throw BatchFailureFor(new List<int>(applied), null, "save");
+            }
+
+            SavedPages.Add(projectName + "|" + pageName);
+            if (BatchFailAtVerify)
+            {
+                throw BatchFailureFor(new List<int>(applied), null, "verify");
+            }
+
+            return new GraphicsMutationBatchResult { Results = results, Saved = true };
+        }
+
+        private GraphicsMutationBatchException BatchFailureFor(List<int> applied, int? failedIndex, string phase)
+        {
+            Exception failure = BatchFailure ?? new InvalidOperationException("Fake batch failure at phase '" + phase + "'.");
+            ToolException toolFailure = failure as ToolException;
+            ToolErrorCode code = toolFailure != null ? toolFailure.Code : ToolErrorCode.InternalError;
+            object details = toolFailure != null ? toolFailure.Details : null;
+            return new GraphicsMutationBatchException(applied, failedIndex, phase, code, failure.Message, details);
         }
 
         public GenieSchema ProbeGenieSchema(string projectName, string genieName)

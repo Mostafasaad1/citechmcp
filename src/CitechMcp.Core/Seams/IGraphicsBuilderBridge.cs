@@ -38,6 +38,21 @@ namespace CitechMcp.Core.Seams
         /// <summary>Apply one fail-fast mutation and return the affected object.</summary>
         GraphicsPageObject ApplyMutation(string projectName, string pageName, GraphicsPageMutation mutation);
 
+        /// <summary>
+        /// Apply a fail-fast mutation batch to the named <b>Graphics
+        /// Page</b> (ticket #15, ADR 0008): attach-verify the named
+        /// **Project**, open the page, execute each operation
+        /// sequentially on the STA queue, save once with <c>PageSave</c>,
+        /// then verify by re-enumeration (placed/set **AN**s present,
+        /// deleted **AN**s absent). Attach/mismatch and pre-batch modal
+        /// failures propagate as plain <see cref="ToolException"/>s;
+        /// failures after operations begin raise
+        /// <see cref="GraphicsMutationBatchException"/> carrying the
+        /// applied indexes so the caller can roll back to the pre-batch
+        /// **Snapshot Backup**.
+        /// </summary>
+        GraphicsMutationBatchResult ApplyMutationBatch(string projectName, string pageName, IReadOnlyList<GraphicsPageMutation> mutations);
+
         /// <summary>Probe a <b>Genie</b>'s exact substitution parameters via a disposable scratch page.</summary>
         GenieSchema ProbeGenieSchema(string projectName, string genieName);
 

@@ -333,12 +333,222 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void MutationAndPreviewAreClearlyNotSupportedYet()
+        public void ApplyMutationPlacesGenieAndPreviewStillNotSupported()
         {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("LibraryObjectPlaceEx", null);
+            _invoker.OnReturns("AttributeAN", (short)77);
+            _invoker.OnReturns("AttributeClass", "Genie");
+            _invoker.OnReturns("PageSave", null);
+            _invoker.OnReturns("PageAllGetFirstAN", null);
+            _invoker.OnThrows("PageAllGetNextAN", DispEException);
+
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
-                Assert.Throws<NotSupportedException>(() => bridge.ApplyMutation("qq", "Home", new GraphicsPageMutation()));
+                GraphicsPageObject mutated = bridge.ApplyMutation("qq", "Home", new GraphicsPageMutation
+                {
+                    Operation = "place_genie",
+                    LibraryProjectName = "qq",
+                    LibraryName = "mylib",
+                    ItemName = "Motor1",
+                    X = 120,
+                    Y = 80
+                });
+
+                Assert.Equal(77, mutated.AnimationNumber);
+                Assert.Equal("Genie", mutated.ObjectType);
+                Assert.Equal(1, _invoker.CallCount("PageSave"));
                 Assert.Throws<NotSupportedException>(() => bridge.CapturePreview("qq", "Home"));
+            }
+        }
+
+        [Fact]
+        public void ApplyMutationBatchPlacesGenieWithSubstitutionsAndSaves()
+        {
+            object[] placeArgs = null;
+            object[] putArgs = null;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.On("LibraryObjectPlaceEx", delegate(object[] args)
+            {
+                placeArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            _invoker.On("LibraryObjectPutProperty", delegate(object[] args)
+            {
+                putArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            _invoker.OnReturns("AttributeAN", (short)77);
+            _invoker.OnReturns("AttributeClass", "Genie");
+            _invoker.OnReturns("PageSave", null);
+            _invoker.OnReturns("PageAllGetFirstAN", null);
+            _invoker.OnThrows("PageAllGetNextAN", DispEException);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsMutationBatchResult result = bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "place_genie",
+                        LibraryProjectName = "IncludeProj",
+                        LibraryName = "mylib",
+                        ItemName = "Motor1",
+                        X = 120,
+                        Y = 80,
+                        Substitutions = new Dictionary<string, string> { { "MotorTag", "Pump01_Run" } }
+                    }
+                });
+
+                Assert.True(result.Saved);
+                Assert.Equal(77, result.Results[0].AnimationNumber.Value);
+                Assert.Equal("IncludeProj", placeArgs[0]);
+                Assert.Equal("mylib", placeArgs[1]);
+                Assert.Equal("Motor1", placeArgs[2]);
+                Assert.Equal((short)1, placeArgs[3]);
+                Assert.Equal(true, placeArgs[4]);
+                Assert.Equal((short)120, placeArgs[5]);
+                Assert.Equal((short)80, placeArgs[6]);
+                Assert.Equal("MotorTag", putArgs[0]);
+                Assert.Equal("Pump01_Run", putArgs[1]);
+                Assert.Equal(1, _invoker.CallCount("PageSave"));
+            }
+        }
+
+        [Fact]
+        public void ApplyMutationBatchDrawsRectangleWithCorners()
+        {
+            object[] drawArgs = null;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.On("DrawRectangle", delegate(object[] args)
+            {
+                drawArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            _invoker.OnReturns("AttributeAN", (short)88);
+            _invoker.OnReturns("AttributeClass", "Square");
+            _invoker.OnReturns("PageSave", null);
+            _invoker.OnReturns("PageAllGetFirstAN", null);
+            _invoker.OnThrows("PageAllGetNextAN", DispEException);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsMutationBatchResult result = bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "place_primitive",
+                        PrimitiveType = "rectangle",
+                        X = 50,
+                        Y = 60,
+                        Width = 200,
+                        Height = 80
+                    }
+                });
+
+                Assert.Equal(88, result.Results[0].AnimationNumber.Value);
+                Assert.Equal((short)50, drawArgs[0]);
+                Assert.Equal((short)60, drawArgs[1]);
+                Assert.Equal((short)250, drawArgs[2]);
+                Assert.Equal((short)140, drawArgs[3]);
+            }
+        }
+
+        [Fact]
+        public void ApplyMutationBatchSetPropertiesSelectsAndPutsFillColour()
+        {
+            object[] selectArgs = null;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.On("PageSelectObject", delegate(object[] args)
+            {
+                selectArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            _invoker.OnReturns("AttributeClass", "Genie");
+            _invoker.OnReturns("PageSave", null);
+            _invoker.OnReturns("PageAllGetFirstAN", null);
+            _invoker.OnReturns("AttributeAN", (short)11);
+            _invoker.OnThrows("PageAllGetNextAN", DispEException);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsMutationBatchResult result = bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "set_properties",
+                        AnimationNumber = 11,
+                        Properties = new Dictionary<string, object>
+                        {
+                            { "fill_color", 5 },
+                            { "text", "Hi" }
+                        }
+                    }
+                });
+
+                Assert.Equal(11, result.Results[0].AnimationNumber.Value);
+                Assert.Equal((short)11, selectArgs[0]);
+                Assert.Contains(_invoker.PropertyPuts, p => (string)p[0] == "AttributeFillColour" && (short)p[1] == 5);
+                Assert.Contains(_invoker.PropertyPuts, p => (string)p[0] == "AttributeText" && (string)p[1] == "Hi");
+            }
+        }
+
+        [Fact]
+        public void ApplyMutationBatchDeleteSelectsAndDeletes()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageSelectObject", null);
+            _invoker.OnReturns("PageDeleteObject", null);
+            _invoker.OnReturns("PageSave", null);
+            _invoker.OnThrows("PageAllGetFirstAN", DispEException);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsMutationBatchResult result = bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "delete_objects",
+                        TargetAnimationNumbers = new List<int> { 11, 12 }
+                    }
+                });
+
+                Assert.Equal(2, result.Results[0].AnimationNumbers.Count);
+                Assert.Equal(2, _invoker.CallCount("PageSelectObject"));
+                Assert.Equal(2, _invoker.CallCount("PageDeleteObject"));
+                Assert.Equal(1, _invoker.CallCount("PageSave"));
+            }
+        }
+
+        [Fact]
+        public void ApplyMutationBatchMidFailureCarriesAppliedIndexes()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("DrawRectangle", null);
+            _invoker.OnThrows("DrawEllipse", DispEException, "ellipse boom");
+            _invoker.OnReturns("AttributeAN", (short)55);
+            _invoker.OnReturns("AttributeClass", "Square");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsMutationBatchException ex = Assert.Throws<GraphicsMutationBatchException>(
+                    () => bridge.ApplyMutationBatch("qq", "Home", new[]
+                    {
+                        new GraphicsPageMutation { Operation = "place_primitive", PrimitiveType = "rectangle", X = 1, Y = 2, Width = 10, Height = 10 },
+                        new GraphicsPageMutation { Operation = "place_primitive", PrimitiveType = "ellipse", X = 3, Y = 4, Width = 10, Height = 10 },
+                        new GraphicsPageMutation { Operation = "delete_objects", TargetAnimationNumbers = new List<int> { 9 } }
+                    }));
+
+                Assert.Equal(new List<int> { 0 }, ex.AppliedOperationIndexes);
+                Assert.Equal(1, ex.FailedOperationIndex.Value);
+                Assert.Equal("operations", ex.Phase);
+                Assert.Equal(0, _invoker.CallCount("PageSave"));
             }
         }
 

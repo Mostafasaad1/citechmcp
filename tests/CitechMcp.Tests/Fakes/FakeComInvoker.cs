@@ -107,6 +107,39 @@ namespace CitechMcp.Tests.Fakes
             return Application;
         }
 
+        /// <summary>Recorded property-put writes as <c>(member, value)</c> pairs, in call order.</summary>
+        public List<object[]> PropertyPuts { get; } = new List<object[]>();
+
+        public ComInvocationResult InvokePropertyPut(object application, string member, object value)
+        {
+            Record(member);
+            lock (_gate)
+            {
+                PropertyPuts.Add(new object[] { member, value });
+            }
+
+            Func<object[], ComInvocationResult> handler;
+            lock (_gate)
+            {
+                Queue<Func<object[], ComInvocationResult>> sequence;
+                if (_sequences.TryGetValue(member, out sequence) && sequence.Count > 0)
+                {
+                    handler = sequence.Dequeue();
+                }
+                else if (!_handlers.TryGetValue(member, out handler))
+                {
+                    handler = null;
+                }
+            }
+
+            if (handler == null)
+            {
+                return new ComInvocationResult(null, null);
+            }
+
+            return handler(new object[] { value });
+        }
+
         public ComInvocationResult Invoke(object application, string member, object[] args)
         {
             Record(member);

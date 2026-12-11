@@ -3,25 +3,117 @@ using System.Collections.Generic;
 namespace CitechMcp.Core.Seams
 {
     /// <summary>
-    /// One mutation applied to an object on a <b>Graphics Page</b>. The
-    /// closed V1 operation allow-list and property set are defined by the
-    /// Graphics Builder engine in a later ticket; this foundation type
-    /// only carries the operation name, the target <b>AN</b> (when editing
-    /// an existing object), and opaque property values across the seam.
+    /// One fail-fast mutation applied to a <b>Graphics Page</b> (ticket
+    /// #15, ADR 0008). The closed V1 allow-list lives in the Core
+    /// mutation service (kinds <c>place_genie</c>, <c>place_symbol</c>,
+    /// <c>place_primitive</c>, <c>set_properties</c>, <c>delete_objects</c>),
+    /// which pre-validates every operation before any bridge call and
+    /// fills this DTO. Typed fields are the bridge contract; the legacy
+    /// <see cref="Properties"/> bag mirrors the wire shape (operation
+    /// name, target <b>AN</b>, allow-listed property values) for fakes
+    /// and diagnostics. Evidence for every COM member the bridge maps
+    /// these fields onto is recorded in ADR 0008.
     /// </summary>
     public sealed class GraphicsPageMutation
     {
         public GraphicsPageMutation()
         {
             Properties = new Dictionary<string, object>();
+            Substitutions = new Dictionary<string, string>();
+            TargetAnimationNumbers = new List<int>();
         }
 
-        /// <summary>Operation name, for example placing a <b>Genie</b> or setting a property.</summary>
+        /// <summary>Operation kind: <c>place_genie</c>, <c>place_symbol</c>, <c>place_primitive</c>, <c>set_properties</c>, or <c>delete_objects</c>.</summary>
         public string Operation { get; set; }
 
-        /// <summary>Target <b>AN</b> for edits to an existing object; null when creating a new object.</summary>
+        /// <summary>Target <b>AN</b> for edits to an existing object (<c>set_properties</c>); null when creating/deleting.</summary>
         public int? AnimationNumber { get; set; }
 
+        /// <summary>Every <b>AN</b> a <c>delete_objects</c> operation removes, in caller order.</summary>
+        public IReadOnlyList<int> TargetAnimationNumbers { get; set; }
+
+        /// <summary><b>Project</b> containing the source library (resolved for Genies via the probed schema; the target **Project** for Symbols).</summary>
+        public string LibraryProjectName { get; set; }
+
+        /// <summary>Library stem (for example the <c>.ctl</c> stem) for <c>place_genie</c>/<c>place_symbol</c>.</summary>
+        public string LibraryName { get; set; }
+
+        /// <summary><b>Genie</b> name (<c>place_genie</c>) or **Symbol** name (<c>place_symbol</c>).</summary>
+        public string ItemName { get; set; }
+
+        /// <summary><b>Primitive</b> kind for <c>place_primitive</c>: <c>line_pipe|rectangle|ellipse|text|button|number_display</c>.</summary>
+        public string PrimitiveType { get; set; }
+
+        /// <summary>Absolute X position in pixels (placement origin).</summary>
+        public int? X { get; set; }
+
+        /// <summary>Absolute Y position in pixels (placement origin).</summary>
+        public int? Y { get; set; }
+
+        /// <summary>Width in pixels; constructor extent for <c>Draw*</c> primitives only (no evidenced resize member for placed objects, ADR 0008).</summary>
+        public int? Width { get; set; }
+
+        /// <summary>Height in pixels; constructor extent for <c>Draw*</c> primitives only (see <see cref="Width"/>).</summary>
+        public int? Height { get; set; }
+
+        /// <summary>Literal text for text/button primitives; display expression for <c>number_display</c> (ADR 0008).</summary>
+        public string Text { get; set; }
+
+        /// <summary><b>Genie</b> substitution values by probed parameter name (<c>place_genie</c> only).</summary>
+        public IReadOnlyDictionary<string, string> Substitutions { get; set; }
+
+        /// <summary>
+        /// Wire-shaped mirror of the operation (kind-specific keys use
+        /// the tool's snake_case field names). The production bridge
+        /// reads the typed fields above and falls back to this bag for
+        /// <c>set_properties</c> values.
+        /// </summary>
         public IReadOnlyDictionary<string, object> Properties { get; set; }
+    }
+
+    /// <summary>Outcome of one applied operation in a mutation batch.</summary>
+    public sealed class GraphicsMutationResult
+    {
+        public GraphicsMutationResult()
+        {
+            AnimationNumbers = new List<int>();
+        }
+
+        /// <summary>Zero-based index of the operation in the batch.</summary>
+        public int OperationIndex { get; set; }
+
+        /// <summary>Operation kind that was applied.</summary>
+        public string Operation { get; set; }
+
+        /// <summary>
+        /// **AN** handles affected: the new object's AN for placements,
+        /// the target AN for <c>set_properties</c>, every deleted AN for
+        /// <c>delete_objects</c>.
+        /// </summary>
+        public IReadOnlyList<int> AnimationNumbers { get; set; }
+
+        /// <summary>First affected AN, or null when the operation affected none.</summary>
+        public int? AnimationNumber
+        {
+            get { return AnimationNumbers != null && AnimationNumbers.Count > 0 ? AnimationNumbers[0] : (int?)null; }
+        }
+
+        /// <summary>Object class/kind reported by Graphics Builder when known (for example a <b>Genie</b> placement).</summary>
+        public string ObjectType { get; set; }
+    }
+
+    /// <summary>Result of a fully applied, saved, and verified mutation batch.</summary>
+    public sealed class GraphicsMutationBatchResult
+    {
+        public GraphicsMutationBatchResult()
+        {
+            Results = new List<GraphicsMutationResult>();
+        }
+
+        /// <summary>Per-operation results in batch order.</summary>
+        public IReadOnlyList<GraphicsMutationResult> Results { get; set; }
+
+        /// <summary>True when the page was persisted with <c>PageSave</c> after the last operation.</summary>
+        public bool Saved { get; set; }
     }
 }

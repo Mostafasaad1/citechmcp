@@ -1,0 +1,1657 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using CitechMcp.Core.Backups;
+using CitechMcp.Core.Environment;
+using CitechMcp.Core.Seams;
+using CitechMcp.Core.Tags;
+using CitechMcp.Core.Tools;
+using CitechMcp.Core.Topology;
+
+namespace CitechMcp.Core.Graphics
+{
+    /// <summary>
+    /// Service behind <c>mutate_graphics_page</c> (ticket #15, stories
+    /// 29/30, ADR 0004 + ADR 0008): fail-fast batch mutation of one
+    /// <b>Graphics Page</b> against a closed allow-list.
+    ///
+    /// Pipeline: System Project block, pure structural pre-validation
+    /// (unknown kinds/primitives/properties, missing/out-of-range
+    /// fields — zero Builder calls), per-**Project** write lock,
+    /// own-Project page existence, <b>Genie</b> substitution validation
+    /// against the probed schema (cache/inspect route, ADR 0007),
+    /// wiring-reference warnings (ADR 0004, non-blocking), pre-batch
+    /// <b>Snapshot Backup</b> of the <c>.ctg</c> (pages contract, one
+    /// operation id), bridge batch execution (attach, sequential ops,
+    /// <c>PageSave</c>, re-enumeration verify). Any batch failure rolls
+    /// the page back by restoring the snapshot bytes and reloading via
+    /// the bridge; a rollback failure surfaces as <c>internal_error</c>
+    /// with <c>rollback_failed</c> details and the backup id for manual
+    /// <c>restore_backup</c>. No Studio Lockout (Builder-session
+    /// operation); no DBF writes (snapshot of the `.ctg` only).
+    /// </summary>
+    public sealed class GraphicsMutationService
+    {
+        private const int MaxCoordinate = 32767;
+        private const int MaxAnimationNumber = 32767;
+        private const int MaxColorIndex = 255;
+        private const int ReferencePageLimit = 5000;
+
+        private static readonly HashSet<string> OperationKinds =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "place_genie", "place_symbol", "place_primitive", "set_properties", "delete_objects"
+            };
+
+        private static readonly Dictionary<string, PrimitiveDefaults> PrimitiveKinds =
+            new Dictionary<string, PrimitiveDefaults>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "line_pipe", new PrimitiveDefaults(100, 0) },
+                { "rectangle", new PrimitiveDefaults(100, 50) },
+                { "ellipse", new PrimitiveDefaults(100, 50) },
+                { "text", new PrimitiveDefaults(0, 0) },
+                { "button", new PrimitiveDefaults(100, 30) },
+                { "number_display", new PrimitiveDefaults(0, 0) }
+            };
+
+        /// <summary>
+        /// Closed <c>set_properties</c> allow-list (wire name to value
+        /// kind). Every entry maps onto an evidenced COM member
+        /// (ADR 0008); anything else is rejected pre-validation.
+        /// </summary>
+        private static readonly Dictionary<string, string> PropertyKinds =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "x", "int" },
+                { "y", "int" },
+                { "fill_color", "color" },
+                { "line_color", "color" },
+                { "text_color", "color" },
+                { "text", "string" },
+                { "visibility", "expression" },
+                { "display_value", "expression" },
+                { "display_value_type", "display_type" },
+                { "touch_cicode", "expression" },
+                { "alarm_indicator", "expression" },
+                { "alarm_indicator_enabled", "bool" }
+            };
+
+        private static readonly HashSet<string> DisplayValueTypes =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "on_off", "multistate", "array", "numeric", "string"
+            };
+
+        /// <summary>
+        /// Evidenced Cicode keywords skipped by the wiring scan
+        /// (operators/literals appearing in help examples: Visibility
+        /// "Hidden when" and alarm-indicator pages).
+        /// </summary>
+        private static readonly HashSet<string> CicodeKeywords =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "AND", "OR", "NOT", "TRUE", "FALSE"
+            };
+
+        private readonly ToolContext _context;
+
+        public GraphicsMutationService(ToolContext context)
+        {
+            _context = context;
+        }
+
+        private sealed class PrimitiveDefaults
+        {
+            public PrimitiveDefaults(int width, int height)
+            {
+                Width = width;
+                Height = height;
+            }
+
+            public int Width { get; }
+            public int Height { get; }
+        }
+
+        private sealed class ParsedOperation
+        {
+            public int Index;
+            public string Kind;
+            public string LibraryName;
+            public string LibraryProjectName;
+            public string ItemName;
+            public string PrimitiveType;
+            public int? X;
+            public int? Y;
+            public int? Width;
+            public int? Height;
+            public string Text;
+            public Dictionary<string, string> Substitutions;
+            public int? AnimationNumber;
+            public List<int> AnimationNumbers;
+            public Dictionary<string, object> Properties;
+
+            public GraphicsPageMutation ToDto()
+            {
+                var dto = new GraphicsPageMutation
+                {
+                    Operation = Kind,
+                    AnimationNumber = AnimationNumber,
+                    TargetAnimationNumbers = AnimationNumbers != null
+                        ? (IReadOnlyList<int>)new List<int>(AnimationNumbers)
+                        : new List<int>(),
+                    LibraryProjectName = LibraryProjectName,
+                    LibraryName = LibraryName,
+                    ItemName = ItemName,
+                    PrimitiveType = PrimitiveType,
+                    X = X,
+                    Y = Y,
+                    Width = Width,
+                    Height = Height,
+                    Text = Text,
+                    Substitutions = Substitutions != null
+                        ? (IReadOnlyDictionary<string, string>)new Dictionary<string, string>(Substitutions, StringComparer.Ordinal)
+                        : new Dictionary<string, string>(),
+                    Properties = Properties != null
+                        ? (IReadOnlyDictionary<string, object>)new Dictionary<string, object>(Properties, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, object>()
+                };
+                return dto;
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // mutate_graphics_page
+        // ------------------------------------------------------------------
+
+        public ToolResult MutateGraphicsPage(IReadOnlyDictionary<string, object> arguments)
+        {
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+            string pageName = TopologyToolArguments.RequireString(arguments, "page_name");
+            ValidatePageName(projectName, pageName);
+            List<object> rawOperations = RequireOperationsArray(arguments, "operations");
+
+            ThrowIfSystemProject(projectName);
+
+            // Pure structural pre-validation: runs before the lock and
+            // before any bridge traffic, so allow-list failures make
+            // zero Builder calls (asserted by fake counters in tests).
+            var parseIssues = new List<object>();
+            List<ParsedOperation> operations = ParseOperations(rawOperations, parseIssues);
+            if (parseIssues.Count > 0)
+            {
+                throw ValidationFailed(projectName, pageName, parseIssues,
+                    "Graphics mutation batch failed pre-validation (closed allow-list); no Builder calls were made.");
+            }
+
+            using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
+            {
+                string ownDirectory = ResolveOwnProjectDirectoryOrThrow(projectName);
+                string displayProject = DirectoryLeafName(ownDirectory, projectName);
+                string pageFilePath;
+                string actualPageFileName;
+                if (!TryFindPageFile(ownDirectory, pageName, out pageFilePath, out actualPageFileName))
+                {
+                    throw new ToolException(
+                        ToolErrorCode.NotFound,
+                        "Graphics Page '" + pageName + "' was not found (no .ctg file) in Project '" + displayProject + "'.",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", displayProject },
+                            { "page_name", pageName },
+                            { "reason", "page_not_found" }
+                        });
+                }
+
+                string canonicalPageName = Path.GetFileNameWithoutExtension(actualPageFileName);
+
+                // Genie substitution validation against the probed
+                // schema (cache/inspect). Structural failures above
+                // never reach here; this read-only probe is the only
+                // possible pre-batch bridge traffic.
+                var schemaIssues = new List<object>();
+                ValidateGenieSubstitutions(displayProject, operations, schemaIssues);
+                if (schemaIssues.Count > 0)
+                {
+                    throw ValidationFailed(displayProject, canonicalPageName, schemaIssues,
+                        "Graphics mutation batch failed Genie substitution validation; no mutation was applied.");
+                }
+
+                // Wiring warnings (ADR 0004): live tag + equipment
+                // name sets across the Include chain, loaded once.
+                var envelopeWarnings = new List<string>();
+                HashSet<string> tagNames = LoadLiveVariableTagNames(displayProject, envelopeWarnings);
+                HashSet<string> equipmentNames = LoadLiveEquipmentNames(displayProject, envelopeWarnings);
+                List<object> wiringWarnings = ComputeWiringWarnings(operations, tagNames, equipmentNames);
+
+                // Pre-batch Snapshot Backup of the .ctg (pages contract).
+                string operationId = Guid.NewGuid().ToString("N");
+                string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+                var backups = new List<string>();
+                string backupPath = BackupPageFile(ownDirectory, pageFilePath, actualPageFileName, displayProject, operationId, operationTimestamp);
+                if (backupPath != null)
+                {
+                    backups.Add(backupPath);
+                }
+
+                string backupId = backupPath != null ? Path.GetFileNameWithoutExtension(backupPath) : null;
+
+                IGraphicsBuilderBridge bridge = RequireBridge();
+                List<GraphicsPageMutation> dtos = operations.Select(o => o.ToDto()).ToList();
+                GraphicsMutationBatchResult batchResult;
+                try
+                {
+                    batchResult = bridge.ApplyMutationBatch(displayProject, canonicalPageName, dtos);
+                }
+                catch (GraphicsMutationBatchException bex)
+                {
+                    throw RollbackAfterBatchFailure(
+                        bridge, displayProject, canonicalPageName, ownDirectory, pageFilePath,
+                        backupPath, operationId, backups,
+                        bex.AppliedOperationIndexes, bex.FailedOperationIndex, bex.Phase,
+                        bex.FailureCode, bex.FailureMessage, bex.FailureDetails);
+                }
+                catch (ToolException)
+                {
+                    // Attach/mismatch/modal-stage failure before any
+                    // operation was applied: propagate the frozen code;
+                    // the snapshot on disk is untouched and listable.
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw RollbackAfterBatchFailure(
+                        bridge, displayProject, canonicalPageName, ownDirectory, pageFilePath,
+                        backupPath, operationId, backups,
+                        new List<int>(), null, "operations",
+                        ToolErrorCode.InternalError, ex.Message,
+                        new Dictionary<string, object>
+                        {
+                            { "exception_type", ex.GetType().Name },
+                            { "exception_message", ex.Message }
+                        });
+                }
+
+                if (batchResult == null || batchResult.Results == null || batchResult.Results.Count != operations.Count)
+                {
+                    throw RollbackAfterBatchFailure(
+                        bridge, displayProject, canonicalPageName, ownDirectory, pageFilePath,
+                        backupPath, operationId, backups,
+                        operations.Select(o => o.Index).ToList(), null, "verify",
+                        ToolErrorCode.InternalError,
+                        "Graphics Builder batch returned an unexpected result count; the page was rolled back.",
+                        new Dictionary<string, object>
+                        {
+                            { "expected_results", operations.Count },
+                            { "actual_results", batchResult != null && batchResult.Results != null ? batchResult.Results.Count : -1 }
+                        });
+                }
+
+                var applied = new List<object>();
+                foreach (GraphicsMutationResult result in batchResult.Results)
+                {
+                    ParsedOperation parsed = operations.FirstOrDefault(o => o.Index == result.OperationIndex);
+                    var entry = new Dictionary<string, object>
+                    {
+                        { "operation_index", result.OperationIndex },
+                        { "kind", parsed != null ? parsed.Kind : result.Operation },
+                        { "operation", result.Operation },
+                        { "an", result.AnimationNumber.HasValue ? (object)result.AnimationNumber.Value : null },
+                        { "animation_number", result.AnimationNumber.HasValue ? (object)result.AnimationNumber.Value : null },
+                        { "ans", result.AnimationNumbers != null ? result.AnimationNumbers.Cast<object>().ToList() : new List<object>() },
+                        { "object_type", result.ObjectType }
+                    };
+                    applied.Add(entry);
+                }
+
+                var data = new Dictionary<string, object>
+                {
+                    { "project_name", displayProject },
+                    { "page_name", canonicalPageName },
+                    { "operation_id", operationId },
+                    { "backup_id", backupId },
+                    { "backups", backups.Cast<object>().ToList() },
+                    { "applied", applied },
+                    { "applied_count", applied.Count },
+                    { "saved", batchResult.Saved },
+                    { "warnings", wiringWarnings }
+                };
+                return ToolResult.Success(data, envelopeWarnings);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Structural parsing / allow-list validation (no bridge calls)
+        // ------------------------------------------------------------------
+
+        private static List<ParsedOperation> ParseOperations(List<object> rawOperations, List<object> issues)
+        {
+            var operations = new List<ParsedOperation>();
+            for (int i = 0; i < rawOperations.Count; i++)
+            {
+                Dictionary<string, object> raw = TopologyToolArguments.AsDictionary(rawOperations[i]);
+                if (raw == null)
+                {
+                    issues.Add(OpIssue(i, "operations", "operations[" + i + "] must be an object with a 'kind' field."));
+                    continue;
+                }
+
+                string kind;
+                if (!TryGetCaseInsensitive(raw, "kind", out kind) || string.IsNullOrWhiteSpace(kind))
+                {
+                    issues.Add(OpIssue(i, "kind", "operations[" + i + "] is missing the required string field 'kind'."));
+                    continue;
+                }
+
+                kind = kind.Trim();
+                if (string.Equals(kind, "super_genie", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(kind, "place_super_genie", StringComparison.OrdinalIgnoreCase))
+                {
+                    issues.Add(OpIssue(i, "kind",
+                        "Super Genie placement is out of V1 (ADR 0007 verdict): kind '" + kind + "' is rejected at validation."));
+                    continue;
+                }
+
+                if (!OperationKinds.Contains(kind))
+                {
+                    issues.Add(OpIssue(i, "kind",
+                        "Unknown operation kind '" + kind + "'; allowed kinds are: place_genie, place_symbol, place_primitive, set_properties, delete_objects."));
+                    continue;
+                }
+
+                var parsed = new ParsedOperation
+                {
+                    Index = i,
+                    Kind = kind.ToLowerInvariant(),
+                    Substitutions = new Dictionary<string, string>(StringComparer.Ordinal),
+                    AnimationNumbers = new List<int>(),
+                    Properties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                };
+                operations.Add(parsed);
+
+                switch (parsed.Kind)
+                {
+                    case "place_genie":
+                        ParsePlacedLibraryItem(parsed, raw, issues, isGenie: true);
+                        break;
+                    case "place_symbol":
+                        ParsePlacedLibraryItem(parsed, raw, issues, isGenie: false);
+                        break;
+                    case "place_primitive":
+                        ParsePrimitive(parsed, raw, issues);
+                        break;
+                    case "set_properties":
+                        ParseSetProperties(parsed, raw, issues);
+                        break;
+                    case "delete_objects":
+                        ParseDeleteObjects(parsed, raw, issues);
+                        break;
+                }
+            }
+
+            return operations;
+        }
+
+        private static void ParsePlacedLibraryItem(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, bool isGenie)
+        {
+            int i = parsed.Index;
+            string itemField = isGenie ? "genie_name" : "symbol_name";
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "library_name", itemField, "x", "y", "width", "height", "substitutions" });
+            parsed.LibraryName = RequiredSingleSegmentString(parsed, raw, issues, "library_name");
+            parsed.ItemName = RequiredSingleSegmentString(parsed, raw, issues, itemField);
+            parsed.LibraryProjectName = null; // Genies: resolved from the probed schema; Symbols: bridge falls back to the target Project.
+            parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
+            parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
+            RejectResizeFields(parsed, raw, issues);
+
+            if (isGenie)
+            {
+                object subsValue;
+                if (TryGetCaseInsensitiveValue(raw, "substitutions", out subsValue) && subsValue != null)
+                {
+                    Dictionary<string, object> subs = TopologyToolArguments.AsDictionary(subsValue);
+                    if (subs == null)
+                    {
+                        issues.Add(OpIssue(i, "substitutions", "operations[" + i + "].substitutions must be an object mapping parameter names to string values."));
+                    }
+                    else
+                    {
+                        foreach (KeyValuePair<string, object> pair in subs)
+                        {
+                            string param = (pair.Key ?? string.Empty).Trim();
+                            string text = pair.Value as string;
+                            if (param.Length == 0)
+                            {
+                                issues.Add(OpIssue(i, "substitutions", "operations[" + i + "].substitutions contains an empty parameter name."));
+                            }
+                            else if (text == null)
+                            {
+                                issues.Add(OpIssue(i, "substitutions." + param,
+                                    "operations[" + i + "].substitutions['" + param + "'] must be a string value."));
+                            }
+                            else if (parsed.Substitutions.ContainsKey(param))
+                            {
+                                issues.Add(OpIssue(i, "substitutions." + param,
+                                    "operations[" + i + "].substitutions supplies parameter '" + param + "' more than once."));
+                            }
+                            else
+                            {
+                                parsed.Substitutions[param] = text;
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                object subsValue;
+                if (TryGetCaseInsensitiveValue(raw, "substitutions", out subsValue) && subsValue != null)
+                {
+                    issues.Add(OpIssue(i, "substitutions",
+                        "Symbols take no substitution parameters (Glossary: Symbol); remove 'substitutions' from this place_symbol operation."));
+                }
+            }
+
+            parsed.Properties["library_name"] = parsed.LibraryName;
+            parsed.Properties[itemField] = parsed.ItemName;
+            if (parsed.X.HasValue) parsed.Properties["x"] = parsed.X.Value;
+            if (parsed.Y.HasValue) parsed.Properties["y"] = parsed.Y.Value;
+            if (parsed.Substitutions.Count > 0)
+            {
+                parsed.Properties["substitutions"] =
+                    parsed.Substitutions.Cast<KeyValuePair<string, string>>().ToDictionary(p => (object)p.Key, p => (object)p.Value);
+            }
+        }
+
+        private static void ParsePrimitive(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            int i = parsed.Index;
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "primitive_type", "x", "y", "width", "height", "text" });
+            string type = RequiredWireString(parsed, raw, issues, "primitive_type");
+            PrimitiveDefaults defaults = new PrimitiveDefaults(100, 50);
+            bool knownType = type != null && PrimitiveKinds.TryGetValue(type, out defaults);
+            if (type != null && !knownType)
+            {
+                issues.Add(OpIssue(i, "primitive_type",
+                    "Unknown primitive_type '" + type + "'; allowed primitive types are: line_pipe, rectangle, ellipse, text, button, number_display."));
+                defaults = new PrimitiveDefaults(100, 50);
+            }
+
+            parsed.PrimitiveType = knownType ? type.ToLowerInvariant() : type;
+            parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
+            parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
+            parsed.Width = OptionalCoordinate(parsed, raw, issues, "width", defaults.Width, allowZero: false);
+            parsed.Height = OptionalCoordinate(parsed, raw, issues, "height", defaults.Height, allowZero: false);
+
+            string text = null;
+            object textValue;
+            bool hasText = TryGetCaseInsensitiveValue(raw, "text", out textValue) && textValue != null;
+            if (hasText)
+            {
+                text = textValue as string;
+                if (text == null)
+                {
+                    issues.Add(OpIssue(i, "text", "operations[" + i + "].text must be a string."));
+                    hasText = false;
+                }
+            }
+
+            if (knownType)
+            {
+                if (string.Equals(parsed.PrimitiveType, "text", StringComparison.Ordinal)
+                    && (!hasText || string.IsNullOrWhiteSpace(text)))
+                {
+                    issues.Add(OpIssue(i, "text", "operations[" + i + "] of primitive_type 'text' requires a non-empty 'text' field."));
+                }
+                else if ((string.Equals(parsed.PrimitiveType, "line_pipe", StringComparison.Ordinal)
+                    || string.Equals(parsed.PrimitiveType, "rectangle", StringComparison.Ordinal)
+                    || string.Equals(parsed.PrimitiveType, "ellipse", StringComparison.Ordinal)) && hasText)
+                {
+                    issues.Add(OpIssue(i, "text",
+                        "operations[" + i + "].text is only allowed for primitive_type text, button, or number_display (ADR 0008 evidence)."));
+                }
+            }
+
+            parsed.Text = hasText ? text : null;
+            ValidateExtent(parsed, raw, issues);
+            MirrorCommonProperties(parsed);
+            if (parsed.Text != null) parsed.Properties["text"] = parsed.Text;
+            parsed.Properties["primitive_type"] = parsed.PrimitiveType;
+        }
+
+        private static void ParseSetProperties(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            int i = parsed.Index;
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "an", "properties" });
+            parsed.AnimationNumber = RequiredInt(parsed, raw, issues, "an", 1, MaxAnimationNumber);
+
+            object propsValue;
+            if (!TryGetCaseInsensitiveValue(raw, "properties", out propsValue) || propsValue == null)
+            {
+                issues.Add(OpIssue(i, "properties", "operations[" + i + "] requires a non-empty 'properties' object."));
+                return;
+            }
+
+            Dictionary<string, object> props = TopologyToolArguments.AsDictionary(propsValue);
+            if (props == null || props.Count == 0)
+            {
+                issues.Add(OpIssue(i, "properties", "operations[" + i + "].properties must be a non-empty object."));
+                return;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, object> pair in props)
+            {
+                string supplied = (pair.Key ?? string.Empty).Trim();
+                string canonical;
+                if (!PropertyKinds.TryGetValue(supplied, out canonical))
+                {
+                    issues.Add(OpIssue(i, "properties." + supplied,
+                        "Unknown set_properties property '" + pair.Key + "'; allowed properties are: "
+                        + string.Join(", ", PropertyKinds.Keys) + "."));
+                    continue;
+                }
+
+                // Canonical wire names are the allow-list keys (lowercase).
+                canonical = supplied.ToLowerInvariant();
+                if (!seen.Add(canonical))
+                {
+                    issues.Add(OpIssue(i, "properties." + canonical,
+                        "operations[" + i + "].properties supplies '" + canonical + "' more than once (case-insensitively)."));
+                    continue;
+                }
+
+                if (!ValidatePropertyValue(parsed, issues, canonical, pair.Value))
+                {
+                    continue;
+                }
+
+                parsed.Properties[canonical] = pair.Value;
+            }
+
+            if (parsed.Properties.ContainsKey("display_value_type") && !parsed.Properties.ContainsKey("display_value"))
+            {
+                issues.Add(OpIssue(i, "properties.display_value_type",
+                    "operations[" + i + "].properties.display_value_type requires 'display_value' in the same operation."));
+            }
+        }
+
+        private static bool ValidatePropertyValue(ParsedOperation parsed, List<object> issues, string canonical, object value)
+        {
+            int i = parsed.Index;
+            string kind = PropertyKinds[canonical];
+            if (value == null)
+            {
+                issues.Add(OpIssue(i, "properties." + canonical,
+                    "operations[" + i + "].properties['" + canonical + "'] must not be null."));
+                return false;
+            }
+
+            int parsedInt;
+            switch (kind)
+            {
+                case "int":
+                    if (!TopologyToolArguments.TryToInt(value, out parsedInt) || parsedInt < 0 || parsedInt > MaxCoordinate)
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['" + canonical + "'] must be an integer between 0 and " + MaxCoordinate + "."));
+                        return false;
+                    }
+
+                    return true;
+
+                case "color":
+                    if (!TopologyToolArguments.TryToInt(value, out parsedInt) || parsedInt < 0 || parsedInt > MaxColorIndex)
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['" + canonical + "'] must be a palette color index between 0 and " + MaxColorIndex + "."));
+                        return false;
+                    }
+
+                    return true;
+
+                case "string":
+                    if (!(value is string))
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['" + canonical + "'] must be a string."));
+                        return false;
+                    }
+
+                    return true;
+
+                case "expression":
+                    if (!(value is string) || string.IsNullOrWhiteSpace((string)value))
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['" + canonical + "'] must be a non-empty expression string."));
+                        return false;
+                    }
+
+                    return true;
+
+                case "display_type":
+                    string text = value as string;
+                    if (text == null || !DisplayValueTypes.Contains(text.Trim()))
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['" + canonical + "'] must be one of: on_off, multistate, array, numeric, string."));
+                        return false;
+                    }
+
+                    return true;
+
+                case "bool":
+                    bool ignored;
+                    if (!TryToBoolValue(value, out ignored))
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['" + canonical + "'] must be a boolean."));
+                        return false;
+                    }
+
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static void ParseDeleteObjects(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            int i = parsed.Index;
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "ans" });
+            object ansValue;
+            if (!TryGetCaseInsensitiveValue(raw, "ans", out ansValue) || ansValue == null)
+            {
+                issues.Add(OpIssue(i, "ans",
+                    "operations[" + i + "] requires a non-empty 'ans' array of AN handles (delete_objects shape: {ans:[...]})."));
+                return;
+            }
+
+            if (ansValue is string || ansValue is IDictionary)
+            {
+                issues.Add(OpIssue(i, "ans", "operations[" + i + "].ans must be an array of integers."));
+                return;
+            }
+
+            IEnumerable enumerable = ansValue as IEnumerable;
+            if (enumerable == null)
+            {
+                issues.Add(OpIssue(i, "ans", "operations[" + i + "].ans must be an array of integers."));
+                return;
+            }
+
+            var seen = new HashSet<int>();
+            int position = 0;
+            foreach (object item in enumerable)
+            {
+                int an;
+                if (!TopologyToolArguments.TryToInt(item, out an) || an < 1 || an > MaxAnimationNumber)
+                {
+                    issues.Add(OpIssue(i, "ans",
+                        "operations[" + i + "].ans[" + position + "] must be an AN integer between 1 and " + MaxAnimationNumber + "."));
+                }
+                else if (!seen.Add(an))
+                {
+                    issues.Add(OpIssue(i, "ans",
+                        "operations[" + i + "].ans contains AN " + an + " more than once."));
+                }
+                else
+                {
+                    parsed.AnimationNumbers.Add(an);
+                }
+
+                position++;
+            }
+
+            if (parsed.AnimationNumbers.Count == 0 && issues.Count == 0)
+            {
+                issues.Add(OpIssue(i, "ans", "operations[" + i + "].ans must be a non-empty array."));
+            }
+
+            parsed.Properties["ans"] = parsed.AnimationNumbers.Cast<object>().ToList();
+        }
+
+        // ------------------------------------------------------------------
+        // Genie substitution validation (probed schema via inspect)
+        // ------------------------------------------------------------------
+
+        private void ValidateGenieSubstitutions(string projectName, List<ParsedOperation> operations, List<object> issues)
+        {
+            var libraryService = new GraphicsLibraryService(_context);
+            foreach (ParsedOperation parsed in operations)
+            {
+                if (!string.Equals(parsed.Kind, "place_genie", StringComparison.Ordinal)
+                    || parsed.Substitutions.Count == 0)
+                {
+                    // Still resolve the library source for placement
+                    // when the Genie itself is well-formed.
+                    if (string.Equals(parsed.Kind, "place_genie", StringComparison.Ordinal)
+                        && !string.IsNullOrEmpty(parsed.LibraryName) && !string.IsNullOrEmpty(parsed.ItemName))
+                    {
+                        ResolveGenieLibrary(parsed, projectName, libraryService, issues, requireSubstitutions: false);
+                    }
+
+                    continue;
+                }
+
+                ResolveGenieLibrary(parsed, projectName, libraryService, issues, requireSubstitutions: true);
+            }
+        }
+
+        private static void ResolveGenieLibrary(
+            ParsedOperation parsed,
+            string projectName,
+            GraphicsLibraryService libraryService,
+            List<object> issues,
+            bool requireSubstitutions)
+        {
+            var arguments = new Dictionary<string, object>
+            {
+                { "project_name", projectName },
+                { "genie_name", parsed.ItemName },
+                { "library_name", parsed.LibraryName }
+            };
+
+            ToolResult result;
+            try
+            {
+                result = libraryService.InspectGenie(arguments);
+            }
+            catch (ToolException tex)
+            {
+                if (tex.Code == ToolErrorCode.NotFound)
+                {
+                    issues.Add(OpIssue(parsed.Index, "genie_name",
+                        "Genie '" + parsed.ItemName + "' in library '" + parsed.LibraryName
+                        + "' was not found in Project '" + projectName + "' or its Include chain; placement refused."));
+                    return;
+                }
+
+                throw;
+            }
+
+            var data = result.Data as Dictionary<string, object>;
+            if (data == null)
+            {
+                return;
+            }
+
+            object sourceProject;
+            if (data.TryGetValue("source_project", out sourceProject) && sourceProject is string)
+            {
+                parsed.LibraryProjectName = (string)sourceProject;
+            }
+
+            object library;
+            if (data.TryGetValue("library", out library) && library is string && !string.IsNullOrWhiteSpace((string)library))
+            {
+                parsed.LibraryName = ((string)library).Trim();
+            }
+
+            if (!requireSubstitutions)
+            {
+                return;
+            }
+
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            object parameters;
+            if (data.TryGetValue("parameters", out parameters))
+            {
+                var rows = parameters as IEnumerable;
+                if (rows != null)
+                {
+                    foreach (object rowValue in rows)
+                    {
+                        var row = rowValue as Dictionary<string, object>;
+                        object nameValue;
+                        if (row != null && row.TryGetValue("name", out nameValue) && nameValue is string)
+                        {
+                            allowed.Add(((string)nameValue).Trim());
+                        }
+                    }
+                }
+            }
+
+            foreach (string param in parsed.Substitutions.Keys)
+            {
+                if (!allowed.Contains(param))
+                {
+                    issues.Add(OpIssue(parsed.Index, "substitutions." + param,
+                        "Substitution parameter '" + param + "' is not in the probed Genie schema for '" + parsed.ItemName
+                        + "'; allowed parameters are: " + string.Join(", ", allowed.OrderBy(a => a, StringComparer.OrdinalIgnoreCase)) + "."));
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Wiring warnings (ADR 0004)
+        // ------------------------------------------------------------------
+
+        private HashSet<string> LoadLiveVariableTagNames(string projectName, List<string> envelopeWarnings)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var service = new VariableTagService(_context);
+                int offset = 0;
+                while (true)
+                {
+                    ToolResult result = service.QueryVariableTags(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "limit", ReferencePageLimit },
+                        { "offset", offset }
+                    });
+                    var data = result.Data as Dictionary<string, object>;
+                    if (data == null) break;
+                    int pageCount = AddRowNames(data, "tags", names);
+                    int total = Convert.ToInt32(data["total_count"], CultureInfo.InvariantCulture);
+                    offset += pageCount;
+                    if (pageCount == 0 || offset >= total) break;
+                }
+            }
+            catch (Exception ex)
+            {
+                envelopeWarnings.Add("wiring_reference_set_unavailable: Variable Tag names could not be loaded (" + ex.Message
+                    + "); unresolved-reference warnings may be inaccurate.");
+            }
+
+            return names;
+        }
+
+        private HashSet<string> LoadLiveEquipmentNames(string projectName, List<string> envelopeWarnings)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var service = new CitechMcp.Core.Equipment.EquipmentService(_context);
+                int offset = 0;
+                while (true)
+                {
+                    ToolResult result = service.QueryEquipment(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "limit", ReferencePageLimit },
+                        { "offset", offset }
+                    });
+                    var data = result.Data as Dictionary<string, object>;
+                    if (data == null) break;
+                    int pageCount = AddRowNames(data, "equipment", names);
+                    int total = Convert.ToInt32(data["total_count"], CultureInfo.InvariantCulture);
+                    offset += pageCount;
+                    if (pageCount == 0 || offset >= total) break;
+                }
+            }
+            catch (Exception ex)
+            {
+                envelopeWarnings.Add("wiring_reference_set_unavailable: Equipment names could not be loaded (" + ex.Message
+                    + "); unresolved-reference warnings may be inaccurate.");
+            }
+
+            return names;
+        }
+
+        private static int AddRowNames(Dictionary<string, object> data, string rowsKey, HashSet<string> names)
+        {
+            object rowsValue;
+            var rows = data.TryGetValue(rowsKey, out rowsValue) ? rowsValue as IEnumerable : null;
+            if (rows == null) return 0;
+            int count = 0;
+            foreach (object rowValue in rows)
+            {
+                var row = rowValue as Dictionary<string, object>;
+                object nameValue;
+                if (row != null && row.TryGetValue("name", out nameValue) && nameValue is string)
+                {
+                    string name = ((string)nameValue).Trim();
+                    if (name.Length > 0) names.Add(name);
+                }
+
+                count++;
+            }
+
+            return count;
+        }
+
+        private static List<object> ComputeWiringWarnings(
+            List<ParsedOperation> operations,
+            HashSet<string> tagNames,
+            HashSet<string> equipmentNames)
+        {
+            var warnings = new List<object>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ParsedOperation parsed in operations)
+            {
+                if (string.Equals(parsed.Kind, "place_genie", StringComparison.Ordinal))
+                {
+                    foreach (KeyValuePair<string, string> pair in parsed.Substitutions)
+                    {
+                        ScanExpression(parsed.Index, "substitutions." + pair.Key, pair.Value, tagNames, equipmentNames, warnings, seen);
+                    }
+                }
+                else if (string.Equals(parsed.Kind, "set_properties", StringComparison.Ordinal))
+                {
+                    foreach (string field in new[] { "display_value", "touch_cicode", "alarm_indicator" })
+                    {
+                        object value;
+                        if (parsed.Properties.TryGetValue(field, out value))
+                        {
+                            ScanExpression(parsed.Index, field, value as string ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                        }
+                    }
+                }
+            }
+
+            return warnings;
+        }
+
+        /// <summary>
+        /// Scan one expression for bare identifiers unresolved in both
+        /// the tag and equipment sets. Skips string literals, numbers,
+        /// function-call identifiers (name followed by '('), ?-macros,
+        /// and evidenced Cicode keywords (ADR 0004/0008).
+        /// </summary>
+        private static void ScanExpression(
+            int operationIndex,
+            string field,
+            string expression,
+            HashSet<string> tagNames,
+            HashSet<string> equipmentNames,
+            List<object> warnings,
+            HashSet<string> seen)
+        {
+            if (string.IsNullOrEmpty(expression)) return;
+            int i = 0;
+            while (i < expression.Length)
+            {
+                char c = expression[i];
+                if (c == '"' || c == '\'')
+                {
+                    char quote = c;
+                    i++;
+                    while (i < expression.Length)
+                    {
+                        if (expression[i] == '\\' && i + 1 < expression.Length)
+                        {
+                            i += 2;
+                            continue;
+                        }
+
+                        if (expression[i] == quote)
+                        {
+                            i++;
+                            break;
+                        }
+
+                        i++;
+                    }
+
+                    continue;
+                }
+
+                if (c == '?')
+                {
+                    int close = expression.IndexOf('?', i + 1);
+                    i = close >= 0 ? close + 1 : expression.Length;
+                    continue;
+                }
+
+                if (char.IsDigit(c))
+                {
+                    while (i < expression.Length && (char.IsDigit(expression[i]) || expression[i] == '.')) i++;
+                    while (i < expression.Length && (char.IsLetterOrDigit(expression[i]) || expression[i] == '_')) i++;
+                    continue;
+                }
+
+                if (char.IsLetter(c) || c == '_')
+                {
+                    int start = i;
+                    while (i < expression.Length
+                        && (char.IsLetterOrDigit(expression[i]) || expression[i] == '_' || expression[i] == '.'))
+                    {
+                        i++;
+                    }
+
+                    string identifier = expression.Substring(start, i - start).TrimEnd('.');
+                    if (identifier.Length == 0) continue;
+
+                    int probe = i;
+                    while (probe < expression.Length && char.IsWhiteSpace(expression[probe])) probe++;
+                    if (probe < expression.Length && expression[probe] == '(')
+                    {
+                        continue; // function call; arguments are scanned as the loop continues
+                    }
+
+                    if (CicodeKeywords.Contains(identifier)) continue;
+                    if (tagNames.Contains(identifier) || equipmentNames.Contains(identifier)) continue;
+
+                    string dedupeKey = operationIndex + "|" + field + "|" + identifier.ToUpperInvariant();
+                    if (seen.Add(dedupeKey))
+                    {
+                        warnings.Add(new Dictionary<string, object>
+                        {
+                            { "operation_index", operationIndex },
+                            { "field", field },
+                            { "reference", identifier },
+                            { "kind", "unresolved_reference" }
+                        });
+                    }
+
+                    continue;
+                }
+
+                i++;
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Backup + rollback
+        // ------------------------------------------------------------------
+
+        private ToolException RollbackAfterBatchFailure(
+            IGraphicsBuilderBridge bridge,
+            string projectName,
+            string pageName,
+            string ownDirectory,
+            string pageFilePath,
+            string backupPath,
+            string operationId,
+            List<string> backups,
+            IReadOnlyList<int> appliedIndexes,
+            int? failedIndex,
+            string phase,
+            ToolErrorCode failureCode,
+            string failureMessage,
+            object failureDetails)
+        {
+            List<int> appliedList = appliedIndexes != null ? new List<int>(appliedIndexes) : new List<int>();
+            var failure = new Dictionary<string, object>
+            {
+                { "code", failureCode.ToWireString() },
+                { "message", failureMessage },
+                { "details", failureDetails },
+                { "phase", phase },
+                { "operation_index", failedIndex.HasValue ? (object)failedIndex.Value : null }
+            };
+
+            bool bytesRestored = false;
+            string restoreError = null;
+            if (backupPath != null && File.Exists(backupPath))
+            {
+                try
+                {
+                    WriteBytesAtomically(ownDirectory, pageFilePath, File.ReadAllBytes(backupPath));
+                    bytesRestored = true;
+                }
+                catch (Exception ex)
+                {
+                    restoreError = ex.Message;
+                }
+            }
+            else
+            {
+                restoreError = "Snapshot Backup file is missing.";
+            }
+
+            bool reloaded = false;
+            string reloadError = null;
+            if (bytesRestored)
+            {
+                try
+                {
+                    bridge.ReloadGraphicsPage(projectName, pageName);
+                    reloaded = true;
+                }
+                catch (Exception ex)
+                {
+                    reloadError = ex.Message;
+                }
+            }
+
+            var details = new Dictionary<string, object>
+            {
+                { "project_name", projectName },
+                { "page_name", pageName },
+                { "operation_id", operationId },
+                { "backup_id", backupPath != null ? Path.GetFileNameWithoutExtension(backupPath) : null },
+                { "backups", backups.Cast<object>().ToList() },
+                { "applied_then_rolled_back", appliedList.Cast<object>().ToList() },
+                { "failed_operation_index", failedIndex.HasValue ? (object)failedIndex.Value : null },
+                { "phase", phase },
+                { "failure", failure }
+            };
+
+            if (bytesRestored && reloaded)
+            {
+                details["rolled_back"] = true;
+                return new ToolException(
+                    failureCode,
+                    "Graphics mutation batch failed at "
+                    + (failedIndex.HasValue ? "operation " + failedIndex.Value : "phase '" + phase + "'")
+                    + " and was rolled back to the pre-batch Snapshot Backup: " + failureMessage,
+                    details);
+            }
+
+            details["rollback_failed"] = true;
+            details["rolled_back"] = false;
+            details["bytes_restored"] = bytesRestored;
+            details["restore_error"] = restoreError;
+            details["reload_error"] = reloadError;
+            return new ToolException(
+                ToolErrorCode.InternalError,
+                "Graphics mutation batch failed and rollback also failed; restore Snapshot Backup '"
+                + details["backup_id"] + "' manually with restore_backup. Original failure: " + failureMessage,
+                details);
+        }
+
+        private string BackupPageFile(string ownDirectory, string pageFilePath, string actualFileName, string displayProject, string operationId, string operationTimestamp)
+        {
+            string pagesDirectory = Path.Combine(ResolveBackupsRoot(), displayProject.Trim(), SnapshotBackupStore.PagesDirectoryName);
+            string candidate = SnapshotBackupStore.CopySnapshot(pageFilePath, pagesDirectory, actualFileName, operationId, operationTimestamp);
+            SnapshotBackupStore.PruneSource(pagesDirectory, actualFileName);
+            return candidate;
+        }
+
+        private static bool TryFindPageFile(string ownDirectory, string pageName, out string filePath, out string actualFileName)
+        {
+            filePath = null;
+            actualFileName = null;
+            if (!Directory.Exists(ownDirectory)) return false;
+            var matches = new List<string>();
+            foreach (string file in Directory.GetFiles(ownDirectory))
+            {
+                if (string.Equals(Path.GetExtension(file), ".ctg", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(Path.GetFileNameWithoutExtension(file), pageName, StringComparison.OrdinalIgnoreCase))
+                {
+                    matches.Add(file);
+                }
+            }
+
+            if (matches.Count == 0) return false;
+            matches.Sort(StringComparer.OrdinalIgnoreCase);
+            filePath = matches[0];
+            actualFileName = Path.GetFileName(filePath);
+            return true;
+        }
+
+        private static void WriteBytesAtomically(string directory, string targetPath, byte[] bytes)
+        {
+            string tempPath = Path.Combine(
+                directory,
+                Path.GetFileName(targetPath) + ".citechmcp-tmp-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (FileStream stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
+
+                if (File.Exists(targetPath))
+                {
+                    File.Replace(tempPath, targetPath, null);
+                }
+                else
+                {
+                    File.Move(tempPath, targetPath);
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                }
+                catch (Exception)
+                {
+                    // Best-effort temp cleanup; the swapped target is already durable.
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Field helpers (collect issues instead of throwing on first)
+        // ------------------------------------------------------------------
+
+        private static bool TryGetCaseInsensitiveValue(Dictionary<string, object> row, string key, out object value)
+        {
+            value = null;
+            if (row == null) return false;
+            foreach (KeyValuePair<string, object> pair in row)
+            {
+                if (string.Equals((pair.Key ?? string.Empty).Trim(), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = pair.Value;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TryGetCaseInsensitive(Dictionary<string, object> row, string key, out string text)
+        {
+            object value;
+            text = null;
+            if (!TryGetCaseInsensitiveValue(row, key, out value) || value == null) return false;
+            text = value as string;
+            return text != null;
+        }
+
+        private static void RejectUnknownKeys(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, string[] allowedKeys)
+        {
+            var allowed = new HashSet<string>(allowedKeys, StringComparer.OrdinalIgnoreCase);
+            foreach (string key in raw.Keys)
+            {
+                string trimmed = (key ?? string.Empty).Trim();
+                if (!allowed.Contains(trimmed))
+                {
+                    issues.Add(OpIssue(parsed.Index, trimmed,
+                        "operations[" + parsed.Index + "] contains unknown field '" + key
+                        + "'; allowed fields for kind '" + parsed.Kind + "' are: " + string.Join(", ", allowedKeys) + "."));
+                }
+            }
+        }
+
+        private static void RejectResizeFields(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            foreach (string field in new[] { "width", "height" })
+            {
+                object value;
+                if (TryGetCaseInsensitiveValue(raw, field, out value) && value != null)
+                {
+                    issues.Add(OpIssue(parsed.Index, field,
+                        "operations[" + parsed.Index + "]." + field
+                        + " has no evidenced COM resize member for placed objects (ADR 0008: no Resize/Scale setter in CtDraw32.TLB); remove it — width/height apply only to Draw* primitives."));
+                }
+            }
+        }
+
+        private static string RequiredWireString(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, string field)
+        {
+            object value;
+            if (!TryGetCaseInsensitiveValue(raw, field, out value) || value == null)
+            {
+                issues.Add(OpIssue(parsed.Index, field, "operations[" + parsed.Index + "] requires string field '" + field + "'."));
+                return null;
+            }
+
+            string text = value as string;
+            if (text == null || string.IsNullOrWhiteSpace(text))
+            {
+                issues.Add(OpIssue(parsed.Index, field, "operations[" + parsed.Index + "]." + field + " must be a non-empty string."));
+                return null;
+            }
+
+            return text.Trim();
+        }
+
+        private static string RequiredSingleSegmentString(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, string field)
+        {
+            string text = RequiredWireString(parsed, raw, issues, field);
+            if (text != null && !CitectHostEnvironment.IsSinglePathSegment(text))
+            {
+                issues.Add(OpIssue(parsed.Index, field,
+                    "operations[" + parsed.Index + "]." + field + " must be a single name without path separators."));
+                return null;
+            }
+
+            return text;
+        }
+
+        private static int? RequiredInt(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, string field, int minimum, int maximum)
+        {
+            object value;
+            int parsedInt;
+            if (!TryGetCaseInsensitiveValue(raw, field, out value) || value == null
+                || !TopologyToolArguments.TryToInt(value, out parsedInt)
+                || parsedInt < minimum || parsedInt > maximum)
+            {
+                issues.Add(OpIssue(parsed.Index, field,
+                    "operations[" + parsed.Index + "]." + field + " must be an integer between " + minimum + " and " + maximum + "."));
+                return null;
+            }
+
+            return parsedInt;
+        }
+
+        private static int? RequiredCoordinate(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, string field)
+        {
+            return RequiredInt(parsed, raw, issues, field, 0, MaxCoordinate);
+        }
+
+        private static int? OptionalCoordinate(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, string field, int defaultValue, bool allowZero)
+        {
+            object value;
+            if (!TryGetCaseInsensitiveValue(raw, field, out value) || value == null)
+            {
+                return defaultValue;
+            }
+
+            int parsedInt;
+            int minimum = allowZero ? 0 : 1;
+            if (!TopologyToolArguments.TryToInt(value, out parsedInt) || parsedInt < minimum || parsedInt > MaxCoordinate)
+            {
+                issues.Add(OpIssue(parsed.Index, field,
+                    "operations[" + parsed.Index + "]." + field + " must be an integer between " + minimum + " and " + MaxCoordinate + "."));
+                return null;
+            }
+
+            return parsedInt;
+        }
+
+        private static void ValidateExtent(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            if (!parsed.X.HasValue || !parsed.Width.HasValue || !parsed.Y.HasValue || !parsed.Height.HasValue)
+            {
+                return;
+            }
+
+            if (parsed.X.Value + parsed.Width.Value > MaxCoordinate)
+            {
+                issues.Add(OpIssue(parsed.Index, "width",
+                    "operations[" + parsed.Index + "] x + width exceeds the I2 coordinate limit (" + MaxCoordinate + ")."));
+            }
+
+            if (parsed.Y.Value + parsed.Height.Value > MaxCoordinate)
+            {
+                issues.Add(OpIssue(parsed.Index, "height",
+                    "operations[" + parsed.Index + "] y + height exceeds the I2 coordinate limit (" + MaxCoordinate + ")."));
+            }
+        }
+
+        private static void MirrorCommonProperties(ParsedOperation parsed)
+        {
+            if (parsed.X.HasValue) parsed.Properties["x"] = parsed.X.Value;
+            if (parsed.Y.HasValue) parsed.Properties["y"] = parsed.Y.Value;
+            if (parsed.Width.HasValue) parsed.Properties["width"] = parsed.Width.Value;
+            if (parsed.Height.HasValue) parsed.Properties["height"] = parsed.Height.Value;
+        }
+
+        private static bool TryToBoolValue(object value, out bool result)
+        {
+            result = false;
+            if (value is bool)
+            {
+                result = (bool)value;
+                return true;
+            }
+
+            string text = value as string;
+            return text != null && bool.TryParse(text.Trim(), out result);
+        }
+
+        private static Dictionary<string, object> OpIssue(int operationIndex, string field, string message)
+        {
+            return new Dictionary<string, object>
+            {
+                { "operation_index", operationIndex },
+                { "field", field },
+                { "path", "operations[" + operationIndex + "]." + field },
+                { "message", message }
+            };
+        }
+
+        private static ToolException ValidationFailed(string projectName, string pageName, List<object> issues, string message)
+        {
+            return new ToolException(
+                ToolErrorCode.ValidationFailed,
+                message,
+                new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "page_name", pageName },
+                    { "issues", issues }
+                });
+        }
+
+        private static List<object> RequireOperationsArray(IReadOnlyDictionary<string, object> arguments, string name)
+        {
+            object value;
+            List<object> issues = new List<object>
+            {
+                new Dictionary<string, object>
+                {
+                    { "field", name },
+                    { "message", "Argument '" + name + "' is required and must be a non-empty array of operations." }
+                }
+            };
+            if (!arguments.TryGetValue(name, out value) || value == null)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument '" + name + "' is required and must be a non-empty array of operations.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object> { { "issues", issues } }));
+            }
+
+            if (value is string || value is IDictionary)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument '" + name + "' must be an array of operations.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object> { { "issues", issues } }));
+            }
+
+            IEnumerable enumerable = value as IEnumerable;
+            if (enumerable == null)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument '" + name + "' must be an array of operations.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object> { { "issues", issues } }));
+            }
+
+            var items = new List<object>();
+            foreach (object item in enumerable)
+            {
+                items.Add(item);
+            }
+
+            if (items.Count == 0)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument '" + name + "' must contain at least one operation.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object> { { "issues", issues } }));
+            }
+
+            return items;
+        }
+
+        // ------------------------------------------------------------------
+        // Guards, lock, directory resolution (mirrors GraphicsLibraryService)
+        // ------------------------------------------------------------------
+
+        private void ThrowIfSystemProject(string projectName)
+        {
+            if (!SystemProjectClassifier.IsSystemProject(projectName)) return;
+            throw new ToolException(
+                ToolErrorCode.SystemProjectReadonly,
+                "Project '" + projectName + "' is a System Project and is read-only.",
+                new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "reason", "system_project" }
+                });
+        }
+
+        private ProjectWriteLock AcquireWriteLockOrThrow(string projectName)
+        {
+            ProjectLockOwnerInfo owner;
+            ProjectWriteLock writeLock = ProjectWriteLock.TryAcquire(ResolveLocksDirectory(), projectName, out owner);
+            if (writeLock == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Project '" + projectName + "' is already being written by another CitechMCP process (write lock held).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "project_write_lock_held" },
+                        { "lock_file", owner != null ? owner.LockFilePath : null },
+                        { "owner_pid", owner != null && owner.OwnerPid.HasValue ? (object)owner.OwnerPid.Value : null },
+                        { "owner_timestamp", owner != null ? owner.OwnerTimestamp : null },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "The per-Project write lock is held by another process; retry after it completes.", "project_name"))
+                        }
+                    });
+            }
+
+            return writeLock;
+        }
+
+        private IGraphicsBuilderBridge RequireBridge()
+        {
+            if (_context == null || _context.GraphicsBuilder == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Graphics mutation tools require a Graphics Builder bridge, which is not configured.");
+            }
+
+            return _context.GraphicsBuilder;
+        }
+
+        private string ResolveOwnProjectDirectoryOrThrow(string projectName)
+        {
+            string fromHost = null;
+            try
+            {
+                fromHost = _context != null && _context.HostEnvironment != null
+                    ? _context.HostEnvironment.ResolveProjectDirectory(projectName)
+                    : null;
+            }
+            catch (Exception)
+            {
+                fromHost = null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(fromHost) && Directory.Exists(fromHost))
+            {
+                return fromHost;
+            }
+
+            string userRoot = ResolveUserRootOrNull();
+            if (!string.IsNullOrWhiteSpace(userRoot))
+            {
+                string candidate = Path.Combine(userRoot, projectName);
+                if (Directory.Exists(candidate))
+                {
+                    return candidate;
+                }
+
+                foreach (string directory in Directory.GetDirectories(userRoot))
+                {
+                    string leaf = Path.GetFileName(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    if (string.Equals(leaf, projectName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return directory;
+                    }
+                }
+            }
+
+            throw new ToolException(
+                ToolErrorCode.NotFound,
+                "Project '" + projectName + "' was not found.",
+                new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "reason", "project_directory_not_found" }
+                });
+        }
+
+        private string ResolveUserRootOrNull()
+        {
+            if (_context == null || _context.HostEnvironment == null) return null;
+            try
+            {
+                ResolvedPath resolved = _context.HostEnvironment.ResolveUserRootPath();
+                if (resolved != null && !string.IsNullOrWhiteSpace(resolved.Path))
+                {
+                    return resolved.Path;
+                }
+            }
+            catch (Exception)
+            {
+                // Fall through to the plain resolver.
+            }
+
+            try
+            {
+                return _context.HostEnvironment.ResolveUserRoot();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private string ResolveLocksDirectory()
+        {
+            if (_context != null && !string.IsNullOrWhiteSpace(_context.LocksDirectoryOverride))
+            {
+                return _context.LocksDirectoryOverride;
+            }
+
+            return Path.Combine(
+                global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.LocalApplicationData),
+                "CitechMcp", "locks");
+        }
+
+        private string ResolveBackupsRoot()
+        {
+            if (_context != null && !string.IsNullOrWhiteSpace(_context.BackupsDirectoryOverride))
+            {
+                return _context.BackupsDirectoryOverride;
+            }
+
+            return Path.Combine(
+                global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.LocalApplicationData),
+                "CitechMcp", "backups");
+        }
+
+        private static void ValidateSingleSegmentProjectName(string projectName)
+        {
+            if (!CitectHostEnvironment.IsSinglePathSegment(projectName))
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument 'project_name' must be a single Project name without path separators.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Argument 'project_name' must be a single Project name without path separators.", "project_name"))
+                        }
+                    }));
+            }
+        }
+
+        private static void ValidatePageName(string projectName, string pageName)
+        {
+            if (!CitectHostEnvironment.IsSinglePathSegment(pageName)
+                || pageName.EndsWith(".", StringComparison.Ordinal))
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument 'page_name' must be a single Graphics Page name without path separators.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "page_name", pageName },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Argument 'page_name' must be a single Graphics Page name without path separators.", "page_name"))
+                        }
+                    }));
+            }
+        }
+
+        private static string DirectoryLeafName(string directory, string fallback)
+        {
+            string trimmed = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string leaf = Path.GetFileName(trimmed);
+            return string.IsNullOrWhiteSpace(leaf) ? fallback : leaf;
+        }
+    }
+}
