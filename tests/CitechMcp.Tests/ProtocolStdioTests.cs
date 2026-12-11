@@ -1,0 +1,483 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using Xunit;
+
+namespace CitechMcp.Tests
+{
+    /// <summary>
+    /// Subprocess stdio smoke tests against the built x86 Server executable:
+    /// newline-delimited JSON-RPC frames in, protocol frames out on stdout
+    /// only, exit 0 when stdin closes. These pin the SDK-route wire behavior
+    /// (ModelContextProtocol.Core 2.4.1 on net48/x86). If the Server exe has
+    /// not been built yet the tests skip with instructions rather than fail.
+    /// </summary>
+    public sealed class ProtocolStdioTests
+    {
+        private const int ResponseTimeoutMs = 30000;
+        private const int ExitTimeoutMs = 20000;
+
+        [Fact]
+        public void HandshakeToolsCallPingResourcesAndCleanExit()
+        {
+            using (StdioSession session = StdioSession.Start())
+            {
+                session.SendInitialize(1, "2025-06-18");
+                JObject initialize = session.WaitForId(1);
+                Assert.Equal("2025-06-18", (string)initialize["result"]["protocolVersion"]);
+                Assert.Equal("CitechMCP", (string)initialize["result"]["serverInfo"]["name"]);
+                Assert.Equal("0.1.0", (string)initialize["result"]["serverInfo"]["version"]);
+                Assert.NotNull(initialize["result"]["capabilities"]["tools"]);
+                Assert.NotNull(initialize["result"]["capabilities"]["resources"]);
+
+                session.SendRaw("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
+                JObject toolsList = session.WaitForId(2);
+                JArray tools = (JArray)toolsList["result"]["tools"];
+                JObject diagnose = Assert.Single(tools) as JObject;
+                Assert.Equal("diagnose_environment", (string)diagnose["name"]);
+                Assert.Equal("object", (string)diagnose["inputSchema"]["type"]);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"diagnose_environment\",\"arguments\":{}}}");
+                JObject call = session.WaitForId(3);
+                JToken isError = call["result"]["isError"];
+                Assert.True(isError == null || !(bool)isError);
+                JObject envelope = JObject.Parse((string)call["result"]["content"][0]["text"]);
+                Assert.True((bool)envelope["ok"]);
+                JObject data = (JObject)envelope["data"];
+                Assert.NotNull(data["citect_home"]["path"] == null ? (object)data["citect_home"]["source"] : (object)data["citect_home"]["path"]);
+                Assert.False(string.IsNullOrWhiteSpace((string)data["citect_home"]["source"]));
+                Assert.False(string.IsNullOrWhiteSpace((string)data["user_root"]["source"]));
+                Assert.NotNull(data["studio_running"]);
+                Assert.NotNull(data["graphics_builder_running"]);
+                Assert.NotNull(data["starter_projects"]);
+                Assert.Contains("only", (string)data["studio_lockout_note"]);
+                Assert.NotNull(envelope["warnings"]);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}");
+                JObject ping = session.WaitForId(4);
+                Assert.NotNull(ping["result"]);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/list\",\"params\":{}}");
+                JObject resources = session.WaitForId(5);
+                Assert.NotNull(resources["result"]["resources"]);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"bogus/method\",\"params\":{}}");
+                JObject unknownMethod = session.WaitForId(6);
+                Assert.Equal(-32601, (int)unknownMethod["error"]["code"]);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://projects/Nope/hmi-guidelines\"}}");
+                JObject missingResource = session.WaitForId(7);
+                Assert.Equal(-32602, (int)missingResource["error"]["code"]);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"no_such_tool\",\"arguments\":{}}}");
+                JObject unknownTool = session.WaitForId(8);
+                Assert.True((bool)unknownTool["result"]["isError"]);
+                JObject errorEnvelope = JObject.Parse((string)unknownTool["result"]["content"][0]["text"]);
+                Assert.False((bool)errorEnvelope["ok"]);
+                Assert.Equal("not_found", (string)errorEnvelope["error"]["code"]);
+
+                session.AssertStdoutPurity();
+                int exitCode = session.CloseAndWaitForExit(ExitTimeoutMs);
+                Assert.Equal(0, exitCode);
+                session.AssertStdoutPurity();
+            }
+        }
+
+        [Theory]
+        [InlineData("2024-11-05")]
+        [InlineData("2025-03-26")]
+        [InlineData("2025-06-18")]
+        public void InitializeEchoesKnownClientProtocolVersions(string clientVersion)
+        {
+            using (StdioSession session = StdioSession.Start())
+            {
+                session.SendInitialize(1, clientVersion);
+                JObject initialize = session.WaitForId(1);
+                Assert.Equal(clientVersion, (string)initialize["result"]["protocolVersion"]);
+                Assert.Equal(0, session.CloseAndWaitForExit(ExitTimeoutMs));
+            }
+        }
+
+        [Fact]
+        public void InitializeWithUnknownVersionGetsSdkLatestVersion()
+        {
+            // ModelContextProtocol.Core 2.4.1 answers unknown versions with its latest supported protocol version.
+            using (StdioSession session = StdioSession.Start())
+            {
+                session.SendInitialize(1, "1999-01-01");
+                JObject initialize = session.WaitForId(1);
+                Assert.Equal("2025-11-25", (string)initialize["result"]["protocolVersion"]);
+                Assert.Equal(0, session.CloseAndWaitForExit(ExitTimeoutMs));
+            }
+        }
+
+        [Fact]
+        public void MalformedJsonLineIsDroppedAndServerKeepsServing()
+        {
+            // The SDK transport logs and drops unparseable lines instead of
+            // emitting a -32700 frame (observed SDK 2.4.1 behavior, net48).
+            // The required invariants: no stdout garbage, server survives.
+            using (StdioSession session = StdioSession.Start())
+            {
+                session.SendInitialize(1, "2025-06-18");
+                session.WaitForId(1);
+
+                session.SendRaw("{not json");
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}");
+                JObject ping = session.WaitForId(2);
+                Assert.NotNull(ping["result"]);
+
+                session.AssertStdoutPurity();
+                Assert.Equal(0, session.CloseAndWaitForExit(ExitTimeoutMs));
+                session.AssertStdoutPurity();
+            }
+        }
+
+        [Fact]
+        public void ResourcesAdvertisedAndReadableWithCliOverrides()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "CitechMcpProtocolTests-" + Guid.NewGuid().ToString("N"));
+            string userRoot = Path.Combine(root, "User");
+            string home = Path.Combine(root, "Install");
+            Directory.CreateDirectory(Path.Combine(userRoot, "ProjA"));
+            Directory.CreateDirectory(Path.Combine(userRoot, "ProjB"));
+            Directory.CreateDirectory(home);
+            string guidelines = "# HMI guidelines\n\nKeep alignment consistent.\n";
+            File.WriteAllText(Path.Combine(userRoot, "ProjA", "hmi-guidelines.md"), guidelines);
+
+            try
+            {
+                using (StdioSession session = StdioSession.Start("--citect-home", home, "--user-root", userRoot))
+                {
+                    session.SendInitialize(1, "2025-06-18");
+                    session.WaitForId(1);
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}");
+                    JObject list = session.WaitForId(2);
+                    JArray resources = (JArray)list["result"]["resources"];
+                    Assert.Single(resources);
+                    Assert.Equal("citech://projects/ProjA/hmi-guidelines", (string)resources[0]["uri"]);
+                    Assert.Equal("text/markdown", (string)resources[0]["mimeType"]);
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://projects/ProjA/hmi-guidelines\"}}");
+                    JObject read = session.WaitForId(3);
+                    Assert.Equal(guidelines, (string)read["result"]["contents"][0]["text"]);
+                    Assert.Equal("text/markdown", (string)read["result"]["contents"][0]["mimeType"]);
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://projects/ProjB/hmi-guidelines\"}}");
+                    JObject missing = session.WaitForId(4);
+                    Assert.Equal(-32602, (int)missing["error"]["code"]);
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"diagnose_environment\",\"arguments\":{}}}");
+                    JObject call = session.WaitForId(5);
+                    JObject envelope = JObject.Parse((string)call["result"]["content"][0]["text"]);
+                    JObject data = (JObject)envelope["data"];
+                    Assert.Equal("cli", (string)data["citect_home"]["source"]);
+                    Assert.Equal(home, (string)data["citect_home"]["path"]);
+                    Assert.Equal("cli", (string)data["user_root"]["source"]);
+                    Assert.Equal(userRoot, (string)data["user_root"]["path"]);
+
+                    session.AssertStdoutPurity();
+                    Assert.Equal(0, session.CloseAndWaitForExit(ExitTimeoutMs));
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(root))
+                    {
+                        Directory.Delete(root, true);
+                    }
+                }
+                catch
+                {
+                    // Best-effort test cleanup only.
+                }
+            }
+        }
+
+        [Fact]
+        public void UnknownCliArgumentExitsNonzeroWithUsageOnStderrAndEmptyStdout()
+        {
+            using (StdioSession session = StdioSession.Start("--bogus"))
+            {
+                int exitCode = session.WaitForExitWithoutClosingStdin(ExitTimeoutMs);
+                Assert.Equal(2, exitCode);
+                session.WaitForOutputDrain();
+                Assert.Empty(session.StdoutLinesSnapshot());
+                Assert.Contains("Usage:", session.StderrText());
+            }
+        }
+
+        private sealed class StdioSession : IDisposable
+        {
+            private readonly Process _process;
+            private readonly List<string> _stdoutLines = new List<string>();
+            private readonly List<string> _stderrLines = new List<string>();
+            private readonly object _gate = new object();
+
+            private StdioSession(Process process)
+            {
+                _process = process;
+                Thread stdoutReader = new Thread(delegate ()
+                {
+                    string line;
+                    while ((line = _process.StandardOutput.ReadLine()) != null)
+                    {
+                        lock (_gate)
+                        {
+                            _stdoutLines.Add(line);
+                        }
+                    }
+                });
+                stdoutReader.IsBackground = true;
+                stdoutReader.Start();
+
+                Thread stderrReader = new Thread(delegate ()
+                {
+                    string line;
+                    while ((line = _process.StandardError.ReadLine()) != null)
+                    {
+                        lock (_gate)
+                        {
+                            _stderrLines.Add(line);
+                            if (_stderrLines.Count > 400)
+                            {
+                                _stderrLines.RemoveRange(0, _stderrLines.Count - 400);
+                            }
+                        }
+                    }
+                });
+                stderrReader.IsBackground = true;
+                stderrReader.Start();
+            }
+
+            public static StdioSession Start(params string[] arguments)
+            {
+                string exe = LocateServerExe();
+                if (exe == null)
+                {
+                    throw Xunit.Sdk.SkipException.ForSkip("CitechMcp.Server.exe not found. Build the solution first: dotnet build -p:Platform=x86");
+                }
+
+                ProcessStartInfo startInfo = new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = string.Join(" ", QuoteArguments(arguments)),
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                startInfo.EnvironmentVariables.Remove("CITECHMCP_CITECT_HOME");
+                startInfo.EnvironmentVariables.Remove("CITECHMCP_USER_ROOT");
+
+                Process process = new Process { StartInfo = startInfo };
+                process.Start();
+                return new StdioSession(process);
+            }
+
+            public void SendInitialize(int id, string protocolVersion)
+            {
+                JObject request = new JObject
+                {
+                    { "jsonrpc", "2.0" },
+                    { "id", id },
+                    { "method", "initialize" },
+                    {
+                        "params", new JObject
+                        {
+                            { "protocolVersion", protocolVersion },
+                            { "capabilities", new JObject() },
+                            { "clientInfo", new JObject { { "name", "CitechMcp.Tests" }, { "version", "test" } } }
+                        }
+                    }
+                };
+                Send(request.ToString(Formatting.None));
+            }
+
+            public void Send(string jsonLine)
+            {
+                SendRaw(jsonLine);
+            }
+
+            public void SendRaw(string line)
+            {
+                _process.StandardInput.WriteLine(line);
+                _process.StandardInput.Flush();
+            }
+
+            public JObject WaitForId(int id)
+            {
+                long deadline = Environment.TickCount + ResponseTimeoutMs;
+                while (Environment.TickCount < deadline)
+                {
+                    foreach (string line in StdoutLinesSnapshot())
+                    {
+                        JObject frame;
+                        try
+                        {
+                            frame = JObject.Parse(line);
+                        }
+                        catch (JsonException)
+                        {
+                            continue;
+                        }
+
+                        JToken idToken = frame["id"];
+                        if (idToken != null && idToken.Type == JTokenType.Integer && (int)idToken == id)
+                        {
+                            return frame;
+                        }
+                    }
+
+                    if (_process.HasExited)
+                    {
+                        break;
+                    }
+
+                    Thread.Sleep(50);
+                }
+
+                throw new Xunit.Sdk.XunitException(
+                    "Timed out waiting for response id=" + id + ".\nStdout:\n" + string.Join("\n", StdoutLinesSnapshot())
+                    + "\nStderr (tail):\n" + StderrText());
+            }
+
+            public void AssertStdoutPurity()
+            {
+                foreach (string line in StdoutLinesSnapshot())
+                {
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        continue;
+                    }
+
+                    JObject frame = JObject.Parse(line);
+                    Assert.Equal("2.0", (string)frame["jsonrpc"]);
+                }
+            }
+
+            public int CloseAndWaitForExit(int timeoutMs)
+            {
+                try
+                {
+                    _process.StandardInput.Close();
+                }
+                catch
+                {
+                    // Already closed/broken pipe on shutdown is fine.
+                }
+
+                Assert.True(_process.WaitForExit(timeoutMs), "Server did not exit within " + timeoutMs + "ms after stdin closed.\nStderr (tail):\n" + StderrText());
+                WaitForOutputDrain();
+                return _process.ExitCode;
+            }
+
+            public int WaitForExitWithoutClosingStdin(int timeoutMs)
+            {
+                Assert.True(_process.WaitForExit(timeoutMs), "Server did not exit within " + timeoutMs + "ms.\nStderr (tail):\n" + StderrText());
+                return _process.ExitCode;
+            }
+
+            public void WaitForOutputDrain()
+            {
+                Thread.Sleep(300);
+            }
+
+            public List<string> StdoutLinesSnapshot()
+            {
+                lock (_gate)
+                {
+                    return new List<string>(_stdoutLines);
+                }
+            }
+
+            public string StderrText()
+            {
+                lock (_gate)
+                {
+                    return string.Join("\n", _stderrLines.ToArray());
+                }
+            }
+
+            public void Dispose()
+            {
+                try
+                {
+                    if (!_process.HasExited)
+                    {
+                        _process.Kill();
+                        _process.WaitForExit(5000);
+                    }
+                }
+                catch
+                {
+                    // Best-effort test cleanup only.
+                }
+                finally
+                {
+                    _process.Dispose();
+                }
+            }
+
+            private static string[] QuoteArguments(string[] arguments)
+            {
+                string[] quoted = new string[arguments.Length];
+                for (int i = 0; i < arguments.Length; i++)
+                {
+                    quoted[i] = "\"" + arguments[i].Replace("\"", "\\\"") + "\"";
+                }
+
+                return quoted;
+            }
+
+            private static string LocateServerExe()
+            {
+                string directory = AppDomain.CurrentDomain.BaseDirectory;
+                string solutionRoot = null;
+                for (int depth = 0; depth < 12 && directory != null; depth++)
+                {
+                    if (File.Exists(Path.Combine(directory, "CitechMcp.sln")))
+                    {
+                        solutionRoot = directory;
+                        break;
+                    }
+
+                    DirectoryInfo parent = Directory.GetParent(directory);
+                    directory = parent != null ? parent.FullName : null;
+                }
+
+                if (solutionRoot == null)
+                {
+                    return null;
+                }
+
+                string[] candidates = new[]
+                {
+                    Path.Combine(solutionRoot, "src", "CitechMcp.Server", "bin", "x86", "Debug", "net48", "CitechMcp.Server.exe"),
+                    Path.Combine(solutionRoot, "src", "CitechMcp.Server", "bin", "Debug", "net48", "CitechMcp.Server.exe"),
+                    Path.Combine(solutionRoot, "src", "CitechMcp.Server", "bin", "x86", "Release", "net48", "CitechMcp.Server.exe"),
+                    Path.Combine(solutionRoot, "src", "CitechMcp.Server", "bin", "Release", "net48", "CitechMcp.Server.exe")
+                };
+                foreach (string candidate in candidates)
+                {
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+
+                return null;
+            }
+        }
+    }
+}

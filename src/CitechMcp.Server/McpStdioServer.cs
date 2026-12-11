@@ -1,0 +1,268 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using CitechMcp.Core.Environment;
+using CitechMcp.Core.Logging;
+using CitechMcp.Core.Seams;
+using CitechMcp.Core.Tools;
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+
+namespace CitechMcp.Server
+{
+    /// <summary>
+    /// MCP stdio transport host (ModelContextProtocol.Core 2.4.1,
+    /// netstandard2.0 asset, proven on net48/x86 by the transport spike —
+    /// see docs/adr/0006). Bridges the single Core <see cref="ToolRegistry"/>
+    /// to the SDK's low-level handlers and the <c>hmi-guidelines</c>
+    /// resources to the user-root filesystem scan. Stdout carries only
+    /// protocol frames written by the SDK transport; all diagnostics go
+    /// to the Core logger (stderr + rolling file).
+    ///
+    /// Wire format choice (single, consistent): <c>tools/call</c> results
+    /// always carry the standard envelope as one text content block —
+    /// success <c>{ok:true,data,warnings}</c>, failure
+    /// <c>{ok:false,error:{code,message,details}}</c> with
+    /// <c>isError:true</c>. No structuredContent is used.
+    /// </summary>
+    internal sealed class McpStdioServer
+    {
+        public const string ServerName = "CitechMCP";
+        public const string ServerVersion = "0.1.0";
+
+        private static readonly JsonSerializerOptions EnvelopeJsonOptions = new JsonSerializerOptions();
+
+        private readonly ToolRegistry _registry;
+        private readonly ToolContext _context;
+        private readonly ICitechMcpLogger _logger;
+
+        public McpStdioServer(ToolRegistry registry, ToolContext context, ICitechMcpLogger logger)
+        {
+            _registry = registry;
+            _context = context;
+            _logger = logger;
+        }
+
+        public int Run()
+        {
+            SdkLoggerFactory loggerFactory = new SdkLoggerFactory(_logger);
+            McpServerOptions options = new McpServerOptions
+            {
+                ServerInfo = new Implementation { Name = ServerName, Version = ServerVersion },
+                Capabilities = new ServerCapabilities
+                {
+                    Tools = new ToolsCapability(),
+                    Resources = new ResourcesCapability()
+                },
+                Handlers = new McpServerHandlers
+                {
+                    ListToolsHandler = ListTools,
+                    CallToolHandler = CallTool,
+                    ListResourcesHandler = ListResources,
+                    ReadResourceHandler = ReadResource
+                }
+            };
+
+            try
+            {
+                _logger.Info("CitechMCP stdio transport starting (server " + ServerName + " " + ServerVersion + ", tools: " + _registry.Definitions.Count + ").");
+                StdioServerTransport transport = new StdioServerTransport(options, loggerFactory);
+                McpServer server = McpServer.Create(transport, options, loggerFactory, null);
+                server.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+                _logger.Info("CitechMCP stdio transport stopped (stdin closed).");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("CitechMCP stdio transport failed.", ex);
+                return 1;
+            }
+        }
+
+        private ValueTask<ListToolsResult> ListTools(RequestContext<ListToolsRequestParams> context, CancellationToken cancellationToken)
+        {
+            List<Tool> tools = new List<Tool>();
+            foreach (ToolDefinition definition in _registry.Definitions)
+            {
+                tools.Add(new Tool
+                {
+                    Name = definition.Name,
+                    Description = definition.Description,
+                    InputSchema = JsonSerializer.SerializeToElement(definition.InputSchema, EnvelopeJsonOptions).Clone()
+                });
+            }
+
+            return new ValueTask<ListToolsResult>(new ListToolsResult { Tools = tools });
+        }
+
+        private ValueTask<CallToolResult> CallTool(RequestContext<CallToolRequestParams> context, CancellationToken cancellationToken)
+        {
+            CallToolRequestParams parameters = context.Params;
+            Dictionary<string, object> arguments = ConvertArguments(parameters != null ? parameters.Arguments : null);
+
+            ToolResult result = _registry.Dispatch(parameters != null ? parameters.Name : null, arguments, _context);
+            string envelopeJson = SerializeEnvelope(result);
+
+            return new ValueTask<CallToolResult>(new CallToolResult
+            {
+                IsError = !result.Ok,
+                Content = new List<ContentBlock> { new TextContentBlock { Text = envelopeJson } }
+            });
+        }
+
+        private ValueTask<ListResourcesResult> ListResources(RequestContext<ListResourcesRequestParams> context, CancellationToken cancellationToken)
+        {
+            List<Resource> resources = new List<Resource>();
+            string userRoot = ResolveUserRootPathOrNull();
+            foreach (string projectName in HmiGuidelines.ListProjectsWithGuidelines(userRoot))
+            {
+                resources.Add(new Resource
+                {
+                    Name = projectName + " HMI guidelines",
+                    Uri = HmiGuidelines.BuildUri(projectName),
+                    MimeType = HmiGuidelines.MimeType,
+                    Description = "HMI layout guidelines (hmi-guidelines.md) for Project '" + projectName + "'."
+                });
+            }
+
+            return new ValueTask<ListResourcesResult>(new ListResourcesResult { Resources = resources });
+        }
+
+        private ValueTask<ReadResourceResult> ReadResource(RequestContext<ReadResourceRequestParams> context, CancellationToken cancellationToken)
+        {
+            ReadResourceRequestParams parameters = context.Params;
+            string uri = parameters != null ? parameters.Uri : null;
+
+            string projectName;
+            string content;
+            if (!HmiGuidelines.TryParseProjectName(uri, out projectName)
+                || !HmiGuidelines.TryReadGuidelines(ResolveUserRootPathOrNull(), projectName, out content))
+            {
+                throw new McpProtocolException(
+                    "Resource '" + (uri ?? string.Empty) + "' was not found. Only citech://projects/{project_name}/hmi-guidelines resources with an existing hmi-guidelines.md are advertised.",
+                    McpErrorCode.InvalidParams);
+            }
+
+            return new ValueTask<ReadResourceResult>(new ReadResourceResult
+            {
+                Contents = new List<ResourceContents>
+                {
+                    new TextResourceContents
+                    {
+                        Uri = uri,
+                        MimeType = HmiGuidelines.MimeType,
+                        Text = content
+                    }
+                }
+            });
+        }
+
+        private string ResolveUserRootPathOrNull()
+        {
+            ICitectHostEnvironment host = _context != null ? _context.HostEnvironment : null;
+            if (host == null)
+            {
+                return null;
+            }
+
+            ResolvedPath resolved = host.ResolveUserRootPath();
+            return resolved != null ? resolved.Path : null;
+        }
+
+        private static string SerializeEnvelope(ToolResult result)
+        {
+            Dictionary<string, object> envelope;
+            if (result.Ok)
+            {
+                envelope = new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "data", result.Data },
+                    { "warnings", new List<string>(result.Warnings) }
+                };
+            }
+            else
+            {
+                envelope = new Dictionary<string, object>
+                {
+                    { "ok", false },
+                    {
+                        "error", new Dictionary<string, object>
+                        {
+                            { "code", result.Error.WireCode },
+                            { "message", result.Error.Message },
+                            { "details", result.Error.Details }
+                        }
+                    }
+                };
+            }
+
+            return JsonSerializer.Serialize(envelope, EnvelopeJsonOptions);
+        }
+
+        private static Dictionary<string, object> ConvertArguments(IDictionary<string, JsonElement> arguments)
+        {
+            Dictionary<string, object> converted = new Dictionary<string, object>();
+            if (arguments == null)
+            {
+                return converted;
+            }
+
+            foreach (KeyValuePair<string, JsonElement> entry in arguments)
+            {
+                converted[entry.Key] = ConvertJsonElement(entry.Value);
+            }
+
+            return converted;
+        }
+
+        private static object ConvertJsonElement(JsonElement element)
+        {
+            switch (element.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    {
+                        Dictionary<string, object> map = new Dictionary<string, object>();
+                        foreach (JsonProperty property in element.EnumerateObject())
+                        {
+                            map[property.Name] = ConvertJsonElement(property.Value);
+                        }
+
+                        return map;
+                    }
+                case JsonValueKind.Array:
+                    {
+                        List<object> list = new List<object>();
+                        foreach (JsonElement item in element.EnumerateArray())
+                        {
+                            list.Add(ConvertJsonElement(item));
+                        }
+
+                        return list;
+                    }
+                case JsonValueKind.String:
+                    return element.GetString();
+                case JsonValueKind.True:
+                    return true;
+                case JsonValueKind.False:
+                    return false;
+                case JsonValueKind.Number:
+                    {
+                        long integer;
+                        if (element.TryGetInt64(out integer))
+                        {
+                            return integer;
+                        }
+
+                        double number;
+                        return element.TryGetDouble(out number) ? (object)number : null;
+                    }
+                default:
+                    return null;
+            }
+        }
+    }
+}

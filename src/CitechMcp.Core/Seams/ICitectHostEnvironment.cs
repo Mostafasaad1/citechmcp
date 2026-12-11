@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace CitechMcp.Core.Seams
 {
     /// <summary>
@@ -6,17 +8,28 @@ namespace CitechMcp.Core.Seams
     /// Tests substitute a deterministic fake so 3-tier discovery,
     /// <b>Studio Lockout</b> (triggered by <c>CitectIDE.exe</c> only), and
     /// missing-install errors are exercised without a real installation.
-    /// No real registry or process logic lives behind this interface in
-    /// the foundation skeleton; a production implementation arrives with
-    /// the environment-resolver ticket.
+    /// The production implementation is
+    /// <c>CitechMcp.Core.Environment.CitectHostEnvironment</c>.
     /// </summary>
     public interface ICitectHostEnvironment
     {
         /// <summary>Resolved Citect SCADA 2018 install root, or null when not found.</summary>
         string ResolveCitectHome();
 
+        /// <summary>Resolved Citect SCADA 2018 install root with its resolution tier, or a not-found result.</summary>
+        ResolvedPath ResolveCitectHomePath();
+
         /// <summary>Resolved user-data root that contains user <b>Projects</b>, or null when not found.</summary>
         string ResolveUserRoot();
+
+        /// <summary>Resolved user-data root with its resolution tier, or a not-found result.</summary>
+        ResolvedPath ResolveUserRootPath();
+
+        /// <summary>Discovered <b>Starter Projects</b> (<c>.ctz</c> archives) beside the user-data root.</summary>
+        IReadOnlyList<StarterProject> DiscoverStarterProjects();
+
+        /// <summary>Installed Citect SCADA version when discoverable (for example <c>8.20.0000</c>), otherwise null.</summary>
+        string ResolveCitectVersion();
 
         /// <summary>
         /// Directory of the registered <b>Project</b> named

@@ -20,6 +20,18 @@ namespace CitechMcp.Tests.Fakes
 
         public string UserRoot { get; set; }
 
+        public PathResolutionSource CitectHomeSource { get; set; } = PathResolutionSource.Registry;
+
+        public string CitectHomeSourceDetail { get; set; } = "fake registry";
+
+        public PathResolutionSource UserRootSource { get; set; } = PathResolutionSource.Registry;
+
+        public string UserRootSourceDetail { get; set; } = "fake registry";
+
+        public List<StarterProject> Starters { get; } = new List<StarterProject>();
+
+        public string CitectVersion { get; set; }
+
         public Dictionary<string, string> Projects { get; }
 
         public bool StudioRunning { get; set; }
@@ -31,9 +43,33 @@ namespace CitechMcp.Tests.Fakes
             return CitectHome;
         }
 
+        public ResolvedPath ResolveCitectHomePath()
+        {
+            return CitectHome == null
+                ? ResolvedPath.NotFound("fake: no Citect home configured")
+                : new ResolvedPath(CitectHome, CitectHomeSource, CitectHomeSourceDetail);
+        }
+
         public string ResolveUserRoot()
         {
             return UserRoot;
+        }
+
+        public ResolvedPath ResolveUserRootPath()
+        {
+            return UserRoot == null
+                ? ResolvedPath.NotFound("fake: no user root configured")
+                : new ResolvedPath(UserRoot, UserRootSource, UserRootSourceDetail);
+        }
+
+        public IReadOnlyList<StarterProject> DiscoverStarterProjects()
+        {
+            return new List<StarterProject>(Starters);
+        }
+
+        public string ResolveCitectVersion()
+        {
+            return CitectVersion;
         }
 
         public string ResolveProjectDirectory(string projectName)

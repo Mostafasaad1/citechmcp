@@ -35,7 +35,7 @@ namespace CitechMcp.Core.Logging
         {
             get
             {
-                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string localAppData = global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.LocalApplicationData);
                 return Path.Combine(localAppData, "CitechMcp", "logs");
             }
         }
@@ -79,7 +79,7 @@ namespace CitechMcp.Core.Logging
                 try
                 {
                     Directory.CreateDirectory(_logDirectory);
-                    File.AppendAllText(GetLogFilePath(now), line + Environment.NewLine, Encoding.UTF8);
+                    File.AppendAllText(GetLogFilePath(now), line + global::System.Environment.NewLine, Encoding.UTF8);
                 }
                 catch
                 {
