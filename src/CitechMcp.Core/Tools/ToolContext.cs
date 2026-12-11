@@ -1,3 +1,4 @@
+using CitechMcp.Core.Graphics;
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Seams;
 
@@ -16,6 +17,7 @@ namespace CitechMcp.Core.Tools
             HostEnvironment = hostEnvironment;
             GraphicsBuilder = graphicsBuilder;
             Logger = logger;
+            GraphicsGenieCache = new GenieSchemaCache();
         }
 
         public ICitectHostEnvironment HostEnvironment { get; }
@@ -36,5 +38,13 @@ namespace CitechMcp.Core.Tools
         /// <c>%LOCALAPPDATA%\CitechMcp\backups</c> per ADR 0003.
         /// </summary>
         public string BackupsDirectoryOverride { get; set; }
+
+        /// <summary>
+        /// Memory-only <b>Genie</b> schema cache shared by every dispatch
+        /// on this context (ticket #14). Lives here rather than on a
+        /// per-call service instance so repeat <c>inspect_genie</c> calls
+        /// reuse probes; never persisted to disk.
+        /// </summary>
+        public GenieSchemaCache GraphicsGenieCache { get; }
     }
 }

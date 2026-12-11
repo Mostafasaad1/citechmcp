@@ -26,7 +26,10 @@ namespace CitechMcp.Server.GraphicsBuilder
     /// <see cref="VerifyActivePage"/>, <see cref="EnumeratePageObjects"/>
     /// (by <b>AN</b>), <see cref="ProbeGenieSchema"/> (library property
     /// enumeration — live-proven read-only; the scratch-page placement
-    /// proof is deferred, see ADR), <see cref="ProjectCompile"/>,
+    /// proof is deferred, see ADR), <see cref="CreateGraphicsPage"/>
+    /// (`PageNew` + `PageSaveAs`, ticket #14; live creation proof
+    /// deferred while a user Builder session runs),
+    /// <see cref="ProjectCompile"/>,
     /// <see cref="PackProject"/>, <see cref="ReloadGraphicsPage"/> (the
     /// page-restore reopen lane; live re-verification deferred to
     /// hardening), <see cref="DetectModalDialog"/>.
@@ -61,6 +64,10 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberAttributeClass = "AttributeClass";
         private const string MemberLibraryFirstPropertyEx = "LibraryObjectFirstPropertyEx";
         private const string MemberLibraryNextPropertyEx = "LibraryObjectNextPropertyEx";
+        private const string MemberLibraryFirstObject = "LibraryFirstObject";
+        private const string MemberLibraryNextObject = "LibraryNextObject";
+        private const string MemberPageNew = "PageNew";
+        private const string MemberPageSaveAs = "PageSaveAs";
         private const string MemberProjectCompile = "ProjectCompile";
         private const string MemberProjectPackDatabase = "ProjectPackDatabase";
 
@@ -278,10 +285,16 @@ namespace CitechMcp.Server.GraphicsBuilder
 
         public GenieSchema ProbeGenieSchema(string projectName, string genieName)
         {
+            return ProbeGenieSchema(projectName, genieName, null);
+        }
+
+        public GenieSchema ProbeGenieSchema(string projectName, string genieName, string libraryName)
+        {
             RequireProjectName(projectName);
             if (string.IsNullOrWhiteSpace(genieName)) throw new ArgumentException("A Genie name is required.", "genieName");
+            string libraryFilter = string.IsNullOrWhiteSpace(libraryName) ? null : libraryName.Trim();
 
-            string cacheKey = projectName + "|" + genieName;
+            string cacheKey = projectName + "|" + genieName + "|" + (libraryFilter ?? string.Empty);
             lock (_stateGate)
             {
                 GenieSchema cached;
@@ -296,15 +309,27 @@ namespace CitechMcp.Server.GraphicsBuilder
                     string directory = _host.ResolveProjectDirectory(chainProject);
                     if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) continue;
 
-                    foreach (string library in LibraryStems(directory))
+                    IEnumerable<string> libraries = libraryFilter != null
+                        ? (IEnumerable<string>)new[] { libraryFilter }
+                        : LibraryStems(directory);
+                    foreach (string library in libraries)
                     {
-                        List<string> properties = TryReadGeniePropertiesOnSta(chainProject, library, genieName);
+                        List<GenieParameter> properties = TryReadGeniePropertiesOnSta(chainProject, library, genieName);
                         if (properties != null && properties.Count > 0)
                         {
+                            var names = new List<string>();
+                            foreach (GenieParameter parameter in properties)
+                            {
+                                names.Add(parameter.Name);
+                            }
+
                             return new GenieSchema
                             {
                                 GenieName = genieName,
-                                SubstitutionParameters = properties
+                                SubstitutionParameters = names,
+                                Parameters = properties,
+                                LibraryName = library,
+                                SourceProject = chainProject
                             };
                         }
                     }
@@ -315,10 +340,21 @@ namespace CitechMcp.Server.GraphicsBuilder
 
             if (schema == null)
             {
+                var details = new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "genie_name", genieName }
+                };
+                if (libraryFilter != null)
+                {
+                    details["library_name"] = libraryFilter;
+                }
+
                 throw new ToolException(
                     ToolErrorCode.NotFound,
-                    "Genie '" + genieName + "' was not found in Project '" + projectName + "' or its Include chain.",
-                    new Dictionary<string, object> { { "project_name", projectName }, { "genie_name", genieName } });
+                    "Genie '" + genieName + "' was not found in Project '" + projectName + "' or its Include chain"
+                        + (libraryFilter != null ? " library '" + libraryFilter + "'" : string.Empty) + ".",
+                    details);
             }
 
             lock (_stateGate)
@@ -327,6 +363,62 @@ namespace CitechMcp.Server.GraphicsBuilder
             }
 
             return schema;
+        }
+
+        /// <summary>
+        /// Create and save a **Graphics Page** through the proven
+        /// Extensibility surface (ticket #14 research: `CtDraw32.TLB`
+        /// members + `Bin\Help\Citect SCADA\Content\PageNew.html` /
+        /// `PageSaveAs.html`): `PageNew(Project, Style, Template,
+        /// Resolution, Titlebar, Linked)` creates the page — blank when
+        /// the style/template are empty, template-based otherwise —
+        /// and `PageSaveAs(Project, Page)` persists it under its name
+        /// (writing the `.ctg` file and PAGES row). Resolution 0 =
+        /// Default; Titlebar/Linked are set for template-based pages so
+        /// the page stays linked to its **Template**. The new page is
+        /// left active (and verified) for follow-on editing; the caller
+        /// owns existence guards and backups. Live proof is deferred
+        /// to the hardening ticket while a user Builder session runs.
+        /// </summary>
+        public void CreateGraphicsPage(string projectName, string pageName, string templateProjectName, string templateStyle, string templateName)
+        {
+            RequireProjectName(projectName);
+            RequirePageName(pageName);
+            string style = string.IsNullOrWhiteSpace(templateStyle) ? null : templateStyle.Trim();
+            string template = string.IsNullOrWhiteSpace(templateName) ? null : templateName.Trim();
+            string templateProject = string.IsNullOrWhiteSpace(templateProjectName) ? projectName : templateProjectName.Trim();
+            ThrowIfModalDialog();
+            RunSta<bool>("CreateGraphicsPage", _pageTimeout, delegate
+            {
+                EnsureAttachedOnSta(projectName);
+                if (style == null)
+                {
+                    InvokeOnSta(MemberPageNew, projectName, string.Empty, string.Empty, (short)0, false, false);
+                }
+                else
+                {
+                    string chosenTemplate = template ?? PickDefaultTemplateOnSta(templateProject, style);
+                    InvokeOnSta(MemberPageNew, templateProject, style, chosenTemplate, (short)0, true, true);
+                }
+
+                InvokeOnSta(MemberPageSaveAs, projectName, pageName);
+                string active = SafeReadPageNameOnSta();
+                if (!string.Equals(active, pageName, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ToolException(
+                        ToolErrorCode.InternalError,
+                        "Graphics Builder did not activate Page '" + pageName + "' in Project '" + projectName + "' after PageSaveAs (active page: '" + (active ?? "(none)") + "').",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "page_name", pageName },
+                            { "active_page", active }
+                        });
+                }
+
+                MarkVerified(projectName, pageName);
+                return true;
+            });
         }
 
         // ------------------------------------------------------------------
@@ -632,7 +724,7 @@ namespace CitechMcp.Server.GraphicsBuilder
             return chain;
         }
 
-        private List<string> TryReadGeniePropertiesOnSta(string project, string library, string genieName)
+        private List<GenieParameter> TryReadGeniePropertiesOnSta(string project, string library, string genieName)
         {
             ComInvocationResult first;
             try
@@ -649,7 +741,10 @@ namespace CitechMcp.Server.GraphicsBuilder
             string firstName = first.OutString(3);
             if (string.IsNullOrEmpty(firstName)) return null;
 
-            var properties = new List<string> { firstName };
+            var properties = new List<GenieParameter>
+            {
+                new GenieParameter { Name = firstName, DefaultValue = first.OutString(4) }
+            };
             while (true)
             {
                 ComInvocationResult next;
@@ -664,10 +759,78 @@ namespace CitechMcp.Server.GraphicsBuilder
 
                 string name = next.OutString(0);
                 if (string.IsNullOrEmpty(name)) break;
-                properties.Add(name);
+                properties.Add(new GenieParameter { Name = name, DefaultValue = next.OutString(1) });
             }
 
             return properties;
+        }
+
+        /// <summary>
+        /// Picks a style's default **Template** object through the
+        /// documented enumeration (`LibraryFirstObject` Type 3 =
+        /// Template, then `LibraryNextObject`): the first
+        /// <c>blank</c>/<c>blank@&lt;resolution&gt;</c> object when the
+        /// style carries one (the conventional default template name in
+        /// the shipped styles), otherwise the first template enumerated.
+        /// </summary>
+        private string PickDefaultTemplateOnSta(string project, string style)
+        {
+            var templates = new List<string>();
+            try
+            {
+                ComInvocationResult first = InvokeOnSta(
+                    MemberLibraryFirstObject,
+                    project, style, (short)3, ComOut.Str());
+                string firstName = first.OutString(3);
+                if (!string.IsNullOrEmpty(firstName))
+                {
+                    templates.Add(firstName);
+                }
+            }
+            catch (ComInvocationException)
+            {
+                // Fall through: no templates enumerated.
+            }
+
+            while (templates.Count > 0)
+            {
+                ComInvocationResult next;
+                try
+                {
+                    next = InvokeOnSta(MemberLibraryNextObject, ComOut.Str());
+                }
+                catch (ComInvocationException)
+                {
+                    break;
+                }
+
+                string name = next.OutString(0);
+                if (string.IsNullOrEmpty(name)) break;
+                templates.Add(name);
+            }
+
+            foreach (string candidate in templates)
+            {
+                if (string.Equals(candidate, "blank", StringComparison.OrdinalIgnoreCase)
+                    || candidate.StartsWith("blank@", StringComparison.OrdinalIgnoreCase))
+                {
+                    return candidate;
+                }
+            }
+
+            if (templates.Count > 0)
+            {
+                return templates[0];
+            }
+
+            throw new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Template style '" + style + "' in Project '" + project + "' contains no templates to base a Graphics Page on.",
+                new Dictionary<string, object>
+                {
+                    { "project_name", project },
+                    { "template_style", style }
+                });
         }
 
         private static IEnumerable<string> LibraryStems(string directory)

@@ -342,6 +342,116 @@ namespace CitechMcp.Tests
             }
         }
 
+        [Fact]
+        public void CreateGraphicsPageBlankUsesPageNewAndPageSaveAs()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            object[] pageNewArgs = null;
+            _invoker.On("PageNew", delegate(object[] args)
+            {
+                pageNewArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            _invoker.OnReturns("PageSaveAs", null);
+            _invoker.OnReturns("PageName", "NewPage");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.CreateGraphicsPage("qq", "NewPage", null, null, null);
+
+                Assert.Equal(1, _invoker.CallCount("PageNew"));
+                Assert.Equal(1, _invoker.CallCount("PageSaveAs"));
+                Assert.Equal("qq", pageNewArgs[0]);
+                Assert.Equal(string.Empty, pageNewArgs[1]);
+                Assert.Equal(string.Empty, pageNewArgs[2]);
+                Assert.Equal((short)0, pageNewArgs[3]);
+                Assert.Equal(false, pageNewArgs[4]);
+                Assert.Equal(false, pageNewArgs[5]);
+                Assert.True(bridge.VerifyActivePage("qq", "NewPage"));
+            }
+        }
+
+        [Fact]
+        public void CreateGraphicsPageFromStylePicksBlankTemplateViaLibraryEnumeration()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.On("LibraryFirstObject", delegate
+            {
+                return new ComInvocationResult(null, new object[] { null, null, null, "normal@XGA" });
+            });
+            _invoker.OnSequence("LibraryNextObject",
+                delegate { return new ComInvocationResult(null, new object[] { "blank@XGA" }); },
+                FakeComInvoker.Throws(DispEException));
+
+            object[] pageNewArgs = null;
+            _invoker.On("PageNew", delegate(object[] args)
+            {
+                pageNewArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            _invoker.OnReturns("PageSaveAs", null);
+            _invoker.OnReturns("PageName", "TemplatedPage");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.CreateGraphicsPage("qq", "TemplatedPage", "Include", "standard", null);
+
+                Assert.Equal(1, _invoker.CallCount("LibraryFirstObject"));
+                Assert.Equal(1, _invoker.CallCount("PageNew"));
+                Assert.Equal("Include", pageNewArgs[0]);
+                Assert.Equal("standard", pageNewArgs[1]);
+                Assert.Equal("blank@XGA", pageNewArgs[2]);
+                Assert.Equal((short)0, pageNewArgs[3]);
+                Assert.Equal(true, pageNewArgs[4]);
+                Assert.Equal(true, pageNewArgs[5]);
+                Assert.Equal(1, _invoker.CallCount("PageSaveAs"));
+            }
+        }
+
+        [Fact]
+        public void CreateGraphicsPageOnWrongProjectFailsMismatchWithoutPageNew()
+        {
+            _invoker.OnReturns("ProjectSelected", "Example");
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    () => bridge.CreateGraphicsPage("qq", "NewPage", null, null, null));
+                Assert.Equal("builder_project_mismatch", ex.Code.ToWireString());
+                Assert.Equal(0, _invoker.CallCount("PageNew"));
+                Assert.Equal(0, _invoker.CallCount("PageSaveAs"));
+            }
+        }
+
+        [Fact]
+        public void ProbeGenieSchemaWithLibraryReturnsValuesAndSource()
+        {
+            string directory = CreateTempProjectDir("mylib.ctl");
+            try
+            {
+                _host.Projects["qq"] = directory;
+                _invoker.OnReturns("ProjectSelected", "qq");
+                _invoker.OnThrows("ProjectFirstInclude", DispEException);
+                _invoker.OnSequence("LibraryObjectFirstPropertyEx",
+                    delegate { return new ComInvocationResult(null, new object[] { null, null, null, "Tag", "P1" }); });
+                _invoker.OnSequence("LibraryObjectNextPropertyEx",
+                    delegate { return new ComInvocationResult(null, new object[] { "MotorTag", "Pump01" }); },
+                    FakeComInvoker.Throws(DispEException));
+
+                using (GraphicsBuilderBridge bridge = CreateBridge())
+                {
+                    GenieSchema schema = bridge.ProbeGenieSchema("qq", "Motor1", "mylib");
+
+                    Assert.Equal("mylib", schema.LibraryName);
+                    Assert.Equal("qq", schema.SourceProject);
+                    Assert.Equal(2, schema.Parameters.Count);
+                    Assert.Equal("P1", schema.Parameters[0].DefaultValue);
+                    Assert.Equal("Pump01", schema.Parameters[1].DefaultValue);
+                    Assert.Equal(new[] { "Tag", "MotorTag" }, schema.SubstitutionParameters);
+                }
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+
         private static string CreateTempProjectDir(params string[] libraryFiles)
         {
             string directory = Path.Combine(Path.GetTempPath(), "citechmcp-bridge-tests-" + Guid.NewGuid().ToString("N"));

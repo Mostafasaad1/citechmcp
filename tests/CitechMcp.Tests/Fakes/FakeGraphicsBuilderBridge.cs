@@ -20,6 +20,19 @@ namespace CitechMcp.Tests.Fakes
     /// </summary>
     public sealed class FakeGraphicsBuilderBridge : IGraphicsBuilderBridge
     {
+        /// <summary>One recorded <see cref="CreateGraphicsPage"/> call.</summary>
+        public sealed class CreatedGraphicsPageRequest
+        {
+            public string ProjectName { get; set; }
+
+            public string PageName { get; set; }
+
+            public string TemplateProjectName { get; set; }
+
+            public string TemplateStyle { get; set; }
+
+            public string TemplateName { get; set; }
+        }
         public FakeGraphicsBuilderBridge()
         {
             PageObjects = new List<GraphicsPageObject>();
@@ -27,6 +40,7 @@ namespace CitechMcp.Tests.Fakes
             AppliedMutations = new List<GraphicsPageMutation>();
             PackedProjects = new List<string>();
             ReloadedPages = new List<string>();
+            CreatedPages = new List<CreatedGraphicsPageRequest>();
             CallLog = new List<string>();
             PreviewBytes = new byte[0];
             CompileReportToReturn = new CompileReport
@@ -52,6 +66,9 @@ namespace CitechMcp.Tests.Fakes
         /// <summary><b>Graphics Page</b> names passed to <see cref="ReloadGraphicsPage"/>, in call order.</summary>
         public List<string> ReloadedPages { get; }
 
+        /// <summary>Successful <see cref="CreateGraphicsPage"/> requests, in call order.</summary>
+        public List<CreatedGraphicsPageRequest> CreatedPages { get; }
+
         public byte[] PreviewBytes { get; set; }
 
         public CompileReport CompileReportToReturn { get; set; }
@@ -73,6 +90,12 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>When set, ReloadGraphicsPage throws this after logging the attempt.</summary>
         public Exception ReloadFailure { get; set; }
 
+        /// <summary>When set, CreateGraphicsPage throws this after logging the attempt.</summary>
+        public Exception CreatePageFailure { get; set; }
+
+        /// <summary>When set, ProbeGenieSchema throws this after counting/logging the attempt.</summary>
+        public Exception ProbeFailure { get; set; }
+
         public int PackCallCount
         {
             get { return CallLog.FindAll(entry => entry == "PackProject").Count; }
@@ -86,6 +109,16 @@ namespace CitechMcp.Tests.Fakes
         public int ReloadCallCount
         {
             get { return CallLog.FindAll(entry => entry == "ReloadGraphicsPage").Count; }
+        }
+
+        public int CreatePageCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "CreateGraphicsPage").Count; }
+        }
+
+        public int ProbeCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "ProbeGenieSchema").Count; }
         }
 
         public void AttachOrLaunch(string projectName)
@@ -125,8 +158,54 @@ namespace CitechMcp.Tests.Fakes
 
         public GenieSchema ProbeGenieSchema(string projectName, string genieName)
         {
+            return ProbeGenieSchema(projectName, genieName, null);
+        }
+
+        public GenieSchema ProbeGenieSchema(string projectName, string genieName, string libraryName)
+        {
+            CallLog.Add("ProbeGenieSchema");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (ProbeFailure != null)
+            {
+                throw ProbeFailure;
+            }
+
             GenieSchema schema;
-            return genieName != null && GenieSchemas.TryGetValue(genieName, out schema) ? schema : null;
+            if (genieName == null || !GenieSchemas.TryGetValue(genieName, out schema))
+            {
+                return null;
+            }
+
+            if (libraryName != null && schema.LibraryName != null
+                && !string.Equals(schema.LibraryName, libraryName, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return schema;
+        }
+
+        public void CreateGraphicsPage(string projectName, string pageName, string templateProjectName, string templateStyle, string templateName)
+        {
+            CallLog.Add("CreateGraphicsPage");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (CreatePageFailure != null)
+            {
+                throw CreatePageFailure;
+            }
+
+            ActiveProject = projectName;
+            ActivePage = pageName;
+            CreatedPages.Add(new CreatedGraphicsPageRequest
+            {
+                ProjectName = projectName,
+                PageName = pageName,
+                TemplateProjectName = templateProjectName,
+                TemplateStyle = templateStyle,
+                TemplateName = templateName
+            });
         }
 
         public byte[] CapturePreview(string projectName, string pageName)

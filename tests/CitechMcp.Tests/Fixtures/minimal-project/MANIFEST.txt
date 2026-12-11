@@ -137,6 +137,50 @@ Equipment evidence (scanned 2026-12-11, ticket #11; installed projects read-only
   bytes, 15 live rows, NAME distinct ignoring case; Library_Equipment has 4
   rows; all other installed User projects have an empty eqtype.DBF.
 
+Graphics libraries / pages evidence (ticket #14; installed projects read-only)
+----------------------------------------------------------------------------------
+- pages.DBF (Example, now captured verbatim): 174366 bytes, 71 records,
+  0 deleted. SHA-256 531E0AA08E28679A9EF3BF77CD1388E5CC88A60EFB138C6FA7FFB7FF27E85282
+  (matches source). Header length 770, record length 2445, 0x1A EOF marker
+  present. Fields (all C): NAME 64, ALIAS 64, TITLE 64, AREA 16, BGND_FILE 64,
+  SYMB_FILE 64, NEXT_PAGE 64, PREV_PAGE 64, PAGE_INCL 64, ENTRY_FUNC 254,
+  BGND_FUNC 254, EXIT_FUNC 254, COMMENT 250, SCANTIME 10, LOGDEVICE 16,
+  READY_FUNC 254, CLUSTER 16, CINHERIT 8, IGNOREVQ 8, CON_TYPE 20,
+  ACT_FUNC 254, DEACT_FUNC 254, PARENT 64. Page identity: NAME == .ctg stem.
+  PAGE_INCL and ALIAS are blank on every row in every installed User project
+  scanned 2026-12-11 (Example 71, ExampleSA 101, qq 57, Include 3, and all
+  System/Include projects).
+- SYMBOL.DBF (Example, now captured verbatim): 162 bytes, 0 records.
+  SHA-256 4388F183A08B8AE7D33513418B89EC8E8D5B70BF57184AC3206BED9FCE966ABA
+  (matches source). Header length 161, record length 367. Fields (all C):
+  TYPE 16, PROJECT 64, LIBRARY 254, SYMBOLNAME 32. Every installed User
+  project scanned has an empty SYMBOL.DBF (162-163 bytes, 0 rows), so symbol
+  row shapes beyond the header are unobserved live; ticket #14 tests craft
+  rows against this verbatim header.
+- Small real library/page samples (full verbatim copies, read-only):
+  Standard.ctt (Example, 352 bytes, SHA-256
+  63E980ED1F6A642968CEDDE5A43396D2C2D9C0F498D946ADF77D48CDB04F8C2B) — an empty
+  template style library (no object strings). CICODE.CTL (Include, 3539
+  bytes, SHA-256 4D65CCBF0450B925B20880AE36F246222B4EF5B8EFB9013A9A9F4E5711598CD7)
+  — a Genie library. internal.ctm (Include, 1528 bytes, SHA-256
+  C82CABD21764F2014FEF4B0ABF11D566FF2DE623054AC30709D23DB8116AC64D) — a Super
+  Genie library (contains the `_stub_reserved` object). STANDARD.CTG
+  (Include, 8920 bytes, SHA-256
+  1B66BEF0D0E364CA0C3331EA78B2758365371358DE0E4D4FB27135523442E3B5) — a page
+  whose binary carries the template reference `Standard.blank@XGA.<ctt`,
+  confirming the model: a .ctt file is a template STYLE library and the
+  templates inside are `<name>@<resolution>` objects (likewise
+  `situational_awareness.pagecontent@-HD1080.<ctt` in qq pages and
+  `tab_style_1.normal@XGA.<ctt` in Tab_Style_Include, read-only scans).
+  Other installed .ctt styles are 1.2-66 MB and were not copied.
+- COM create evidence (ticket #14, from CtDraw32.TLB + Extensibility help,
+  Bin\Help\Citect SCADA\Content): PageNew(Project, Style, Template,
+  Resolution, Titlebar, Linked) creates a page from a template (help example
+  PageNew "include", "standard", "blank", 2, True, True);
+  PageSaveAs(Project, Page) saves it under a name; PageSave saves under the
+  current name; PageClose closes. LibraryFirstObject(Project, Library,
+  Type=3, Object) enumerates templates in a style.
+
 Scrubbing notes
 ---------------
 - Topology DBF/NDX files: copied byte-for-byte, no scrubbing. Contents are vendor
@@ -146,6 +190,9 @@ Scrubbing notes
   Example tables (replacing the ticket #5 header-only slices), no scrubbing.
   eqtype.DBF (ticket #11): likewise a FULL byte-for-byte copy of the Example
   table, no scrubbing.
+  pages.DBF / SYMBOL.DBF and the Standard.ctt / CICODE.CTL / internal.ctm /
+  STANDARD.CTG samples (ticket #14): likewise FULL byte-for-byte copies, no
+  scrubbing.
   Contents are vendor demo configuration (demo tag/equipment names, DISK_PLC
   and memory devices, Cluster1). No credentials, secrets, or site data are
   present. Tests copy these fixtures to temporary directories and mutate only

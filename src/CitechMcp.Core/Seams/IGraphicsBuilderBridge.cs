@@ -41,6 +41,34 @@ namespace CitechMcp.Core.Seams
         /// <summary>Probe a <b>Genie</b>'s exact substitution parameters via a disposable scratch page.</summary>
         GenieSchema ProbeGenieSchema(string projectName, string genieName);
 
+        /// <summary>
+        /// Probe a <b>Genie</b>'s substitution parameters, optionally
+        /// restricted to one library (stem). When
+        /// <paramref name="libraryName"/> is null the whole **Include**
+        /// chain is searched in chain order; the returned schema carries
+        /// the resolved library/source **Project** when known. Mismatch
+        /// and modal failures propagate with their frozen codes.
+        /// </summary>
+        GenieSchema ProbeGenieSchema(string projectName, string genieName, string libraryName);
+
+        /// <summary>
+        /// Create a new **Graphics Page** in the named **Project** and
+        /// save it under the page name, optionally based on a
+        /// **Template**. The COM surface is
+        /// <c>PageNew(Project, Style, Template, Resolution, Titlebar, Linked)</c>
+        /// followed by <c>PageSaveAs(Project, Page)</c> (Extensibility
+        /// help + <c>CtDraw32.TLB</c>, ticket #14): when
+        /// <paramref name="templateStyle"/> is null a blank page is
+        /// created; otherwise the page is based on
+        /// <paramref name="templateName"/> inside the template style
+        /// (<c>.ctt</c> stem) in <paramref name="templateProjectName"/>
+        /// (defaulting to the target **Project**), and a null
+        /// <paramref name="templateName"/> lets the bridge pick the
+        /// style's default template. The created page is left active.
+        /// Attach/mismatch and modal failures propagate.
+        /// </summary>
+        void CreateGraphicsPage(string projectName, string pageName, string templateProjectName, string templateStyle, string templateName);
+
         /// <summary>Capture a visual preview image of the <b>Graphics Page</b> as encoded bytes.</summary>
         byte[] CapturePreview(string projectName, string pageName);
 
