@@ -6,7 +6,7 @@
 **Blocked by:** #6  
 **Status:** ready-for-agent
 
-- [ ] On a starter clone that already carries matching rows, the tool reuses them and reports created-vs-reused per record
-- [ ] Missing rows are created with `dns_name` defaulting to `localhost`; no Board/Port/**IO Device** and no alarm/trend tag configuration is created
-- [ ] A same-key row with different values fails the whole batch listing the conflict, leaving tables unchanged
-- [ ] Cluster and Computer names are explicit parameters; the batch runs under the standard write guards
+- [x] On a starter clone that already carries matching rows, the tool reuses them and reports created-vs-reused per record
+- [x] Missing rows are created with `dns_name` defaulting to `localhost`; no Board/Port/**IO Device** and no alarm/trend tag configuration is created
+- [x] A same-key row with different values fails the whole batch listing the conflict, leaving tables unchanged
+- [x] Cluster and Computer names are explicit parameters; the batch runs under the standard write guards

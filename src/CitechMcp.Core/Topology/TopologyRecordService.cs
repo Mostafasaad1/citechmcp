@@ -13,7 +13,8 @@ namespace CitechMcp.Core.Topology
     /// <summary>
     /// Project Engineering service behind the generic Topology tools
     /// (<c>describe_table</c>, <c>list_records</c>, <c>upsert_record</c>,
-    /// <c>delete_record</c>). Owns the DBF read/write path, identity-key
+    /// <c>delete_record</c>) and <c>provision_standalone_topology</c>.
+    /// Owns the DBF read/write path, identity-key
     /// matching, Topology reference validation, dependent-delete handling,
     /// and the write-guard chain (System Project block, Studio Lockout,
     /// per-Project write lock, full in-memory validation, Snapshot Backup,
@@ -510,6 +511,525 @@ namespace CitechMcp.Core.Topology
                 };
                 return ToolResult.Success(data);
             }
+        }
+
+        // ------------------------------------------------------------------
+        // provision_standalone_topology (ticket #7)
+        //
+        // Ensure-semantics batch over the five standalone Topology tables
+        // under ONE lock acquisition and ONE operation_id. Ensured
+        // (conflict-checked) fields: Cluster NAME; Computer NAME+DNSNAME;
+        // role NAME+MODE("Primary")+NETADDR(dns). A live
+        // row with the same identity key and matching ensured fields is
+        // reused with no write to its table; a missing row is created; a
+        // same-key row differing in an ensured field fails the whole batch
+        // before any write, listing conflicts per record. Creation-only
+        // defaults (never conflict-checked, never patched onto existing
+        // rows): CLUSTER = cluster_name on role rows (blank CLUSTER on an
+        // existing row, as in the Example fixture, reuses; a non-blank
+        // CLUSTER naming a different Cluster conflicts), COMMENT texts
+        // from the researched fixtures, and ALLOW_RPC=TRUE on role rows
+        // (creation-only: Tab-starter rows ship ALLOW_RPC=FALSE and must
+        // reuse, not conflict — see method body). No Board/Port/
+        // IO Device rows and no alarm/trend tag configuration are created.
+        // ------------------------------------------------------------------
+
+        private sealed class StandaloneRecordPlan
+        {
+            public DomainTableDefinition Definition { get; set; }
+
+            public LoadedTable Loaded { get; set; }
+
+            /// <summary>Overlay applied to a blank record when the row is created (ensured + creation-default fields).</summary>
+            public Dictionary<string, object> Target { get; set; }
+
+            /// <summary>Conflict-checked fields for an existing row with the same identity key.</summary>
+            public Dictionary<string, object> Ensured { get; set; }
+
+            /// <summary>Full blank-decoded row overlaid with Target; validated before any write.</summary>
+            public Dictionary<string, object> CreationRow { get; set; }
+
+            public DbfRecord Existing { get; set; }
+
+            public bool IsRoleServer { get; set; }
+        }
+
+        public ToolResult ProvisionStandaloneTopology(IReadOnlyDictionary<string, object> arguments)
+        {
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+            string clusterName = TopologyToolArguments.RequireString(arguments, "cluster_name");
+            string computerName = TopologyToolArguments.RequireString(arguments, "computer_name");
+            string dnsName = OptionalNameWithDefault(arguments, "dns_name", "localhost");
+            string alarmServerName = OptionalNameWithDefault(arguments, "alarm_server_name", "AlarmServer1");
+            string trendServerName = OptionalNameWithDefault(arguments, "trend_server_name", "TrendServer1");
+            string reportServerName = OptionalNameWithDefault(arguments, "report_server_name", "ReportServer1");
+
+            using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
+            {
+                string projectDirectory = ResolveProjectDirectory(projectName);
+
+                LoadedTable clusterTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.Cluster));
+                LoadedTable computerTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.Computer));
+                LoadedTable alarmTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.AlarmServer));
+                LoadedTable trendTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.TrendServer));
+                LoadedTable reportTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.ReportServer));
+
+                List<StandaloneRecordPlan> plans = new List<StandaloneRecordPlan>();
+                plans.Add(MakePlan(
+                    DomainTableCatalog.Get(DomainTable.Cluster), clusterTable,
+                    new Dictionary<string, object>
+                    {
+                        { "NAME", clusterName },
+                        { "COMMENT", string.Empty }
+                    },
+                    new Dictionary<string, object> { { "NAME", clusterName } },
+                    isRoleServer: false));
+                plans.Add(MakePlan(
+                    DomainTableCatalog.Get(DomainTable.Computer), computerTable,
+                    new Dictionary<string, object>
+                    {
+                        { "NAME", computerName },
+                        { "COMMENT", "Stand alone server for running SCADA server processes" },
+                        { "DNSNAME", dnsName }
+                    },
+                    new Dictionary<string, object>
+                    {
+                        { "NAME", computerName },
+                        { "DNSNAME", dnsName }
+                    },
+                    isRoleServer: false));
+                plans.Add(RoleServerPlan(DomainTableCatalog.Get(DomainTable.AlarmServer), alarmTable, alarmServerName, clusterName, dnsName, "Primary Alarm Server"));
+                plans.Add(RoleServerPlan(DomainTableCatalog.Get(DomainTable.TrendServer), trendTable, trendServerName, clusterName, dnsName, "Primary Trend Server"));
+                plans.Add(RoleServerPlan(DomainTableCatalog.Get(DomainTable.ReportServer), reportTable, reportServerName, clusterName, dnsName, "Primary Report Server"));
+
+                // Full in-memory validation of every planned row (widths /
+                // ANSI encoding / types) plus references against current
+                // tables PLUS planned rows, before anything is written.
+                List<object> overflowIssues = new List<object>();
+                List<object> validationIssues = new List<object>();
+                foreach (StandaloneRecordPlan plan in plans)
+                {
+                    CollectEncodeIssues(plan, overflowIssues, validationIssues);
+                }
+
+                validationIssues.AddRange(ValidateStandaloneClusterReferences(plans));
+
+                // Ensure/conflict classification against live rows.
+                List<object> conflicts = new List<object>();
+                List<object> conflictIssues = new List<object>();
+                foreach (StandaloneRecordPlan plan in plans)
+                {
+                    ClassifyStandalonePlan(plan, clusterName, conflicts, conflictIssues);
+                }
+
+                if (conflicts.Count > 0 || validationIssues.Count > 0 || conflictIssues.Count > 0)
+                {
+                    List<object> allIssues = new List<object>();
+                    allIssues.AddRange(validationIssues);
+                    allIssues.AddRange(conflictIssues);
+                    Dictionary<string, object> details = new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "issues", allIssues },
+                        { "conflicts", conflicts }
+                    };
+                    if (overflowIssues.Count > 0)
+                    {
+                        List<object> withOverflow = new List<object>(overflowIssues);
+                        withOverflow.AddRange(allIssues);
+                        details["issues"] = withOverflow;
+                        throw new ToolException(
+                            ToolErrorCode.FieldOverflow,
+                            "One or more provisioned values exceed their DBF width in system ANSI encoding; no values were written.",
+                            details);
+                    }
+
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "Standalone Topology provisioning failed validation or found conflicting existing records; no values were written.",
+                        details);
+                }
+
+                if (overflowIssues.Count > 0)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.FieldOverflow,
+                        "One or more provisioned values exceed their DBF width in system ANSI encoding; no values were written.",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "issues", overflowIssues },
+                            { "conflicts", conflicts }
+                        });
+                }
+
+                // One snapshot set with a single shared operation_id for
+                // every written table, then atomic swaps + .ndx removal
+                // per written table. Reused tables are never touched.
+                List<StandaloneRecordPlan> toCreate = plans.Where(p => p.Existing == null).ToList();
+                string operationId = null;
+                List<string> backups = new List<string>();
+                if (toCreate.Count > 0)
+                {
+                    operationId = Guid.NewGuid().ToString("N");
+                    string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+                    List<LoadedTable> affectedTables = new List<LoadedTable>();
+                    foreach (StandaloneRecordPlan plan in toCreate)
+                    {
+                        if (!affectedTables.Contains(plan.Loaded))
+                        {
+                            affectedTables.Add(plan.Loaded);
+                        }
+                    }
+
+                    foreach (LoadedTable affected in affectedTables)
+                    {
+                        backups.Add(BackupTable(projectName, affected, operationId, operationTimestamp));
+                    }
+
+                    foreach (StandaloneRecordPlan plan in toCreate)
+                    {
+                        byte[] raw = plan.Loaded.Table.CreateBlankRecordBytes();
+                        foreach (KeyValuePair<string, object> entry in plan.Target)
+                        {
+                            DbfFieldDefinition field = plan.Loaded.Table.FindField(entry.Key);
+                            plan.Loaded.Table.ApplyFieldValue(raw, field, entry.Value);
+                        }
+
+                        plan.Loaded.Table.Records.Add(new DbfRecord(plan.Loaded.Table.Records.Count, false, raw, plan.CreationRow));
+                    }
+
+                    foreach (LoadedTable affected in affectedTables)
+                    {
+                        WriteTableAtomically(affected, projectDirectory);
+                        DeleteStaleIndex(projectDirectory, affected.ActualFileName);
+                    }
+                }
+
+                List<object> created = new List<object>();
+                List<object> reused = new List<object>();
+                foreach (StandaloneRecordPlan plan in plans)
+                {
+                    Dictionary<string, object> identifier = new Dictionary<string, object>
+                    {
+                        { "table", plan.Definition.WireName },
+                        { "dbf_file", plan.Loaded.ActualFileName },
+                        { "key", KeyDictionary(plan.Definition, plan.Target) }
+                    };
+                    if (plan.Existing == null)
+                    {
+                        created.Add(identifier);
+                    }
+                    else
+                    {
+                        reused.Add(identifier);
+                    }
+                }
+
+                Dictionary<string, object> data = new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "cluster_name", clusterName },
+                    { "computer_name", computerName },
+                    { "dns_name", dnsName },
+                    { "alarm_server_name", alarmServerName },
+                    { "trend_server_name", trendServerName },
+                    { "report_server_name", reportServerName },
+                    {
+                        "cluster", new Dictionary<string, object>
+                        {
+                            { "name", clusterName },
+                            { "action", plans[0].Existing == null ? "created" : "reused" }
+                        }
+                    },
+                    {
+                        "computer", new Dictionary<string, object>
+                        {
+                            { "name", computerName },
+                            { "dns_name", dnsName },
+                            { "action", plans[1].Existing == null ? "created" : "reused" }
+                        }
+                    },
+                    { "created", created },
+                    { "reused", reused },
+                    { "operation_id", operationId },
+                    { "backups", backups.Cast<object>().ToList() }
+                };
+                return ToolResult.Success(data);
+            }
+        }
+
+        private static StandaloneRecordPlan RoleServerPlan(
+            DomainTableDefinition definition,
+            LoadedTable loaded,
+            string serverName,
+            string clusterName,
+            string dnsName,
+            string comment)
+        {
+            return MakePlan(
+                definition, loaded,
+                new Dictionary<string, object>
+                {
+                    { "NAME", serverName },
+                    { "MODE", "Primary" },
+                    { "CLUSTER", clusterName },
+                    { "NETADDR", dnsName },
+                    { "COMMENT", comment },
+                    { "ALLOW_RPC", "TRUE" }
+                },
+                new Dictionary<string, object>
+                {
+                    { "NAME", serverName },
+                    { "MODE", "Primary" },
+                    { "NETADDR", dnsName }
+                },
+                isRoleServer: true);
+        }
+
+        private static StandaloneRecordPlan MakePlan(
+            DomainTableDefinition definition,
+            LoadedTable loaded,
+            Dictionary<string, object> target,
+            Dictionary<string, object> ensured,
+            bool isRoleServer)
+        {
+            Dictionary<string, object> creationRow = loaded.Table.DecodeRecord(loaded.Table.CreateBlankRecordBytes());
+            foreach (KeyValuePair<string, object> entry in target)
+            {
+                DbfFieldDefinition field = loaded.Table.FindField(entry.Key);
+                creationRow[field != null ? field.Name : entry.Key] = entry.Value;
+            }
+
+            return new StandaloneRecordPlan
+            {
+                Definition = definition,
+                Loaded = loaded,
+                Target = target,
+                Ensured = ensured,
+                CreationRow = creationRow,
+                Existing = null,
+                IsRoleServer = isRoleServer
+            };
+        }
+
+        private static string OptionalNameWithDefault(IReadOnlyDictionary<string, object> arguments, string name, string defaultValue)
+        {
+            string value = TopologyToolArguments.OptionalString(arguments, name);
+            if (value == null)
+            {
+                return defaultValue;
+            }
+
+            if (value.Length == 0)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument '" + name + "' must not be empty when supplied.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue("Argument '" + name + "' must not be empty when supplied.", name)) }
+                    }));
+            }
+
+            return value;
+        }
+
+        private void CollectEncodeIssues(StandaloneRecordPlan plan, List<object> overflowIssues, List<object> validationIssues)
+        {
+            foreach (DbfFieldDefinition field in plan.Loaded.Table.Fields)
+            {
+                object value;
+                plan.CreationRow.TryGetValue(field.Name, out value);
+                try
+                {
+                    plan.Loaded.Table.EncodeField(field, value);
+                }
+                catch (DbfFieldEncodeException ex)
+                {
+                    Dictionary<string, object> issue = new Dictionary<string, object>
+                    {
+                        { "table", plan.Definition.WireName },
+                        { "dbf_file", plan.Loaded.ActualFileName },
+                        { "key", KeyDictionary(plan.Definition, plan.CreationRow) },
+                        { "field", ex.FieldName },
+                        { "width", ex.Width },
+                        {
+                            "kind", ex.Kind == DbfFieldEncodeErrorKind.Overflow
+                                ? "field_overflow"
+                                : ex.Kind == DbfFieldEncodeErrorKind.UnmappableCharacter ? "unmappable_character" : "type_mismatch"
+                        },
+                        { "message", ex.Message }
+                    };
+                    if (ex.ByteLength >= 0)
+                    {
+                        issue["byte_length"] = ex.ByteLength;
+                    }
+
+                    if (ex.Value is string)
+                    {
+                        issue["value"] = ex.Value;
+                    }
+
+                    if (ex.Kind == DbfFieldEncodeErrorKind.Overflow)
+                    {
+                        overflowIssues.Add(issue);
+                    }
+                    else
+                    {
+                        validationIssues.Add(issue);
+                    }
+                }
+            }
+        }
+
+        private List<object> ValidateStandaloneClusterReferences(List<StandaloneRecordPlan> plans)
+        {
+            List<object> issues = new List<object>();
+            StandaloneRecordPlan clusterPlan = plans[0];
+            DomainTableDefinition clusterDefinition = DomainTableCatalog.Get(DomainTable.Cluster);
+
+            // Current live Cluster keys PLUS the planned Cluster row: the
+            // batch always plans that row, so role CLUSTER references are
+            // validated against the post-batch state.
+            HashSet<string> clusterTuples = new HashSet<string>(StringComparer.Ordinal);
+            foreach (DbfRecord record in clusterPlan.Loaded.Table.Records)
+            {
+                if (!record.IsDeleted)
+                {
+                    clusterTuples.Add(KeyTupleFromValues(clusterDefinition, record.Values));
+                }
+            }
+
+            clusterTuples.Add(KeyTupleFromValues(clusterDefinition, clusterPlan.Target));
+
+            foreach (StandaloneRecordPlan plan in plans)
+            {
+                if (!plan.IsRoleServer)
+                {
+                    continue;
+                }
+
+                string clusterValue = FieldString(plan.Target, "CLUSTER");
+                string tuple = KeyTupleFromValues(clusterDefinition, new Dictionary<string, object> { { "NAME", clusterValue } });
+                if (!clusterTuples.Contains(tuple))
+                {
+                    issues.Add(new Dictionary<string, object>
+                    {
+                        { "table", plan.Definition.WireName },
+                        { "dbf_file", plan.Loaded.ActualFileName },
+                        { "key", KeyDictionary(plan.Definition, plan.Target) },
+                        { "field", "CLUSTER" },
+                        { "referenced_table", clusterDefinition.WireName },
+                        { "referenced_key", new Dictionary<string, object> { { "NAME", clusterValue } } },
+                        { "message", "Field 'CLUSTER' references a 'cluster' record that exists neither in the Project nor in the planned batch." }
+                    });
+                }
+            }
+
+            return issues;
+        }
+
+        private void ClassifyStandalonePlan(
+            StandaloneRecordPlan plan,
+            string clusterName,
+            List<object> conflicts,
+            List<object> conflictIssues)
+        {
+            string targetTuple = KeyTupleFromValues(plan.Definition, plan.Target);
+            List<DbfRecord> matches = plan.Loaded.Table.Records
+                .Where(r => !r.IsDeleted && KeyTupleFromValues(plan.Definition, r.Values) == targetTuple)
+                .ToList();
+
+            if (matches.Count > 1)
+            {
+                Dictionary<string, object> duplicateEntry = new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", KeyDictionary(plan.Definition, plan.Target) },
+                    { "fields", new List<object>() },
+                    { "duplicate_count", matches.Count },
+                    { "record_indexes", matches.Select(r => (object)r.Index).ToList() },
+                    { "message", "Table '" + plan.Definition.WireName + "' already contains duplicate live records for this identity key; provisioning is ambiguous and was refused." }
+                };
+                conflicts.Add(duplicateEntry);
+                conflictIssues.Add(new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", duplicateEntry["key"] },
+                    { "field", plan.Definition.IdentityKeyFields[0] },
+                    { "message", (string)duplicateEntry["message"] }
+                });
+                plan.Existing = matches[0];
+                return;
+            }
+
+            plan.Existing = matches.Count == 1 ? matches[0] : null;
+            if (plan.Existing == null)
+            {
+                return;
+            }
+
+            List<object> fieldConflicts = new List<object>();
+            foreach (KeyValuePair<string, object> ensured in plan.Ensured)
+            {
+                string actual = FieldString(plan.Existing.Values, ensured.Key);
+                string expected = TopologyToolArguments.Stringify(ensured.Value).Trim();
+                if (!ValuesEqual(actual, expected))
+                {
+                    fieldConflicts.Add(FieldConflict(plan, ensured.Key, expected, actual));
+                }
+            }
+
+            if (plan.IsRoleServer)
+            {
+                // Creation assigns CLUSTER=cluster_name. An existing blank
+                // CLUSTER (Example fixture) carries no contrary assignment
+                // and reuses unchanged; a non-blank CLUSTER naming another
+                // Cluster conflicts with the provisioned Cluster.
+                string actualCluster = FieldString(plan.Existing.Values, "CLUSTER");
+                if (actualCluster.Length > 0 && !ValuesEqual(actualCluster, clusterName))
+                {
+                    fieldConflicts.Add(FieldConflict(plan, "CLUSTER", clusterName, actualCluster));
+                }
+            }
+
+            if (fieldConflicts.Count > 0)
+            {
+                Dictionary<string, object> key = KeyDictionary(plan.Definition, plan.Existing.Values);
+                conflicts.Add(new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", key },
+                    { "fields", fieldConflicts },
+                    { "message", "Existing '" + plan.Definition.WireName + "' record differs from the standalone Topology provisioning values; the whole batch was refused." }
+                });
+                foreach (Dictionary<string, object> fieldConflict in fieldConflicts.Cast<Dictionary<string, object>>())
+                {
+                    conflictIssues.Add(new Dictionary<string, object>
+                    {
+                        { "table", plan.Definition.WireName },
+                        { "dbf_file", plan.Loaded.ActualFileName },
+                        { "key", key },
+                        { "field", fieldConflict["field"] },
+                        { "message", (string)fieldConflict["message"] }
+                    });
+                }
+            }
+        }
+
+        private Dictionary<string, object> FieldConflict(StandaloneRecordPlan plan, string fieldName, string expected, string actual)
+        {
+            return new Dictionary<string, object>
+            {
+                { "field", fieldName },
+                { "expected", expected },
+                { "actual", actual },
+                { "message", "Field '" + fieldName + "' on '" + plan.Definition.WireName + "' record '" + FieldString(plan.Target, "NAME") + "' is '" + actual + "' but standalone provisioning requires '" + expected + "'." }
+            };
         }
 
         // ------------------------------------------------------------------
