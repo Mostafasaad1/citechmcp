@@ -6,9 +6,9 @@
 **Blocked by:** #6, #8  
 **Status:** ready-for-agent
 
-- [ ] Query filters by name pattern, **IO Device**, **Cluster**, and **Equipment** across Project + Include chain by default, annotating `source_project` per row
-- [ ] Same-name rows in multiple chain Projects are all returned flagged `duplicate_in_chain`, never silently shadowed
-- [ ] Pagination uses limit (default 500, max 5000) + offset with deterministic name sort, `total_count`, and `truncated`
-- [ ] Bulk upsert uses patch semantics and validates every merged row first: type is a valid researched Citect type, **Cluster** and **IO Device** exist in chain, **Equipment** exists when set
-- [ ] Duplicate tag names within the batch or against the chain fail the whole batch; a failed batch leaves table bytes unchanged with the pre-write backup present
-- [ ] `delete_variable_tags` removes rows logically (all-or-nothing per batch); Graphics references never block
+- [x] Query filters by name pattern, **IO Device**, **Cluster**, and **Equipment** across Project + Include chain by default, annotating `source_project` per row
+- [x] Same-name rows in multiple chain Projects are all returned flagged `duplicate_in_chain`, never silently shadowed
+- [x] Pagination uses limit (default 500, max 5000) + offset with deterministic name sort, `total_count`, and `truncated`
+- [x] Bulk upsert uses patch semantics and validates every merged row first: type is a valid researched Citect type, **Cluster** and **IO Device** exist in chain, **Equipment** exists when set
+- [x] Duplicate tag names within the batch or against the chain fail the whole batch; a failed batch leaves table bytes unchanged with the pre-write backup present
+- [x] `delete_variable_tags` removes rows logically (all-or-nothing per batch); Graphics references never block

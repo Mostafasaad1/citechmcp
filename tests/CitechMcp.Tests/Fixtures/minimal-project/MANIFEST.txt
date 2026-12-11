@@ -24,10 +24,13 @@ almsrv.DBF       1103        1    NAME                                      1 ro
 trnsrv.DBF        505        1    NAME                                      1 row: TrendServer1, CLUSTER blank.
 repsrv.DBF        505        1    NAME                                      1 row: ReportServer1, CLUSTER blank.
 
-Schema-only captures (header only, see scrubbing notes)
--------------------------------------------------------
-variable.DBF     1027        0    NAME    (Variable Tags; describe-only in this ticket)
-equip.DBF        1027        0    NAME    (Equipment; describe-only in this ticket)
+Variable Tags / Equipment tables (full verbatim copies, ticket #10)
+--------------------------------------------------------------------
+variable.DBF   3668262    1115    NAME    Full Example copy (see evidence below).
+equip.DBF      971269      182    NAME    Full Example copy (read-only existence
+                                       source for Variable Tag EQUIP checks in
+                                       ticket #10; Equipment tools are the next
+                                       ticket).
 
 Identity-key evidence (scanned from the captured rows above, 2026-12-11)
 ------------------------------------------------------------------------
@@ -45,18 +48,48 @@ Identity-key evidence (scanned from the captured rows above, 2026-12-11)
 No duplicate identity keys exist in the captured fixture under the frozen keys.
 Duplicate-key behaviour is tested with a row raw-appended to a temp copy.
 
+Variable Tags / Equipment evidence (scanned 2026-12-11, ticket #10)
+---------------------------------------------------------------------
+- variable.DBF: 3668262 bytes, 1115 records, 0 deleted. SHA-256
+  F0514F1361E5FC59547E4EEF27FAA71193F5D6C28B5C8B9EAF79319EF0727888 (matches
+  source). Header length 1026, record length 3289, 0x1A EOF marker present.
+  Fields (width, all C): NAME 79, TYPE 16, UNIT 31, ADDR 254, RAW_ZERO 11,
+  RAW_FULL 11, ENG_ZERO 11, ENG_FULL 11, ENG_UNITS 8, FORMAT 11, COMMENT 254,
+  EDITCODE 16, LINKED 1, OID 10, REF1 11, REF2 11, DEADBAND 11, CUSTOM 128,
+  TAGGENLINK 32, CLUSTER 16, HISTORIAN 6, EQUIP 254, ITEM 63, CUSTOM1..8 254.
+- equip.DBF: 971269 bytes, 182 records, 0 deleted. SHA-256
+  4AF06C2D04329C2EFB59B30EC73BAD292783EBEFE1AB5F5EBE4FE0A9A44A6C74 (matches
+  source). Header length 1026, record length 5331, 0x1A EOF marker present.
+  NAME 254 is unique (182 distinct, case-insensitive) in this fixture.
+- Variable Tag identity: NAME alone, project-wide, case-insensitive. All 1115
+  live NAME values are distinct ignoring case (0 duplicates, 0 blanks), so no
+  UNIT/EQUIP/ITEM qualifier is needed or supported. The same all-distinct
+  result holds for the installed ExampleSA project (2453 live rows).
+- TYPE values across Example (1115) and ExampleSA (2453) are exactly five:
+  DIGITAL, INT, LONG, REAL, STRING (Example counts: REAL 423, DIGITAL 376,
+  INT 193, STRING 80, LONG 43). No other TYPE value exists in any installed
+  User project scanned on 2026-12-11 (all other shipped projects are empty).
+  This five-value set is the frozen valid-type enum for ticket #10.
+- UNIT (IO Device): every live Example tag has a non-blank UNIT (24 distinct
+  values) and every value matches a live units.DBF NAME in the same Project.
+  CLUSTER: 955 rows Cluster1 (the sole cluster.DBF row), 160 blank.
+  EQUIP: 988 non-blank references, all matching a live equip.DBF NAME;
+  127 blank. ITEM: free sub-name, 94 distinct values, 161 blank.
+- Scaling fields are stored as character text (width 11) but every non-blank
+  RAW_ZERO/RAW_FULL/ENG_ZERO/ENG_FULL value in Example parses as a number.
+
 Scrubbing notes
 ---------------
 - Topology DBF/NDX files: copied byte-for-byte, no scrubbing. Contents are vendor
   demo configuration (localhost, Cluster1, LocalComputer). No credentials,
   secrets, or site data are present in these eight tables.
-- variable.DBF / equip.DBF: NOT full copies. Variable Tags and Equipment are
-  schema-only for ticket #5 (describe_table only; list/upsert/delete reject them),
-  so only their live headers are needed. Each file is the verbatim header slice
-  (first header-length bytes) of the Example table with the dBASE record-count
-  field (bytes 4-7) zeroed and a single 0x1A EOF marker appended, yielding a
-  valid empty table with the real field names/types/widths. Full Example sizes
-  for reference: variable.DBF 3668262 bytes / 1115 records, equip.DBF 971269
-  bytes / 182 records. No record data from those tables is included.
+- variable.DBF / equip.DBF (ticket #10): now FULL byte-for-byte copies of the
+  Example tables (replacing the ticket #5 header-only slices), no scrubbing.
+  Contents are vendor demo configuration (demo tag/equipment names, DISK_PLC
+  and memory devices, Cluster1). No credentials, secrets, or site data are
+  present. Tests copy these fixtures to temporary directories and mutate only
+  the copies; the real install is read-only.
 - .INF files (BOARDS.INF / PORTS.INF / UNITS.INF) were not captured; the engine
   does not read them and stale-index invalidation targets .NDX files only.
+  The variable.NDX companion in the real Example project was likewise not
+  captured; stale-.ndx tests create a dummy variable.NDX in the temp copy.
