@@ -31,6 +31,8 @@ equip.DBF      971269      182    NAME    Full Example copy (read-only existence
                                        source for Variable Tag EQUIP checks in
                                        ticket #10; Equipment tools are the next
                                        ticket).
+eqtype.DBF     16154       21     NAME    Full Example copy (ticket #11;
+                                       Equipment Type existence source).
 
 Identity-key evidence (scanned from the captured rows above, 2026-12-11)
 ------------------------------------------------------------------------
@@ -78,6 +80,63 @@ Variable Tags / Equipment evidence (scanned 2026-12-11, ticket #10)
 - Scaling fields are stored as character text (width 11) but every non-blank
   RAW_ZERO/RAW_FULL/ENG_ZERO/ENG_FULL value in Example parses as a number.
 
+Equipment evidence (scanned 2026-12-11, ticket #11; installed projects read-only)
+----------------------------------------------------------------------------------
+- equip.DBF (Example): NAME 254, CLUSTER 16, TYPE 254, AREA 16, LOCATION 254,
+  COMMENT 254, then CUSTOM1..8, IODEVICE, PAGE, HELP, DEFSTATE, SCHEDULED,
+  TAGPREFIX, TAGGENLINK, LINKED, EDITCODE, PARAM, COMPOSITE, REFERENCE,
+  DEVSCHED, SCHEDID, ALIAS, CONTENT, HIDDEN (record length 5331, header 1026).
+  182 live rows, 0 deleted, 0 blank NAME.
+- equip.DBF (ExampleSA, read-only scan, not captured): same header except field
+  order around COMPOSITE/TAGPREFIX; 93 live rows, 0 deleted, 0 blank NAME.
+  All other installed User projects scanned have equip.DBF present but empty
+  (0 rows), except MASTER.DBF (registry file, no equip table).
+- Equipment identity (frozen): NAME alone, project-wide, case-insensitive
+  (caller casing stored). Evidence: 182/182 Example and 93/93 ExampleSA live
+  NAMEs distinct ignoring case. (CLUSTER, NAME) is also trivially distinct in
+  both scans, but cannot be the operative key: CLUSTER is one-valued in each
+  project (Example: Cluster1 on all 182; ExampleSA: Cluster1 on 91, blank on
+  2), and the Variable Tag EQUIP field (254) carries a bare NAME with no
+  CLUSTER qualifier - Example tags with blank CLUSTER still reference
+  Cluster1 equipment by NAME alone (34 tags), and all 988 Example / 2450
+  ExampleSA non-blank EQUIP references match a live equip NAME in the same
+  Project. DomainTable catalog likewise froze Equipment identityKeyFields =
+  ["NAME"] before this ticket. Limitation: no installed project scanned has
+  the same NAME under two CLUSTERs, so the scans cannot directly observe
+  that case; NAME-alone is frozen on the reference-field and catalog evidence.
+- Dotted names: depth 1-5 segments in Example (distribution 4/37/55/82/4) and
+  1-6 in ExampleSA (1/1/13/32/43/3). Every segment consists solely of
+  [A-Za-z0-9_] characters (max segment length 17 in Example, 11 in ExampleSA);
+  no leading/trailing/consecutive-dot (empty-segment) names occur. Parent
+  prefixes do NOT always exist as rows in the same Project (Example: 47 of
+  182 names lack a proper-prefix row, e.g. SteelMill.* with no SteelMill row;
+  ExampleSA: 8 of 93, e.g. Company.Library.* with no Company.Library row), so
+  the write-time parent rule is a V1-tool contract, not a property of all
+  shipped demo data.
+- TYPE population: free text, never the Variable Tag enum. Example: 22
+  distinct values incl. blank (5 blank, 21 non-blank: Analog, Bottle, ...,
+  IODeviceDiagnostics). ExampleSA: 8 distinct incl. blank (33 blank). Every
+  non-blank TYPE in each project matches a live eqtype.DBF NAME in the same
+  Project (Example 21/21, ExampleSA 7/7), which freezes type validation as
+  existence in EQTYPE (NAME) across the chain, blank allowed.
+- CLUSTER population: Example all Cluster1; ExampleSA 91 Cluster1 + 2 blank,
+  so blank CLUSTER occurs in shipped data and stays allowed by the tools
+  (non-empty CLUSTER must exist in cluster.DBF across the chain).
+- AREA population: blank on every live row in both projects (182/182 and
+  93/93). LOCATION: Example 5 distinct non-blank (177 blank); ExampleSA all
+  blank. COMMENT is widely populated (143 distinct in Example). The ticket #11
+  domain shape is therefore name, cluster, type, area, location, comment
+  (equip header fields NAME, CLUSTER, TYPE, AREA, LOCATION, COMMENT); the
+  remaining equip fields (CUSTOM*, IODEVICE, PAGE, ...) are not exposed.
+- eqtype.DBF (Example, now captured verbatim): 16154 bytes, 21 records,
+  0 deleted. SHA-256 6DCA6217EFC12D4A370994F66F6D7A0C74707755418000D23BD9AA0163274A57
+  (matches source). Header length 130, record length 763, 0x1A EOF marker
+  present. Fields (all C): NAME 254, TEMPLATE 254, COMMENT 254. NAME values
+  (21, all distinct ignoring case) are exactly the 21 non-blank equip TYPE
+  values above. ExampleSA eqtype.DBF (read-only scan, not captured): 11575
+  bytes, 15 live rows, NAME distinct ignoring case; Library_Equipment has 4
+  rows; all other installed User projects have an empty eqtype.DBF.
+
 Scrubbing notes
 ---------------
 - Topology DBF/NDX files: copied byte-for-byte, no scrubbing. Contents are vendor
@@ -85,6 +144,8 @@ Scrubbing notes
   secrets, or site data are present in these eight tables.
 - variable.DBF / equip.DBF (ticket #10): now FULL byte-for-byte copies of the
   Example tables (replacing the ticket #5 header-only slices), no scrubbing.
+  eqtype.DBF (ticket #11): likewise a FULL byte-for-byte copy of the Example
+  table, no scrubbing.
   Contents are vendor demo configuration (demo tag/equipment names, DISK_PLC
   and memory devices, Cluster1). No credentials, secrets, or site data are
   present. Tests copy these fixtures to temporary directories and mutate only

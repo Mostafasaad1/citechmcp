@@ -6,8 +6,8 @@
 **Blocked by:** #6  
 **Status:** ready-for-agent
 
-- [ ] Query filters by name pattern and **Cluster** across the chain by default, with `source_project`, limit/offset pagination, `total_count`, and `truncated` like tag queries
-- [ ] Bulk upsert is domain-shaped, patch-semantics, and fail-all; parent prefixes of dotted names may come from the same batch regardless of row order
-- [ ] A non-empty `type` must exist in `EQTYPE` across the chain (existence only); empty type is allowed; **Cluster** must exist
-- [ ] `delete_equipment` without force is blocked by child Equipment or linked Variable Tags and returns the dependent list
-- [ ] Forced delete cascades logically over the Equipment subtree and linked tags, returning the full affected manifest under one all-or-nothing batch
+- [x] Query filters by name pattern and **Cluster** across the chain by default, with `source_project`, limit/offset pagination, `total_count`, and `truncated` like tag queries
+- [x] Bulk upsert is domain-shaped, patch-semantics, and fail-all; parent prefixes of dotted names may come from the same batch regardless of row order
+- [x] A non-empty `type` must exist in `EQTYPE` across the chain (existence only); empty type is allowed; **Cluster** must exist
+- [x] `delete_equipment` without force is blocked by child Equipment or linked Variable Tags and returns the dependent list
+- [x] Forced delete cascades logically over the Equipment subtree and linked tags, returning the full affected manifest under one all-or-nothing batch
