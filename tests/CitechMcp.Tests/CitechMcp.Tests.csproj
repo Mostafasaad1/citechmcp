@@ -23,6 +23,7 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
     <ProjectReference Include="..\..\src\CitechMcp.Core\CitechMcp.Core.csproj" />
+    <ProjectReference Include="..\..\src\CitechMcp.Server\CitechMcp.Server.csproj" />
   </ItemGroup>
 
 </Project>

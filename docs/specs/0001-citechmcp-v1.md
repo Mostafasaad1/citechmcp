@@ -116,5 +116,5 @@ Industrial automation engineers using Citect SCADA 2018 spend repetitive hours c
 
 ## Further Notes
 
-- Companion domain documentation lives alongside this specification in `GLOSSARY.md` and `docs/adr/0001` through `docs/adr/0006`.
+- Companion domain documentation lives alongside this specification in `GLOSSARY.md` and `docs/adr/0001` through `docs/adr/0007`.
 - All V1 decisions are designed to extend cleanly to V2 (Alarms, Trends, Cicode, Equipment Types, Runtime) using the same dual-engine architecture, external backup scheme, and explicit `project_name` contract.

@@ -1,9 +1,9 @@
 using System;
-using System.Collections.Generic;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
+using CitechMcp.Server.GraphicsBuilder;
 
 namespace CitechMcp.Server
 {
@@ -44,7 +44,9 @@ namespace CitechMcp.Server
             ToolRegistry registry = new ToolRegistry();
             registry.Register(DiagnoseEnvironmentTool.CreateDefinition());
 
-            ToolContext context = new ToolContext(hostEnvironment, new StubGraphicsBuilderBridge(), logger);
+            IGraphicsBuilderBridge graphicsBuilder = new GraphicsBuilderBridge(hostEnvironment, logger);
+
+            ToolContext context = new ToolContext(hostEnvironment, graphicsBuilder, logger);
 
             ResolvedPath home = hostEnvironment.ResolveCitectHomePath();
             ResolvedPath userRoot = hostEnvironment.ResolveUserRootPath();
@@ -140,38 +142,5 @@ namespace CitechMcp.Server
             writer.WriteLine("Precedence: CLI > environment > Windows Registry / citect.ini > standard paths. Speaks MCP over stdio until stdin closes.");
         }
 
-        /// <summary>
-        /// Graphics Builder COM is not implemented yet (the COM spike and
-        /// bridge ticket fill this seam). The stub fails loudly if a
-        /// graphics call is attempted before then.
-        /// </summary>
-        private sealed class StubGraphicsBuilderBridge : IGraphicsBuilderBridge
-        {
-            private static NotSupportedException NotImplemented()
-            {
-                return new NotSupportedException(
-                    "Graphics Builder COM automation is not implemented yet (the COM spike and bridge tickets fill this seam).");
-            }
-
-            public void AttachOrLaunch(string projectName) { throw NotImplemented(); }
-
-            public bool VerifyActiveProject(string projectName) { throw NotImplemented(); }
-
-            public bool VerifyActivePage(string projectName, string pageName) { throw NotImplemented(); }
-
-            public IReadOnlyList<GraphicsPageObject> EnumeratePageObjects(string projectName, string pageName) { throw NotImplemented(); }
-
-            public GraphicsPageObject ApplyMutation(string projectName, string pageName, GraphicsPageMutation mutation) { throw NotImplemented(); }
-
-            public GenieSchema ProbeGenieSchema(string projectName, string genieName) { throw NotImplemented(); }
-
-            public byte[] CapturePreview(string projectName, string pageName) { throw NotImplemented(); }
-
-            public CompileReport ProjectCompile(string projectName) { throw NotImplemented(); }
-
-            public void PackProject(string projectName) { throw NotImplemented(); }
-
-            public ModalDialogInfo DetectModalDialog() { throw NotImplemented(); }
-        }
     }
 }

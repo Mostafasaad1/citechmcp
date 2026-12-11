@@ -90,6 +90,10 @@ _Avoid_: Screen, canvas, view, display
 A reusable parameterized graphic object placed on a **Graphics Page** and bound to **Variable Tags** or **Equipment** via substitution fields.
 _Avoid_: Widget, component, faceplate, symbol
 
+**Super Genie**:
+A page-based library object (library type 2, stored in `.ctm` Super Genie library files) that a **Graphics Page** is based on and that binds values through page associations rather than **Genie** substitution fields. Placing Super Genies is out of V1 (see ADR 0007).
+_Avoid_: Genie, template, faceplate
+
 **Template**:
 A template file holding a standard page layout that a **Graphics Page** inherits. A **Template** is not itself a Graphics Page.
 _Avoid_: Master page, layout, base page
