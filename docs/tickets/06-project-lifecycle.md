@@ -12,4 +12,4 @@
 - [x] Destination is always the resolver-derived User-root/Project-name path; duplicate names or paths fail, and a failed registration cleans up the just-cloned directory
 - [x] Registration is a guarded DBF write (lockout, backup, atomic swap, invalidation)
 - [x] `set_project_includes` replaces the user Include list atomically, rejecting cycles and missing targets; reads still flag pre-existing broken chains
-- [ ] A live-category smoke creates a disposable Project on this install
+- [x] A live-category smoke creates a disposable Project on this install

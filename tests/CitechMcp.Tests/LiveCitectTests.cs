@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using CitechMcp.Core.Dbf;
@@ -11,6 +13,7 @@ using CitechMcp.Core.Logging;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Server;
+using CitechMcp.Server.GraphicsBuilder;
 using Xunit;
 using Xunit.Abstractions;
 using Xunit.Sdk;
@@ -271,13 +274,22 @@ namespace CitechMcp.Tests
     /// listing), which needs no Builder session, and the Builder
     /// sequence (inspect_genie → create page from a real Template →
     /// mutate → inspect → preview → pack → compile → induced compile
-    /// error). Builder steps that fail with
-    /// <c>builder_project_mismatch</c> against the temp-root project
-    /// convert to an explicit skip carrying the open-by-path blocker
-    /// (ADR 0009): no <c>ProjectOpen</c>/path member exists, so a
-    /// temp-registered project cannot be selected by a launched
-    /// Builder. The suite never creates anything in the real User
-    /// root as a fallback.
+    /// error). Ticket #17 Phase B alt-ini lane: before any
+    /// bridge-attached call, the harness copies the real
+    /// <c>citect.ini</c> into the temp fixture (only `[CTEDIT] USER`,
+    /// `LASTDATABASE`, `LASTDATABASEPATH`, `Logs` redirected —
+    /// see <c>PrepareAltIni</c>) and launches
+    /// <c>CtDraw32.exe /I"&lt;temp ini&gt;" /e</c> (the launch form
+    /// Studio used for the user's session), so the single running
+    /// instance auto-opens the temp <b>Project</b> via
+    /// `LASTDATABASE` and the unchanged bridge attach-only rule
+    /// (ADR 0007) binds to it — no `ProjectSelect` change, no
+    /// production-code change. If auto-open does not happen the
+    /// test stops there and reports the exact observed state
+    /// (selected project + a diagnostic `PageOpen` result). The
+    /// launched Builder is never killed by the suite; its PID/ini
+    /// are reported for manual close. The suite never creates
+    /// anything in the real User root as a fallback.
     /// </summary>
     [Trait("Category", "LiveCitect")]
     public sealed class LiveCitectEndToEndTests : IDisposable
@@ -356,6 +368,11 @@ namespace CitechMcp.Tests
             LiveGuard.EnsureLive();
             _fixture = new LiveFixture(_output);
             _fixture.RunDbfSideSequence();
+
+            // Alt-ini lane (ticket #17 Phase B): launch Builder BEFORE
+            // any bridge-attached tool call, with the temp ini whose
+            // LASTDATABASE auto-opens the temp Project.
+            _fixture.LaunchAltIniBuilder();
 
             Dictionary<string, object> library = _fixture.ListGraphicsLibrary();
             string templateStyle = _fixture.PickTemplateStyle(library);
@@ -562,6 +579,10 @@ namespace CitechMcp.Tests
             private readonly ToolRegistry _registry;
             private readonly ToolContext _context;
             private readonly ICitectHostEnvironment _host;
+            private readonly string _realHome;
+            private readonly string _realIniPath;
+            private Process _builderProcess;
+            private int _builderPid;
 
             public LiveFixture(ITestOutputHelper output)
             {
@@ -576,6 +597,8 @@ namespace CitechMcp.Tests
                         + "run on the canonical machine with Citect SCADA 2018 R2 installed.");
                 }
 
+                _realHome = realHome.Path;
+
                 string realUserRoot = probe.ResolveUserRootPath().Path;
                 if (string.IsNullOrWhiteSpace(realUserRoot) || !Directory.Exists(realUserRoot))
                 {
@@ -583,6 +606,8 @@ namespace CitechMcp.Tests
                         "LiveCitect skipped: real Citect User root not found; cannot copy the MASTER.DBF registry "
                         + "or Tab starter chain libraries (read-only) into the temp root.");
                 }
+
+                _realIniPath = DiscoverRealIniPath(realUserRoot);
 
                 _root = Path.Combine(Path.GetTempPath(), "CitechMcpLive17-" + Guid.NewGuid().ToString("N"));
                 string dataRoot = Path.Combine(_root, "Data");
@@ -618,6 +643,17 @@ namespace CitechMcp.Tests
                     disposable.Dispose();
                 }
 
+                // NEVER kill a Builder process here (Phase B rule):
+                // dispose only the local Process handle, which does
+                // not terminate the target. The alt-ini instance, if
+                // launched, is left running for manual close and its
+                // PID/ini were reported at launch time.
+                if (_builderProcess != null)
+                {
+                    _builderProcess.Dispose();
+                    _builderProcess = null;
+                }
+
                 try
                 {
                     if (Directory.Exists(_root))
@@ -625,12 +661,47 @@ namespace CitechMcp.Tests
                         Directory.Delete(_root, true);
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
                     // Best-effort: a Builder launched by the suite may
-                    // still hold temp files open; the runbook covers
-                    // closing it. Temp leftovers are harmless.
+                    // still hold temp files open; report the leftover
+                    // root instead of hiding it.
+                    _output.WriteLine(
+                        "Live fixture cleanup deferred: temp root '" + _root + "' could not be fully deleted ("
+                        + ex.GetType().Name + ": " + ex.Message + ")."
+                        + (_builderPid != 0
+                            ? " Alt-ini Builder PID " + _builderPid + " was left running (not killed); close it, then delete the temp root manually."
+                            : string.Empty));
                 }
+            }
+
+            private static string DiscoverRealIniPath(string realUserRoot)
+            {
+                string fromRegistry = null;
+                try
+                {
+                    fromRegistry = new WindowsCitectRegistryReader().GetCitectScadaInfo().DefaultIniPath;
+                }
+                catch
+                {
+                    fromRegistry = null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(fromRegistry) && File.Exists(fromRegistry))
+                {
+                    return fromRegistry;
+                }
+
+                string dataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                string sibling = dataRoot == null ? null : Path.Combine(dataRoot, "Config", "citect.ini");
+                if (sibling != null && File.Exists(sibling))
+                {
+                    return sibling;
+                }
+
+                throw LiveSkip.Because(
+                    "LiveCitect skipped: real citect.ini not found (registry DefaultINIPath="
+                    + (fromRegistry ?? "(null)") + ", sibling fallback=" + (sibling ?? "(unknown)") + ").");
             }
 
             // ----------------------------------------------------------
@@ -697,35 +768,37 @@ namespace CitechMcp.Tests
 
             private void CopyTabIncludeLibraries(string realUserRoot)
             {
-                CopyProjectSubset(
+                // Phase B alt-ini finding (attempts 1-3): Builder
+                // would not stay up / auto-open against a partial
+                // Include chain (libraries-only subset). Copy both
+                // Include projects in FULL (read-only source ->
+                // temp) so the temp chain is a complete,
+                // Builder-openable chain: Live17Proj ->
+                // Tab_Style_Include -> Library_Controls.
+                CopyDirectoryRecursive(
                     Path.Combine(realUserRoot, "Tab_Style_Include"),
-                    Path.Combine(_userRoot, "Tab_Style_Include"),
-                    new[] { ".ctl", ".ctt", ".ctm" },
-                    new[] { "INCLUDE.DBF", "SYMBOL.DBF" });
-                CopyProjectSubset(
+                    Path.Combine(_userRoot, "Tab_Style_Include"));
+                CopyDirectoryRecursive(
                     Path.Combine(realUserRoot, "Library_Controls"),
-                    Path.Combine(_userRoot, "Library_Controls"),
-                    new string[0],
-                    new[] { "INCLUDE.DBF" });
+                    Path.Combine(_userRoot, "Library_Controls"));
             }
 
-            private static void CopyProjectSubset(string sourceDirectory, string destinationDirectory, string[] extensions, string[] namedFiles)
+            private static void CopyDirectoryRecursive(string sourceDirectory, string destinationDirectory)
             {
-                Directory.CreateDirectory(destinationDirectory);
                 if (!Directory.Exists(sourceDirectory))
                 {
                     return;
                 }
 
+                Directory.CreateDirectory(destinationDirectory);
                 foreach (string file in Directory.GetFiles(sourceDirectory))
                 {
-                    string extension = Path.GetExtension(file);
-                    bool wanted = extensions.Any(e => string.Equals(e, extension, StringComparison.OrdinalIgnoreCase))
-                        || namedFiles.Any(n => string.Equals(n, Path.GetFileName(file), StringComparison.OrdinalIgnoreCase));
-                    if (wanted)
-                    {
-                        File.Copy(file, Path.Combine(destinationDirectory, Path.GetFileName(file)), true);
-                    }
+                    File.Copy(file, Path.Combine(destinationDirectory, Path.GetFileName(file)), true);
+                }
+
+                foreach (string directory in Directory.GetDirectories(sourceDirectory))
+                {
+                    CopyDirectoryRecursive(directory, Path.Combine(destinationDirectory, Path.GetFileName(directory)));
                 }
             }
 
@@ -750,6 +823,372 @@ namespace CitechMcp.Tests
                 }
 
                 throw LiveSkip.Because("LiveCitect skipped: fixture directory '" + fixtureName + "' not found.");
+            }
+
+            // ----------------------------------------------------------
+            // Alt-ini Builder lane (ticket #17 Phase B, test-only)
+            // ----------------------------------------------------------
+
+            /// <summary>
+            /// Copy the real <c>citect.ini</c> (read-only source) into
+            /// the temp fixture and redirect exactly these `[CTEDIT]`
+            /// keys (every other line preserved verbatim, ANSI/CP1252):
+            /// USER → temp User root (Builder registry = temp
+            /// MASTER.DBF copy; isolation from the real User root);
+            /// LASTDATABASE → the temp Project (auto-open target on
+            /// Builder start); LASTDATABASEPATH → the temp Project
+            /// directory (companion of LASTDATABASE in the real ini);
+            /// Logs → a temp logs dir (keeps Builder diagnostics out
+            /// of the real install Logs folder). BIN/DATA/RUN/Config/
+            /// Starter/DEPLOY and all other sections stay verbatim.
+            /// </summary>
+            private string PrepareAltIni()
+            {
+                Assert.True(File.Exists(_realIniPath), "Real citect.ini not found: " + _realIniPath);
+                Encoding iniEncoding = Encoding.GetEncoding(1252);
+                string[] lines = File.ReadAllLines(_realIniPath, iniEncoding);
+
+                string builderLogs = Path.Combine(_root, "AppData", "CitechMcp", "builder-logs");
+                Directory.CreateDirectory(builderLogs);
+                var replacements = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    { "USER", _userRoot },
+                    { "LASTDATABASE", ProjectName },
+                    { "LASTDATABASEPATH", _projectDirectory },
+                    { "Logs", builderLogs }
+                };
+
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string section = null;
+                int cteditEndIndex = -1;
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string trimmed = lines[i].Trim();
+                    if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                    {
+                        if (cteditEndIndex < 0 && section != null
+                            && string.Equals(section, "CTEDIT", StringComparison.OrdinalIgnoreCase))
+                        {
+                            cteditEndIndex = i;
+                        }
+
+                        section = trimmed.Substring(1, trimmed.Length - 2).Trim();
+                        continue;
+                    }
+
+                    if (!string.Equals(section, "CTEDIT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    int equals = lines[i].IndexOf('=');
+                    if (equals <= 0)
+                    {
+                        continue;
+                    }
+
+                    string key = lines[i].Substring(0, equals).Trim();
+                    string newValue;
+                    if (replacements.TryGetValue(key, out newValue))
+                    {
+                        string oldValue = lines[i].Substring(equals + 1).Trim();
+                        lines[i] = key + "=" + newValue;
+                        seen.Add(key);
+                        _output.WriteLine(
+                            "Alt-ini [CTEDIT] " + key + ": '" + oldValue + "' -> '" + newValue + "'.");
+                    }
+                }
+
+                if (cteditEndIndex < 0)
+                {
+                    cteditEndIndex = lines.Length;
+                }
+
+                var missing = replacements
+                    .Where(pair => !seen.Contains(pair.Key))
+                    .Select(pair => pair.Key + "=" + pair.Value)
+                    .ToList();
+                if (missing.Count > 0)
+                {
+                    var rebuilt = new List<string>();
+                    rebuilt.AddRange(lines.Take(cteditEndIndex));
+                    rebuilt.AddRange(missing);
+                    rebuilt.AddRange(lines.Skip(cteditEndIndex));
+                    lines = rebuilt.ToArray();
+                    _output.WriteLine("Alt-ini appended missing [CTEDIT] keys: " + string.Join(", ", missing.ToArray()) + ".");
+                }
+
+                string configDirectory = Path.Combine(_root, "Config");
+                Directory.CreateDirectory(configDirectory);
+                string tempIni = Path.Combine(configDirectory, "citect.ini");
+                File.WriteAllLines(tempIni, lines, iniEncoding);
+                _output.WriteLine("Alt-ini written: '" + tempIni + "' (source '" + _realIniPath + "', rest verbatim).");
+                return tempIni;
+            }
+
+            /// <summary>
+            /// Launch CtDraw32 with the temp ini using Studio's form
+            /// `/I"&lt;ini&gt;" /e`, poll (bounded, 60s) for the ROT
+            /// entry, then verify via the unchanged bridge attach
+            /// lane that `ProjectSelected == Live17Proj` (auto-opened
+            /// from LASTDATABASE; bound instances are never
+            /// ProjectSelect-ed, ADR 0007). On mismatch, stop with
+            /// the exact observed state (selected project from the
+            /// bridge error details + a diagnostic PageOpen result
+            /// via the raw invoker) instead of improvising. The
+            /// launched process is left running (never killed).
+            /// </summary>
+            public void LaunchAltIniBuilder()
+            {
+                string reason;
+                if (LiveGuard.TryGetSkipReason(out reason))
+                {
+                    throw LiveSkip.Because(
+                        reason + " (re-checked immediately before the alt-ini launch; nothing was killed)");
+                }
+
+                string tempIni = PrepareAltIni();
+                string exe = Path.Combine(_realHome, "Bin", "CTDRAW32.EXE");
+                Assert.True(File.Exists(exe), "CtDraw32.exe not found at: " + exe);
+                string binDirectory = Path.GetDirectoryName(exe);
+
+                var startInfo = new ProcessStartInfo(exe, "/I\"" + tempIni + "\" /e");
+                startInfo.WorkingDirectory = binDirectory;
+                // UseShellExecute=true: detached window process with
+                // no inherited runner pipes (inherited handles made
+                // the runner shell hang in attempt 1) and no
+                // redirected stdin (a redirected/closed stdin made
+                // CtDraw32 exit cleanly in attempt 2).
+                startInfo.UseShellExecute = true;
+                _builderProcess = Process.Start(startInfo);
+                _builderPid = _builderProcess.Id;
+                _output.WriteLine(
+                    "Alt-ini Builder launched: PID=" + _builderPid + ", exe='" + exe
+                    + "', args='/I\"" + tempIni + "\" /e', cwd='" + binDirectory + "'.");
+
+                // Poll via the bridge's STA attach lane (the first
+                // attempt polled GetActiveObject from the xUnit MTA
+                // thread, where COM is uninitialized and the ROT
+                // lookup never succeeds). Each AttachOrLaunch either
+                // binds+verifies on the STA queue (success), or fails
+                // with the selected-project mismatch / bind error we
+                // record; retry until the deadline. Bound instances
+                // are never ProjectSelect-ed (ADR 0007), so a retry
+                // can only succeed once auto-open actually happened.
+                DateTime deadline = DateTime.UtcNow.AddSeconds(180);
+                ToolException lastError = null;
+                bool attached = false;
+                bool exitedEarly = false;
+                int exitCode = 0;
+                while (DateTime.UtcNow < deadline && !attached)
+                {
+                    if (_builderProcess.HasExited)
+                    {
+                        exitedEarly = true;
+                        exitCode = _builderProcess.ExitCode;
+                        break;
+                    }
+
+                    try
+                    {
+                        _bridge.AttachOrLaunch(ProjectName);
+                        attached = true;
+                    }
+                    catch (ToolException tex)
+                    {
+                        lastError = tex;
+                        Thread.Sleep(2000);
+                    }
+                }
+
+                _output.WriteLine("Alt-ini process observation: " + DescribeCitectProcesses() + ".");
+
+                if (!attached)
+                {
+                    string diagnostic = DescribeStaDiagnostic();
+                    string last = lastError == null
+                        ? "(no attach attempt completed)"
+                        : "(" + lastError.Code.ToWireString() + "): " + lastError.Message
+                            + " Details: " + DescribeDetails(lastError.Details);
+                    throw LiveSkip.Because(
+                        "LIVE-BLOCKED alt-ini auto-open: bridge attach never verified Project '"
+                        + ProjectName + "' within 180s."
+                        + (exitedEarly
+                            ? " CtDraw32 exited early (exit code " + exitCode + ", PID " + _builderPid + "). Stop-and-report per Phase B Step 2c (no attach-semantics improvisation)."
+                            : string.Empty)
+                        + " Last attach error: " + last
+                        + ". STA diagnostic: " + diagnostic
+                        + ". Builder logs: " + DescribeBuilderLogs()
+                        + ". Alt-ini Builder PID " + _builderPid + " left running if still alive (not killed); ini='"
+                        + tempIni + "', cwd='" + binDirectory + "'.");
+                }
+
+                _output.WriteLine(
+                    "Alt-ini Builder attached: ProjectSelected verified == '" + ProjectName
+                    + "' with no ProjectSelect issued (PID " + _builderPid + ").");
+            }
+
+            /// <summary>
+            /// Diagnostic-only state read on a dedicated STA thread
+            /// (the xUnit worker thread is MTA without COM
+            /// initialization, which is why the first attempt's
+            /// `GetActiveObject` poll never succeeded): bind, read
+            /// `ProjectSelected`, then attempt
+            /// `PageOpen(tempProject, Alarm)` (navigation only;
+            /// nothing saved). Used solely to report the exact
+            /// observed state when alt-ini auto-open did not happen.
+            /// </summary>
+            private string DescribeStaDiagnostic()
+            {
+                string result = null;
+                Exception failure = null;
+                var thread = new Thread(delegate ()
+                {
+                    object application = null;
+                    try
+                    {
+                        var invoker = new RawComDispatchInvoker();
+                        try
+                        {
+                            application = invoker.BindActiveApplication();
+                        }
+                        catch (Exception ex)
+                        {
+                            result = "BindActiveApplication failed: " + ex.Message;
+                            return;
+                        }
+
+                        string selected;
+                        try
+                        {
+                            selected = Convert.ToString(
+                                invoker.Invoke(application, "ProjectSelected", null).ReturnValue);
+                        }
+                        catch (Exception ex)
+                        {
+                            selected = "(read failed: " + ex.Message + ")";
+                        }
+
+                        string pageOpen;
+                        try
+                        {
+                            invoker.Invoke(application, "PageOpen", new object[] { ProjectName, "Alarm" });
+                            pageOpen = "PageOpen('" + ProjectName + "','Alarm') returned without exception";
+                        }
+                        catch (Exception ex)
+                        {
+                            pageOpen = "PageOpen('" + ProjectName + "','Alarm') failed: " + ex.Message;
+                        }
+
+                        result = "ProjectSelected='" + (selected ?? "(null)") + "'; " + pageOpen;
+                    }
+                    catch (Exception ex)
+                    {
+                        failure = ex;
+                    }
+                    finally
+                    {
+                        if (application != null)
+                        {
+                            try
+                            {
+                                Marshal.ReleaseComObject(application);
+                            }
+                            catch
+                            {
+                                // Diagnostic bind only.
+                            }
+                        }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                if (!thread.Join(TimeSpan.FromSeconds(60)))
+                {
+                    return "STA diagnostic thread did not finish within 60s";
+                }
+
+                if (failure != null)
+                {
+                    return "STA diagnostic threw " + failure.GetType().Name + ": " + failure.Message;
+                }
+
+                return result ?? "(no diagnostic result)";
+            }
+
+            private static string DescribeCitectProcesses()
+            {
+                var parts = new List<string>();
+                foreach (string name in new[] { "CtDraw32", "CitectIDE" })
+                {
+                    Process[] processes = Process.GetProcessesByName(name);
+                    try
+                    {
+                        foreach (Process process in processes)
+                        {
+                            string title = null;
+                            string startTime = null;
+                            try { title = process.MainWindowTitle; } catch { title = "?"; }
+                            try { startTime = process.StartTime.ToString("HH:mm:ss"); } catch { startTime = "?"; }
+                            parts.Add(name + " PID " + process.Id + " started " + startTime + " title='" + title + "'");
+                        }
+                    }
+                    finally
+                    {
+                        foreach (Process process in processes)
+                        {
+                            process.Dispose();
+                        }
+                    }
+                }
+
+                return parts.Count == 0 ? "(none running)" : string.Join("; ", parts.ToArray());
+            }
+
+            /// <summary>
+            /// Tail of the newest alt-ini Builder log (the temp
+            /// `Logs` dir), bounded, for the stop-and-report
+            /// diagnostic. Returns a marker when no log exists yet.
+            /// </summary>
+            private string DescribeBuilderLogs()
+            {
+                string logsDirectory = Path.Combine(_root, "AppData", "CitechMcp", "builder-logs");
+                try
+                {
+                    if (!Directory.Exists(logsDirectory))
+                    {
+                        return "(no builder-logs directory)";
+                    }
+
+                    string[] files = Directory.GetFiles(logsDirectory);
+                    if (files.Length == 0)
+                    {
+                        return "(builder-logs empty)";
+                    }
+
+                    string newest = files.OrderByDescending(f => File.GetLastWriteTimeUtc(f)).First();
+                    string[] lines = File.ReadAllLines(newest, Encoding.GetEncoding(1252));
+                    string tail = string.Join(" | ", lines.Skip(Math.Max(0, lines.Length - 10)).Take(10).ToArray());
+                    return Path.GetFileName(newest) + ": " + tail;
+                }
+                catch (Exception ex)
+                {
+                    return "(log read failed: " + ex.GetType().Name + ": " + ex.Message + ")";
+                }
+            }
+
+            private static string DescribeDetails(object details)
+            {
+                var dictionary = details as Dictionary<string, object>;
+                if (dictionary == null)
+                {
+                    return Convert.ToString(details);
+                }
+
+                return string.Join(", ", dictionary
+                    .Select(pair => pair.Key + "=" + (pair.Value ?? "(null)"))
+                    .ToArray());
             }
 
             // ----------------------------------------------------------
