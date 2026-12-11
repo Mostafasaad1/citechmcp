@@ -37,6 +37,22 @@ namespace CitechMcp.Tests
     }
 
     /// <summary>
+    /// Temp-registry construction variants for the Phase E
+    /// MASTER.DBF acceptance matrix (see <c>ApplyRegistryVariant</c>):
+    /// V1 engine-rewritten pruned (Phase D failing form),
+    /// V2 verbatim byte copy + placeholder folders (no prune; the
+    /// DBF sequence's `create_project` append engine-rewrites it),
+    /// V3 raw-byte-filtered pruned (only the record-count header
+    /// field patched; all other bytes preserved exactly).
+    /// </summary>
+    internal enum RegistryVariant
+    {
+        EnginePrunedV1,
+        VerbatimPlaceholderV2,
+        RawBytePrunedV3
+    }
+
+    /// <summary>
     /// Opt-in live gate for the Builder / Studio guard (ticket #17):
     /// live tests self-skip unless <c>CITECHMCP_LIVECITECT=1</c> is set
     /// AND neither <c>CitectIDE.exe</c> (Studio) nor <c>CtDraw32.exe</c>
@@ -367,18 +383,46 @@ namespace CitechMcp.Tests
         public void Live_BuilderSequence_GeniePageMutatePreviewPackCompileAndInducedError()
         {
             LiveGuard.EnsureLive();
-            _fixture = new LiveFixture(_output);
-            _fixture.RunDbfSideSequence();
 
-            // Alt-ini lane (ticket #17): launch BEFORE any
-            // bridge-attached tool call, with the temp ini whose
-            // LASTDATABASE auto-opens the temp Project. Phase C
-            // explicitly selects the Studio-first lane
-            // (CitectIDE -i"<temp ini>", documented in the product
-            // help "Using an Alternative INI File"); the Phase B
-            // CtDraw-only lane (studioFirst: false) is retained in
-            // the harness as documented history.
-            _fixture.LaunchAltIniBuilder(studioFirst: true);
+            // Phase E matrix: try each temp-registry variant with a
+            // fresh fixture (DBF sequence first, then Studio launch);
+            // stop at the first variant Studio accepts cleanly.
+            // Rejected fixtures are disposed between variants (closes
+            // only their launched, ini-verified PIDs).
+            string matrix = string.Empty;
+            LiveFixture acceptedFixture = null;
+            foreach (RegistryVariant variant in new[]
+            {
+                RegistryVariant.EnginePrunedV1,
+                RegistryVariant.VerbatimPlaceholderV2,
+                RegistryVariant.RawBytePrunedV3
+            })
+            {
+                var attempt = new LiveFixture(_output, variant);
+                attempt.RunDbfSideSequence();
+                bool accepted = attempt.AttemptStudioVariant();
+                matrix += "--- " + attempt.VariantOutcomeSummary + Environment.NewLine;
+                _output.WriteLine("Variant " + variant + " accepted=" + accepted + ".");
+                if (accepted)
+                {
+                    acceptedFixture = attempt;
+                    break;
+                }
+
+                attempt.Dispose();
+            }
+
+            Assert.True(
+                acceptedFixture != null,
+                "No temp MASTER.DBF variant was accepted by Studio (no corruption modal + stable project shell). Matrix:\n" + matrix);
+            _fixture = acceptedFixture;
+
+            // Experiment 2: paired Builder launch on the accepted
+            // registry (bind-only poll; no bridge attach until verified).
+            Assert.True(
+                _fixture.LaunchPairedBuilderAndPoll(),
+                "Paired Builder launch did not verify ProjectSelected == '" + ProjectName + "'. Matrix:\n"
+                + matrix + "\nPaired: " + _fixture.PairedDiagnostic);
 
             Dictionary<string, object> library = _fixture.ListGraphicsLibrary();
             string templateStyle = _fixture.PickTemplateStyle(library);
@@ -603,10 +647,20 @@ namespace CitechMcp.Tests
             private readonly List<int> _launchedPids = new List<int>();
             private volatile bool _childIniMismatch;
             private DateTime _attemptStartUtc;
+            private readonly RegistryVariant _variant;
+            private string _realMasterSourcePath;
+            private string _registryDiffSummary = "(none captured)";
 
-            public LiveFixture(ITestOutputHelper output)
+            /// <summary>Phase E per-variant outcome bundle text (set by AttemptStudioVariant).</summary>
+            public string VariantOutcomeSummary { get; private set; }
+
+            /// <summary>Phase E paired-launch diagnostic bundle text (set by LaunchPairedBuilderAndPoll).</summary>
+            public string PairedDiagnostic { get; private set; }
+
+            public LiveFixture(ITestOutputHelper output, RegistryVariant variant = RegistryVariant.EnginePrunedV1)
             {
                 _output = output;
+                _variant = variant;
 
                 CitectHostEnvironment probe = new CitectHostEnvironment();
                 ResolvedPath realHome = probe.ResolveCitectHomePath();
@@ -836,6 +890,15 @@ namespace CitechMcp.Tests
             // Setup copies (read-only sources, temp destinations only)
             // ----------------------------------------------------------
 
+            private static string ComputeSha256Hex(string path)
+            {
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var stream = File.OpenRead(path))
+                {
+                    return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty);
+                }
+            }
+
             private void CopyRegistryWithRemappedPaths(string realUserRoot)
             {
                 string sourceMaster = Path.Combine(realUserRoot, "MASTER.DBF");
@@ -848,8 +911,39 @@ namespace CitechMcp.Tests
                 }
 
                 Assert.True(File.Exists(sourceMaster), "No MASTER.DBF registry source found (real User root or fixture).");
+                _realMasterSourcePath = sourceMaster;
+                _output.WriteLine(
+                    "Real MASTER.DBF SHA256 (before): " + ComputeSha256Hex(sourceMaster)
+                    + " (" + sourceMaster + ") variant=" + _variant + ".");
                 string tempMaster = Path.Combine(_userRoot, "MASTER.DBF");
                 File.Copy(sourceMaster, tempMaster);
+
+                if (_variant == RegistryVariant.VerbatimPlaceholderV2)
+                {
+                    // V2: verbatim byte copy (no engine rewrite, no
+                    // PATH remap) + empty placeholder folders for
+                    // every registered project, so "could not be
+                    // located" does not fire for uncopied rows. The
+                    // DBF sequence's create_project append still
+                    // engine-rewrites the file (recorded in the diff).
+                    DbfTableFile verbatim = DbfTableFile.ReadFromFile(tempMaster);
+                    foreach (DbfRecord record in verbatim.Records)
+                    {
+                        if (record.IsDeleted)
+                        {
+                            continue;
+                        }
+
+                        string name = Convert.ToString(record.Values["NAME"]).Trim();
+                        if (name.Length > 0)
+                        {
+                            Directory.CreateDirectory(Path.Combine(_userRoot, name));
+                        }
+                    }
+
+                    _output.WriteLine("V2 verbatim MASTER.DBF copied; placeholder folders created (no remap, no prune).");
+                    return;
+                }
 
                 DbfTableFile table = DbfTableFile.ReadFromFile(tempMaster);
                 DbfFieldDefinition pathField = table.FindField("PATH");
@@ -1096,7 +1190,7 @@ namespace CitechMcp.Tests
                 // project folders only (eliminates Studio's
                 // Remove-Project modals for copied MASTER rows whose
                 // folders were never populated in the temp root).
-                PruneTempRegistry();
+                ApplyRegistryVariant();
 
                 if (studioFirst)
                 {
@@ -1123,7 +1217,7 @@ namespace CitechMcp.Tests
                 string pollLastError = null;
                 if (studioFirst)
                 {
-                    attached = PollBindOnly(out pollTimeline, out pollLastError);
+                    attached = PollBindOnly(120, out pollTimeline, out pollLastError);
                     _output.WriteLine("Bind-only poll timeline: " + pollTimeline);
                 }
                 else
@@ -1210,6 +1304,142 @@ namespace CitechMcp.Tests
             }
 
             /// <summary>
+            /// Phase E Experiment 1 per-variant attempt: prepare the
+            /// temp ini, apply this fixture's registry variant, launch
+            /// Studio (`-i"&lt;temp ini&gt;"`), then bind-only poll
+            /// (45s, modal/title/`ProjectSelected` timeline).
+            /// Accepted := no "Corrupted or Empty" modal observed AND
+            /// Studio still alive with a project-shell title at
+            /// window end. The outcome bundle (incl. the V1 byte-diff
+            /// summary) is recorded in <see cref="VariantOutcomeSummary"/>.
+            /// </summary>
+            public bool AttemptStudioVariant()
+            {
+                _attemptStartUtc = DateTime.UtcNow;
+                string tempIni = PrepareAltIni();
+                _tempIniPath = tempIni;
+                ApplyRegistryVariant();
+                LaunchStudioFirst(tempIni);
+
+                bool verified = PollBindOnly(45, out string timeline, out string lastError);
+                bool corruption = !string.IsNullOrEmpty(timeline)
+                    && timeline.IndexOf("Corrupted or Empty", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool studioAlive = _studioProcess != null && !_studioProcess.HasExited;
+                string title = string.Empty;
+                if (studioAlive)
+                {
+                    try { title = _studioProcess.MainWindowTitle ?? string.Empty; }
+                    catch { title = string.Empty; }
+                }
+
+                bool titleStable = title.IndexOf("Citect Studio", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool accepted = !corruption && studioAlive && titleStable;
+                VariantOutcomeSummary =
+                    "variant=" + _variant + " accepted=" + accepted
+                    + " corruptionModal=" + corruption
+                    + " verifiedSelected=" + verified
+                    + " studioAlive=" + studioAlive
+                    + " title='" + title + "'"
+                    + " timeline=" + timeline
+                    + " lastError=" + lastError
+                    + " diff=" + _registryDiffSummary
+                    + " processes=" + DescribeCitectProcesses()
+                    + " studioLogs=" + DescribeStudioLogs();
+                _output.WriteLine("Variant " + _variant + " outcome: " + VariantOutcomeSummary);
+                return accepted;
+            }
+
+            /// <summary>
+            /// Phase E Experiment 2: with Studio resident on the
+            /// accepted temp registry, pair-launch Builder with the
+            /// SAME temp ini (`/I"&lt;temp ini&gt;" /e`, the form
+            /// Studio itself uses for its child) if Studio has not
+            /// already spawned one, then bind-only poll (120s) for
+            /// `ProjectSelected == Live17Proj`. Bridge attach calls
+            /// remain forbidden during the poll.
+            /// </summary>
+            public bool LaunchPairedBuilderAndPoll()
+            {
+                foreach (string name in new[] { "CitectIDE", "CtDraw32" })
+                {
+                    Process[] processes = Process.GetProcessesByName(name);
+                    try
+                    {
+                        foreach (Process process in processes)
+                        {
+                            if (!_launchedPids.Contains(process.Id))
+                            {
+                                PairedDiagnostic =
+                                    "foreign " + name + " PID " + process.Id
+                                    + " present before paired launch (not launched this phase); stopping.";
+                                _output.WriteLine("Paired launch: " + PairedDiagnostic);
+                                return false;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        foreach (Process process in processes)
+                        {
+                            process.Dispose();
+                        }
+                    }
+                }
+
+                _attemptStartUtc = DateTime.UtcNow;
+                if (_builderPid == 0)
+                {
+                    TrackCtDrawChildren();
+                }
+
+                if (_builderPid == 0)
+                {
+                    LaunchCtDrawOnly(_tempIniPath);
+                }
+                else
+                {
+                    _output.WriteLine(
+                        "Paired launch: Studio-spawned CtDraw32 PID " + _builderPid + " already present; not relaunched.");
+                }
+
+                bool verified = PollBindOnly(120, out string timeline, out string lastError);
+
+                // Phase E Experiment 2b — at most ONE documented
+                // variant: the Extensibility-help ProjectSelect
+                // command ("Selects the passed project as the current
+                // project", help ProjectSelect.html), invoked
+                // harness-side only on the suite-launched temp-ini
+                // instance. Production attach semantics are unchanged:
+                // the bridge still only binds/verifies afterwards.
+                // Tried only when the poll ended bound-but-wrong-project
+                // (Builder alive), never as a blind first resort.
+                string variantResult = "(not attempted)";
+                if (!verified && CurrentBuilderPids().Count > 0)
+                {
+                    variantResult = TrySelectProjectViaSta(ProjectName);
+                    _output.WriteLine("Paired variant ProjectSelect('" + ProjectName + "'): " + variantResult);
+                    if (!verified)
+                    {
+                        bool repoll = PollBindOnly(30, out string repollTimeline, out string repollError);
+                        timeline = (timeline ?? string.Empty) + " | variant: " + variantResult
+                            + " | repoll: " + repollTimeline;
+                        lastError = repollError;
+                        verified = repoll;
+                    }
+                }
+
+                PairedDiagnostic =
+                    "paired launch: builderPid=" + _builderPid + " verified=" + verified
+                    + " timeline=" + timeline
+                    + " lastError=" + lastError
+                    + " processes=" + DescribeCitectProcesses()
+                    + " studioLogs=" + DescribeStudioLogs()
+                    + " builderLogs=" + DescribeBuilderLogs();
+                _output.WriteLine("Paired launch diagnostic: " + PairedDiagnostic);
+                return verified;
+            }
+
+            /// <summary>
             /// Phase C launch: `CitectIDE.exe -i"&lt;temp ini&gt;"`
             /// (documented alternative-INI form; product help
             /// "Using an Alternative INI File" uses `-i"...\MY.INI"`
@@ -1288,7 +1518,204 @@ namespace CitechMcp.Tests
             /// Logs kept vs pruned names and verifies `list_projects`
             /// returns exactly the kept rows.
             /// </summary>
-            private void PruneTempRegistry()
+            /// <summary>
+            /// Phase E variant dispatch (temp copy only).
+            /// V1: engine prune (Phase D form) + byte-diff vs real source.
+            /// V2: verbatim (no prune) — note the DBF sequence's
+            /// `create_project` registration already engine-rewrote
+            /// the file once by appending Live17Proj; that is recorded
+            /// in the diff rather than hidden.
+            /// V3: raw-byte filter prune (header/EOF/trailing bytes
+            /// preserved exactly; only record-count field patched).
+            /// </summary>
+            private void ApplyRegistryVariant()
+            {
+                switch (_variant)
+                {
+                    case RegistryVariant.VerbatimPlaceholderV2:
+                        string masterPath = Path.Combine(_userRoot, "MASTER.DBF");
+                        _registryDiffSummary = DescribeMasterDiff(
+                            File.ReadAllBytes(_realMasterSourcePath), File.ReadAllBytes(masterPath));
+                        _output.WriteLine(
+                            "V2 verbatim registry (no prune). Diff vs real: " + _registryDiffSummary);
+                        ToolResult listed = Call("list_projects", Args());
+                        Dictionary<string, object> data = DataOf(listed);
+                        var names = new List<string>();
+                        foreach (object item in Assert.IsType<List<object>>(data["projects"]))
+                        {
+                            names.Add(Convert.ToString(((Dictionary<string, object>)item)["name"]));
+                        }
+
+                        Assert.Contains(ProjectName, names);
+                        _output.WriteLine(
+                            "V2 registry verified via list_projects: " + names.Count
+                            + " rows incl. " + ProjectName + " (append step engine-rewrote the file once).");
+                        break;
+
+                    case RegistryVariant.RawBytePrunedV3:
+                        PruneTempRegistryRawBytes();
+                        break;
+
+                    default:
+                        PruneTempRegistryEngine();
+                        break;
+                }
+            }
+
+            private void PruneTempRegistryRawBytes()
+            {
+                string masterPath = Path.Combine(_userRoot, "MASTER.DBF");
+                byte[] original = File.ReadAllBytes(masterPath);
+                Assert.True(original.Length >= 33, "Temp MASTER.DBF too short for raw filter.");
+                int recordCount = BitConverter.ToInt32(original, 4);
+                int headerLength = BitConverter.ToUInt16(original, 8);
+                int recordLength = BitConverter.ToUInt16(original, 10);
+
+                // NAME field offset/width from the field descriptors.
+                int nameOffset = -1;
+                int nameWidth = 0;
+                int fieldOffset = 32;
+                int runningOffset = 1;
+                Encoding ansi = Encoding.GetEncoding(1252);
+                while (fieldOffset < headerLength && original[fieldOffset] != 0x0D)
+                {
+                    int length = 0;
+                    while (length < 11 && original[fieldOffset + length] != 0)
+                    {
+                        length++;
+                    }
+
+                    string fieldName = ansi.GetString(original, fieldOffset, length).Trim();
+                    int width = original[fieldOffset + 16];
+                    if (string.Equals(fieldName, "NAME", StringComparison.OrdinalIgnoreCase))
+                    {
+                        nameOffset = runningOffset;
+                        nameWidth = width;
+                    }
+
+                    runningOffset += width;
+                    fieldOffset += 32;
+                }
+
+                Assert.True(nameOffset > 0, "MASTER.DBF NAME field not found for raw filter.");
+
+                var keptNames = new List<string>();
+                var prunedNames = new List<string>();
+                var keptChunks = new List<byte[]>();
+                for (int i = 0; i < recordCount; i++)
+                {
+                    int start = headerLength + i * recordLength;
+                    bool deleted = original[start] == 0x2A;
+                    string name = ansi.GetString(original, start + nameOffset, nameWidth).Trim();
+                    if (name.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    string directory = Path.Combine(_userRoot, name);
+                    bool populated = !deleted && Directory.Exists(directory)
+                        && Directory.EnumerateFileSystemEntries(directory).Any();
+                    if (populated)
+                    {
+                        keptNames.Add(name);
+                        var chunk = new byte[recordLength];
+                        Array.Copy(original, start, chunk, 0, recordLength);
+                        keptChunks.Add(chunk);
+                    }
+                    else
+                    {
+                        prunedNames.Add(name);
+                    }
+                }
+
+                var rebuilt = new List<byte>();
+                byte[] header = new byte[headerLength];
+                Array.Copy(original, 0, header, 0, headerLength);
+                Array.Copy(BitConverter.GetBytes(keptChunks.Count), 0, header, 4, 4);
+                rebuilt.AddRange(header);
+                foreach (byte[] chunk in keptChunks)
+                {
+                    rebuilt.AddRange(chunk);
+                }
+
+                int trailerStart = headerLength + recordCount * recordLength;
+                if (trailerStart < original.Length)
+                {
+                    var trailer = new byte[original.Length - trailerStart];
+                    Array.Copy(original, trailerStart, trailer, 0, trailer.Length);
+                    rebuilt.AddRange(trailer);
+                }
+
+                File.WriteAllBytes(masterPath, rebuilt.ToArray());
+                _registryDiffSummary = DescribeMasterDiff(
+                    File.ReadAllBytes(_realMasterSourcePath), rebuilt.ToArray());
+                _output.WriteLine(
+                    "V3 raw-byte pruned MASTER.DBF: kept=[" + string.Join(", ", keptNames.ToArray())
+                    + "] pruned=[" + string.Join(", ", prunedNames.ToArray()) + "]. Diff vs real: "
+                    + _registryDiffSummary);
+
+                ToolResult listed = Call("list_projects", Args());
+                Dictionary<string, object> data = DataOf(listed);
+                var listedNames = new List<string>();
+                foreach (object item in Assert.IsType<List<object>>(data["projects"]))
+                {
+                    listedNames.Add(Convert.ToString(((Dictionary<string, object>)item)["name"]));
+                }
+
+                Assert.Equal(
+                    keptNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
+                    listedNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList());
+                _output.WriteLine("V3 registry verified via list_projects: exactly the kept rows.");
+            }
+
+            /// <summary>
+            /// Byte-diff summary of a temp MASTER variant vs the real
+            /// source: header differing ranges (within header length),
+            /// record counts, record length, EOF-marker presence.
+            /// </summary>
+            private static string DescribeMasterDiff(byte[] realBytes, byte[] variantBytes)
+            {
+                if (realBytes == null || variantBytes == null
+                    || realBytes.Length < 12 || variantBytes.Length < 12)
+                {
+                    return "(unavailable)";
+                }
+
+                int realCount = BitConverter.ToInt32(realBytes, 4);
+                int realHeader = BitConverter.ToUInt16(realBytes, 8);
+                int realRecLen = BitConverter.ToUInt16(realBytes, 10);
+                int varCount = BitConverter.ToInt32(variantBytes, 4);
+                int varHeader = BitConverter.ToUInt16(variantBytes, 8);
+                int varRecLen = BitConverter.ToUInt16(variantBytes, 10);
+
+                var ranges = new List<string>();
+                int limit = Math.Min(realHeader, varHeader);
+                int rangeStart = -1;
+                for (int i = 0; i <= limit; i++)
+                {
+                    bool differs = i < limit && realBytes[i] != variantBytes[i];
+                    if (differs && rangeStart < 0)
+                    {
+                        rangeStart = i;
+                    }
+                    else if (!differs && rangeStart >= 0)
+                    {
+                        ranges.Add(rangeStart + ".." + (i - 1));
+                        rangeStart = -1;
+                    }
+                }
+
+                bool realEof = realBytes.Length > 0 && realBytes[realBytes.Length - 1] == 0x1A;
+                bool varEof = variantBytes.Length > 0 && variantBytes[variantBytes.Length - 1] == 0x1A;
+                return "headerDiffRanges=[" + string.Join(",", ranges.ToArray()) + "]"
+                    + " countReal=" + realCount + " countVariant=" + varCount
+                    + " headerReal=" + realHeader + " headerVariant=" + varHeader
+                    + " recLenReal=" + realRecLen + " recLenVariant=" + varRecLen
+                    + " eofReal=" + realEof + " eofVariant=" + varEof
+                    + " lenReal=" + realBytes.Length + " lenVariant=" + variantBytes.Length;
+            }
+
+            private void PruneTempRegistryEngine()
             {
                 string masterPath = Path.Combine(_userRoot, "MASTER.DBF");
                 Assert.True(File.Exists(masterPath), "Temp MASTER.DBF missing before prune: " + masterPath);
@@ -1332,9 +1759,12 @@ namespace CitechMcp.Tests
                 }
 
                 File.WriteAllBytes(masterPath, table.ToBytes());
+                _registryDiffSummary = DescribeMasterDiff(
+                    File.ReadAllBytes(_realMasterSourcePath), File.ReadAllBytes(masterPath));
                 _output.WriteLine(
-                    "Pruned temp MASTER.DBF: kept=[" + string.Join(", ", keptNames.ToArray())
-                    + "] pruned=[" + string.Join(", ", prunedNames.ToArray()) + "].");
+                    "Pruned temp MASTER.DBF (V1 engine): kept=[" + string.Join(", ", keptNames.ToArray())
+                    + "] pruned=[" + string.Join(", ", prunedNames.ToArray()) + "]. Diff vs real: "
+                    + _registryDiffSummary);
 
                 // Temp registry must still parse and list exactly the kept rows.
                 ToolResult listed = Call("list_projects", Args());
@@ -1362,7 +1792,7 @@ namespace CitechMcp.Tests
             /// changes, process snapshots, and best-effort modal
             /// window texts (change-only). Bounded at 120s.
             /// </summary>
-            private bool PollBindOnly(out string timelineSummary, out string lastErrorSummary)
+            private bool PollBindOnly(int timeoutSeconds, out string timelineSummary, out string lastErrorSummary)
             {
                 var timeline = new List<string>();
                 object gate = new object();
@@ -1382,7 +1812,7 @@ namespace CitechMcp.Tests
                     object application = null;
                     string lastSelected = null;
                     var seenModals = new HashSet<string>(StringComparer.Ordinal);
-                    DateTime deadline = DateTime.UtcNow.AddSeconds(120);
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
                     int iteration = 0;
                     while (DateTime.UtcNow < deadline && !verified)
                     {
@@ -1465,9 +1895,9 @@ namespace CitechMcp.Tests
                 thread.SetApartmentState(ApartmentState.STA);
                 thread.IsBackground = true;
                 thread.Start();
-                if (!thread.Join(TimeSpan.FromSeconds(135)))
+                if (!thread.Join(TimeSpan.FromSeconds(timeoutSeconds + 15)))
                 {
-                    log("bind-only poll thread did not finish within 135s.");
+                    log("bind-only poll thread did not finish within " + (timeoutSeconds + 15) + "s.");
                 }
 
                 lock (gate)
@@ -1706,6 +2136,79 @@ namespace CitechMcp.Tests
                         process.Dispose();
                     }
                 }
+            }
+
+            /// <summary>
+            /// Phase E Experiment 2b variant (harness-side only):
+            /// invoke the documented `ProjectSelect(project)` COM
+            /// command on a dedicated STA thread against the
+            /// suite-launched temp-ini Builder, then read back
+            /// `ProjectSelected`. Invoked at most once per paired
+            /// launch, only after the bind-only poll ended
+            /// bound-but-wrong-project. This is not a production
+            /// bridge change (ADR 0007 attach-only semantics for
+            /// bridge-launched/bound instances are untouched; the
+            /// bridge still only binds and verifies afterwards).
+            /// </summary>
+            private string TrySelectProjectViaSta(string projectName)
+            {
+                string result = null;
+                Exception failure = null;
+                var thread = new Thread(delegate ()
+                {
+                    object application = null;
+                    try
+                    {
+                        var invoker = new RawComDispatchInvoker();
+                        application = invoker.BindActiveApplication();
+                        try
+                        {
+                            invoker.Invoke(application, "ProjectSelect", new object[] { projectName });
+                        }
+                        catch (Exception ex)
+                        {
+                            result = "ProjectSelect('" + projectName + "') failed: " + ex.Message;
+                            return;
+                        }
+
+                        try
+                        {
+                            string selected = Convert.ToString(
+                                invoker.Invoke(application, "ProjectSelected", null).ReturnValue);
+                            result = "ProjectSelect('" + projectName + "') returned; ProjectSelected='"
+                                + (selected ?? "(null)") + "'";
+                        }
+                        catch (Exception ex)
+                        {
+                            result = "ProjectSelect returned; ProjectSelected read failed: " + ex.Message;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        failure = ex;
+                    }
+                    finally
+                    {
+                        if (application != null)
+                        {
+                            try { Marshal.ReleaseComObject(application); } catch { }
+                        }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                if (!thread.Join(TimeSpan.FromSeconds(60)))
+                {
+                    return "STA ProjectSelect thread did not finish within 60s";
+                }
+
+                if (failure != null)
+                {
+                    return "STA ProjectSelect threw " + failure.GetType().Name + ": " + failure.Message;
+                }
+
+                return result ?? "(no variant result)";
             }
 
             /// <summary>
