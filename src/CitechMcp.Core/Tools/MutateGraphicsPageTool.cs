@@ -18,8 +18,8 @@ namespace CitechMcp.Core.Tools
                 ToolName,
                 "Mutate one Graphics Page through the Graphics Builder bridge as a fail-fast batch with a pre-batch Snapshot Backup and rollback on any failure. "
                 + "Arguments: project_name, page_name, operations (required non-empty array). Operation kinds (closed allow-list; unknown kinds/primitives/properties fail pre-validation with zero Builder calls): "
-                + "place_genie {library_name, genie_name, x, y, substitutions{param:value}} (substitutions validated against the probed Genie schema); "
-                + "place_symbol {library_name, symbol_name, x, y}; "
+                + "place_genie {library_name, genie_name, x, y, substitutions{param:value}, optional library_project_name (source project for LibraryObjectPlaceEx + probing; must name a registered/existing Project, validated before any bridge call; defaults to the resolved/probed source)} (substitutions validated against the probed Genie schema); "
+                + "place_symbol {library_name, symbol_name, x, y, optional library_project_name (same source-project semantics)}; "
                 + "place_primitive {primitive_type: line_pipe|rectangle|ellipse|text|button|number_display, x, y, width?, height?, text?} (text only for text/button/number_display; primitives default to 100x50, line_pipe 100x0, button 100x30); "
                 + "set_properties {an, properties{...}} with properties limited to x, y, fill_color, line_color, text_color (0-255), text, visibility, display_value (+ optional display_value_type), touch_cicode, alarm_indicator, alarm_indicator_enabled; "
                 + "delete_objects {ans:[...]}. "

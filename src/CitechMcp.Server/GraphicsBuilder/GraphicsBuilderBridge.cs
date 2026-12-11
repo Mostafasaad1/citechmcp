@@ -439,6 +439,52 @@ namespace CitechMcp.Server.GraphicsBuilder
         }
 
         /// <summary>
+        /// Cross-project read-only probe (Phase I): binds the running
+        /// instance (launching when none is running, without selecting
+        /// any project) and reads the named library object's
+        /// properties in the source project's context. No attach
+        /// verification and no `ProjectSelect` — selection is neither
+        /// required nor changed; this lane exists solely so mutation
+        /// validation can probe an explicit `library_project_name`
+        /// source while the target project stays selected (the
+        /// placement itself still runs under the normal same-project
+        /// attach rule for the target).
+        /// </summary>
+        public GenieSchema ProbeGenieSchemaInSourceProject(string sourceProjectName, string libraryName, string genieName)
+        {
+            RequireProjectName(sourceProjectName);
+            if (string.IsNullOrWhiteSpace(libraryName)) throw new ArgumentException("A library name is required.", "libraryName");
+            if (string.IsNullOrWhiteSpace(genieName)) throw new ArgumentException("A Genie name is required.", "genieName");
+            string library = libraryName.Trim();
+            string genie = genieName.Trim();
+
+            return RunSta<GenieSchema>("ProbeGenieSchemaInSourceProject", _probeTimeout, delegate
+            {
+                EnsureBoundOnSta();
+                List<GenieParameter> properties = TryReadGeniePropertiesOnSta(sourceProjectName, library, genie);
+                if (properties == null || properties.Count == 0)
+                {
+                    return null;
+                }
+
+                var names = new List<string>();
+                foreach (GenieParameter parameter in properties)
+                {
+                    names.Add(parameter.Name);
+                }
+
+                return new GenieSchema
+                {
+                    GenieName = genie,
+                    SubstitutionParameters = names,
+                    Parameters = properties,
+                    LibraryName = library,
+                    SourceProject = sourceProjectName
+                };
+            });
+        }
+
+        /// <summary>
         /// Create and save a **Graphics Page** through the proven
         /// Extensibility surface (ticket #14 research: `CtDraw32.TLB`
         /// members + `Bin\Help\Citect SCADA\Content\PageNew.html` /

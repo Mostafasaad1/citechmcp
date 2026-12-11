@@ -300,6 +300,32 @@ namespace CitechMcp.Tests.Fakes
             return schema;
         }
 
+        public GenieSchema ProbeGenieSchemaInSourceProject(string sourceProjectName, string libraryName, string genieName)
+        {
+            CallLog.Add("ProbeGenieSchemaInSourceProject");
+            ThrowIfModalDialog();
+            // Deliberately no project-mismatch check: cross-project
+            // read-only probe (Phase I seam semantics).
+            if (ProbeFailure != null)
+            {
+                throw ProbeFailure;
+            }
+
+            GenieSchema schema;
+            if (genieName == null || !GenieSchemas.TryGetValue(genieName, out schema))
+            {
+                return null;
+            }
+
+            if (libraryName != null && schema.LibraryName != null
+                && !string.Equals(schema.LibraryName, libraryName, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return schema;
+        }
+
         public void CreateGraphicsPage(string projectName, string pageName, string templateProjectName, string templateStyle, string templateName)
         {
             CallLog.Add("CreateGraphicsPage");

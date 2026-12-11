@@ -121,6 +121,7 @@ namespace CitechMcp.Core.Graphics
             public string Kind;
             public string LibraryName;
             public string LibraryProjectName;
+            public bool ExplicitLibraryProject;
             public string ItemName;
             public string PrimitiveType;
             public int? X;
@@ -399,10 +400,27 @@ namespace CitechMcp.Core.Graphics
         {
             int i = parsed.Index;
             string itemField = isGenie ? "genie_name" : "symbol_name";
-            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "library_name", itemField, "x", "y", "width", "height", "substitutions" });
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "library_name", itemField, "x", "y", "width", "height", "substitutions", "library_project_name" });
             parsed.LibraryName = RequiredSingleSegmentString(parsed, raw, issues, "library_name");
             parsed.ItemName = RequiredSingleSegmentString(parsed, raw, issues, itemField);
             parsed.LibraryProjectName = null; // Genies: resolved from the probed schema; Symbols: bridge falls back to the target Project.
+            parsed.ExplicitLibraryProject = false;
+            object libraryProjectValue;
+            if (TryGetCaseInsensitiveValue(raw, "library_project_name", out libraryProjectValue) && libraryProjectValue != null)
+            {
+                string sourceProject = (libraryProjectValue as string)?.Trim();
+                if (string.IsNullOrEmpty(sourceProject)
+                    || !CitechMcp.Core.Environment.CitectHostEnvironment.IsSinglePathSegment(sourceProject))
+                {
+                    issues.Add(OpIssue(i, "library_project_name",
+                        "operations[" + i + "].library_project_name must be a single project name without path separators."));
+                }
+                else
+                {
+                    parsed.LibraryProjectName = sourceProject;
+                    parsed.ExplicitLibraryProject = true;
+                }
+            }
             parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
             parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
             RejectResizeFields(parsed, raw, issues);
@@ -456,6 +474,11 @@ namespace CitechMcp.Core.Graphics
             }
 
             parsed.Properties["library_name"] = parsed.LibraryName;
+            if (parsed.ExplicitLibraryProject)
+            {
+                parsed.Properties["library_project_name"] = parsed.LibraryProjectName;
+            }
+
             parsed.Properties[itemField] = parsed.ItemName;
             if (parsed.X.HasValue) parsed.Properties["x"] = parsed.X.Value;
             if (parsed.Y.HasValue) parsed.Properties["y"] = parsed.Y.Value;
@@ -724,6 +747,14 @@ namespace CitechMcp.Core.Graphics
             var libraryService = new GraphicsLibraryService(_context);
             foreach (ParsedOperation parsed in operations)
             {
+                // Explicit library_project_name (Phase I): validate the
+                // source project exists BEFORE any probe/bridge traffic.
+                if (parsed.ExplicitLibraryProject
+                    && !ValidateExplicitLibraryProject(parsed, projectName, issues))
+                {
+                    continue;
+                }
+
                 if (!string.Equals(parsed.Kind, "place_genie", StringComparison.Ordinal)
                     || parsed.Substitutions.Count == 0)
                 {
@@ -742,16 +773,104 @@ namespace CitechMcp.Core.Graphics
             }
         }
 
-        private static void ResolveGenieLibrary(
+        private bool ValidateExplicitLibraryProject(
+            ParsedOperation parsed, string projectName, List<object> issues)
+        {
+            string source = parsed.LibraryProjectName;
+            bool exists = string.Equals(source, projectName, StringComparison.OrdinalIgnoreCase)
+                || (_context != null && _context.HostEnvironment != null
+                    && _context.HostEnvironment.ResolveProjectDirectory(source) != null);
+            if (!exists)
+            {
+                issues.Add(OpIssue(parsed.Index, "library_project_name",
+                    "operations[" + parsed.Index + "].library_project_name '" + source
+                    + "' does not name a registered/existing Project; placement refused."));
+            }
+
+            return exists;
+        }
+
+        private void ResolveGenieLibrary(
             ParsedOperation parsed,
             string projectName,
             GraphicsLibraryService libraryService,
             List<object> issues,
             bool requireSubstitutions)
         {
+            // Explicit library_project_name (Phase I): probe in the
+            // source project's context via the cross-project read-only
+            // seam (the source project need not be selected; the
+            // target-project inspect path would attach-mismatch).
+            if (parsed.ExplicitLibraryProject)
+            {
+                GenieSchema schema = null;
+                try
+                {
+                    schema = _context != null && _context.GraphicsBuilder != null
+                        ? _context.GraphicsBuilder.ProbeGenieSchemaInSourceProject(
+                            parsed.LibraryProjectName, parsed.LibraryName, parsed.ItemName)
+                        : null;
+                }
+                catch (ToolException tex)
+                {
+                    if (tex.Code == ToolErrorCode.NotFound)
+                    {
+                        issues.Add(OpIssue(parsed.Index, "genie_name",
+                            "Genie '" + parsed.ItemName + "' in library '" + parsed.LibraryName
+                            + "' was not found in source Project '" + parsed.LibraryProjectName + "'; placement refused."));
+                        return;
+                    }
+
+                    throw;
+                }
+
+                if (schema == null)
+                {
+                    issues.Add(OpIssue(parsed.Index, "genie_name",
+                        "Genie '" + parsed.ItemName + "' in library '" + parsed.LibraryName
+                        + "' was not found in source Project '" + parsed.LibraryProjectName + "'; placement refused."));
+                    return;
+                }
+
+                if (!string.IsNullOrWhiteSpace(schema.LibraryName))
+                {
+                    parsed.LibraryName = schema.LibraryName.Trim();
+                }
+
+                if (requireSubstitutions)
+                {
+                    var allowedFromSchema = new List<string>();
+                    if (schema.Parameters != null)
+                    {
+                        foreach (GenieParameter parameter in schema.Parameters)
+                        {
+                            if (parameter != null && !string.IsNullOrEmpty(parameter.Name))
+                            {
+                                allowedFromSchema.Add(parameter.Name.Trim());
+                            }
+                        }
+                    }
+                    else if (schema.SubstitutionParameters != null)
+                    {
+                        foreach (string name in schema.SubstitutionParameters)
+                        {
+                            if (!string.IsNullOrEmpty(name))
+                            {
+                                allowedFromSchema.Add(name.Trim());
+                            }
+                        }
+                    }
+
+                    ValidateSubstitutionNames(parsed, allowedFromSchema, issues);
+                }
+
+                return;
+            }
+
+            string probeProject = projectName;
             var arguments = new Dictionary<string, object>
             {
-                { "project_name", projectName },
+                { "project_name", probeProject },
                 { "genie_name", parsed.ItemName },
                 { "library_name", parsed.LibraryName }
             };
@@ -767,7 +886,7 @@ namespace CitechMcp.Core.Graphics
                 {
                     issues.Add(OpIssue(parsed.Index, "genie_name",
                         "Genie '" + parsed.ItemName + "' in library '" + parsed.LibraryName
-                        + "' was not found in Project '" + projectName + "' or its Include chain; placement refused."));
+                        + "' was not found in Project '" + probeProject + "' or its Include chain; placement refused."));
                     return;
                 }
 
@@ -781,7 +900,8 @@ namespace CitechMcp.Core.Graphics
             }
 
             object sourceProject;
-            if (data.TryGetValue("source_project", out sourceProject) && sourceProject is string)
+            if (!parsed.ExplicitLibraryProject
+                && data.TryGetValue("source_project", out sourceProject) && sourceProject is string)
             {
                 parsed.LibraryProjectName = (string)sourceProject;
             }
@@ -797,7 +917,7 @@ namespace CitechMcp.Core.Graphics
                 return;
             }
 
-            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var allowed = new List<string>();
             object parameters;
             if (data.TryGetValue("parameters", out parameters))
             {
@@ -816,6 +936,13 @@ namespace CitechMcp.Core.Graphics
                 }
             }
 
+            ValidateSubstitutionNames(parsed, allowed, issues);
+        }
+
+        private static void ValidateSubstitutionNames(
+            ParsedOperation parsed, List<string> allowedNames, List<object> issues)
+        {
+            var allowed = new HashSet<string>(allowedNames, StringComparer.OrdinalIgnoreCase);
             foreach (string param in parsed.Substitutions.Keys)
             {
                 if (!allowed.Contains(param))

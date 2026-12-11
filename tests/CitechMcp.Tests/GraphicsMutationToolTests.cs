@@ -426,6 +426,130 @@ namespace CitechMcp.Tests
             Assert.Equal(0, _bridge.PageSaveCallCount);
         }
 
+        // --------------------------------------------------------------
+        // Explicit library_project_name (Phase I)
+        // --------------------------------------------------------------
+
+        [Fact]
+        public void PlaceGenieWithExplicitLibraryProjectRecordsSourceCoordinates()
+        {
+            string exampleDir = ProjectDir("ExampleSrc");
+            Directory.CreateDirectory(exampleDir);
+            File.WriteAllBytes(Path.Combine(exampleDir, "BOILER.ctl"), new byte[] { 7, 7 });
+            _host.Projects["ExampleSrc"] = exampleDir;
+            _bridge.GenieSchemas["Smoke"] = new GenieSchema
+            {
+                GenieName = "Smoke",
+                LibraryName = "BOILER",
+                SourceProject = "ExampleSrc",
+                SubstitutionParameters = new List<string> { "Tag" },
+                Parameters = new List<GenieParameter>
+                {
+                    new GenieParameter { Name = "Tag", DefaultValue = "Pump01_Run" }
+                }
+            };
+
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "place_genie",
+                "library_name", "BOILER",
+                "library_project_name", "ExampleSrc",
+                "genie_name", "Smoke",
+                "x", 120,
+                "y", 80,
+                "substitutions", new Dictionary<string, object> { { "Tag", "Pump01_Run" } })));
+
+            Assert.True(result.Ok, result.Ok ? string.Empty : result.Error.Message);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.Equal("ExampleSrc", applied.LibraryProjectName);
+            Assert.Equal("BOILER", applied.LibraryName);
+            Assert.Equal("Smoke", applied.ItemName);
+        }
+
+        [Fact]
+        public void PlaceGenieWithUnknownLibraryProjectRejectedBeforeAnyBridgeCall()
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "place_genie",
+                "library_name", "BOILER",
+                "library_project_name", "NoSuchProj",
+                "genie_name", "Smoke",
+                "x", 120,
+                "y", 80,
+                "substitutions", new Dictionary<string, object> { { "Tag", "Pump01_Run" } })));
+
+            Assert.Equal("validation_failed", ErrorCode(result));
+            Dictionary<string, object> details = ErrorDetails(result);
+            List<Dictionary<string, object>> issues = Rows(details["issues"]);
+            Assert.Contains(issues, issue =>
+                Convert.ToString(issue["field"]) == "library_project_name");
+            Assert.Equal(0, _bridge.ProbeCallCount);
+            Assert.Equal(0, _bridge.BatchCallCount);
+            Assert.Empty(_bridge.CallLog);
+            Assert.Empty(_bridge.AppliedMutations);
+            Assert.Equal(OriginalPageBytes, File.ReadAllBytes(HomeCtgPath));
+        }
+
+        [Fact]
+        public void PlaceSymbolWithExplicitLibraryProjectRecordsSourceCoordinates()
+        {
+            string exampleDir = ProjectDir("ExampleSrc");
+            Directory.CreateDirectory(exampleDir);
+            _host.Projects["ExampleSrc"] = exampleDir;
+
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "place_symbol",
+                "library_name", "BOILER",
+                "library_project_name", "ExampleSrc",
+                "symbol_name", "SmokeSym",
+                "x", 10,
+                "y", 20)));
+
+            Assert.True(result.Ok, result.Ok ? string.Empty : result.Error.Message);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.Equal("ExampleSrc", applied.LibraryProjectName);
+            Assert.Equal("BOILER", applied.LibraryName);
+            Assert.Equal("SmokeSym", applied.ItemName);
+        }
+
+        [Fact]
+        public void PlaceGenieExplicitSourceProbesWithoutAttachMismatch()
+        {
+            // Phase I: the cross-project source probe is read-only and
+            // must not attach-verify the source project (Builder has
+            // the TARGET project open; probing Example must not fail
+            // builder_project_mismatch).
+            string exampleDir = ProjectDir("ExampleSrc");
+            Directory.CreateDirectory(exampleDir);
+            File.WriteAllBytes(Path.Combine(exampleDir, "BOILER.ctl"), new byte[] { 7, 7 });
+            _host.Projects["ExampleSrc"] = exampleDir;
+            _bridge.OpenProjectOverride = MainProject;
+            _bridge.GenieSchemas["Smoke"] = new GenieSchema
+            {
+                GenieName = "Smoke",
+                LibraryName = "BOILER",
+                SourceProject = "ExampleSrc",
+                SubstitutionParameters = new List<string> { "Tag" },
+                Parameters = new List<GenieParameter>
+                {
+                    new GenieParameter { Name = "Tag", DefaultValue = "Pump01_Run" }
+                }
+            };
+
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "place_genie",
+                "library_name", "BOILER",
+                "library_project_name", "ExampleSrc",
+                "genie_name", "Smoke",
+                "x", 120,
+                "y", 80,
+                "substitutions", new Dictionary<string, object> { { "Tag", "Pump01_Run" } })));
+
+            Assert.True(result.Ok, result.Ok ? string.Empty : result.Error.Message);
+            Assert.Contains("ProbeGenieSchemaInSourceProject", _bridge.CallLog);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.Equal("ExampleSrc", applied.LibraryProjectName);
+        }
+
         [Fact]
         public void SuperGenieKindIsRejectedAtValidation()
         {

@@ -71,7 +71,13 @@ namespace CitechMcp.Tests
         /// PROJECT.CIT name — 'Tab_Style_1_HD1080_titlebar' for the
         /// verbatim starter clone — not by registry NAME).
         /// </summary>
-        MinimalAlignedG3
+        MinimalAlignedG3,
+
+        /// <summary>Phase I G4: G3 keep-set PLUS registered Example + Tab_Style_Include + Library_Controls rows (verbatim rows, library-level folders).</summary>
+        RegisteredExampleTabG4,
+
+        /// <summary>Phase I G4b: like G4 but without the Tab_Style_Include row (folder still copied; own INCLUDE row removed).</summary>
+        RegisteredExampleOnlyG4b
     }
 
     /// <summary>
@@ -442,25 +448,26 @@ namespace CitechMcp.Tests
                 }
             }
 
-            // Phase G minimal-registry variants: G1 keeps only
-            // System/Include/Live17Proj rows; G2 is the
-            // chain-complete subset. A variant wins only if Studio
-            // accepts it (no corruption modal) AND its bind-only
-            // poll verifies ProjectSelected == Live17Proj.
-            // Rejected fixtures are disposed between variants
-            // (closes only their launched, ini-verified PIDs).
+            // Phase I registry variants: G4 (G3 minimal + registered
+            // Example/Tab_Style_Include/Library_Controls), G4b (G4 minus
+            // the Tab_Style_Include row), then G3 (Phase G proven
+            // selection) as fallback. A variant wins only if Studio
+            // accepts it AND its bind-only poll verifies
+            // ProjectSelected == Live17Proj. Rejected fixtures are
+            // disposed between variants (closes only their launched,
+            // ini-verified PIDs).
             string matrix = string.Empty;
             LiveFixture acceptedFixture = null;
             foreach (RegistryVariant variant in new[]
             {
-                RegistryVariant.MinimalSystemIncludeG1,
-                RegistryVariant.ChainSubsetG2,
+                RegistryVariant.RegisteredExampleTabG4,
+                RegistryVariant.RegisteredExampleOnlyG4b,
                 RegistryVariant.MinimalAlignedG3
             })
             {
                 var attempt = new LiveFixture(_output, variant);
                 attempt.RunDbfSideSequence();
-                if (variant == RegistryVariant.MinimalAlignedG3 && huntGenie != null)
+                if (huntGenie != null)
                 {
                     attempt.HuntStem = huntLibrary;
                     attempt.HuntSourceProject = huntSourceProject;
@@ -473,17 +480,10 @@ namespace CitechMcp.Tests
                 matrix += "--- " + attempt.VariantOutcomeSummary + Environment.NewLine;
                 _output.WriteLine(
                     "Variant " + variant + " accepted=" + accepted + " selectedVerified=" + selected + ".");
-                if (accepted && selected && variant == RegistryVariant.MinimalAlignedG3)
+                if (accepted && selected)
                 {
                     acceptedFixture = attempt;
                     break;
-                }
-
-                if (accepted && selected)
-                {
-                    _output.WriteLine(
-                        "Variant " + variant + " verified selection but lacks G3 library context; "
-                        + "continuing to G3 for the sequence.");
                 }
 
                 attempt.Dispose();
@@ -491,7 +491,7 @@ namespace CitechMcp.Tests
 
             Assert.True(
                 acceptedFixture != null,
-                "No Phase G minimal-registry variant yielded ProjectSelected == '" + ProjectName + "'. Matrix:\n" + matrix);
+                "No Phase I registry variant yielded ProjectSelected == '" + ProjectName + "'. Matrix:\n" + matrix);
             _fixture = acceptedFixture;
 
             // Experiment 2: paired Builder launch on the accepted
@@ -572,9 +572,15 @@ namespace CitechMcp.Tests
                     substitutions[pair.Key] = pair.Value;
                 }
 
+                // Phase I: place via the probed source-project coordinates
+                // (genie.LibraryProjectName is set by probe resolution).
                 firstPlacementOp = Op(
                     "kind", "place_genie", "library_name", genie.Library, "genie_name", genie.Name,
                     "x", 120, "y", 120, "substitutions", substitutions);
+                if (!string.IsNullOrEmpty(genie.LibraryProjectName))
+                {
+                    firstPlacementOp["library_project_name"] = genie.LibraryProjectName;
+                }
             }
             else
             {
@@ -730,6 +736,7 @@ namespace CitechMcp.Tests
             public string Name;
             public string Library;
             public string SourceProject;
+            public string LibraryProjectName;
             public List<string> ParameterNames;
             public Dictionary<string, string> Substitutions;
         }
@@ -1058,7 +1065,9 @@ namespace CitechMcp.Tests
                     || _variant == RegistryVariant.VerbatimMinusSaLibraryV2C
                     || _variant == RegistryVariant.MinimalSystemIncludeG1
                     || _variant == RegistryVariant.ChainSubsetG2
-                    || _variant == RegistryVariant.MinimalAlignedG3)
+                    || _variant == RegistryVariant.MinimalAlignedG3
+                    || _variant == RegistryVariant.RegisteredExampleTabG4
+                    || _variant == RegistryVariant.RegisteredExampleOnlyG4b)
                 {
                     // V2: verbatim byte copy (no engine rewrite, no
                     // PATH remap) + empty placeholder folders for
@@ -1152,7 +1161,9 @@ namespace CitechMcp.Tests
                 // needed by the Live17Proj chain and total ~180MB).
                 if (_variant == RegistryVariant.MinimalSystemIncludeG1
                     || _variant == RegistryVariant.ChainSubsetG2
-                    || _variant == RegistryVariant.MinimalAlignedG3)
+                    || _variant == RegistryVariant.MinimalAlignedG3
+                    || _variant == RegistryVariant.RegisteredExampleTabG4
+                    || _variant == RegistryVariant.RegisteredExampleOnlyG4b)
                 {
                     CopyDirectoryRecursive(
                         Path.Combine(realUserRoot, "System"),
@@ -1160,6 +1171,41 @@ namespace CitechMcp.Tests
                     CopyIncludeProjectTables(
                         Path.Combine(realUserRoot, "Include"),
                         Path.Combine(_userRoot, "Include"));
+                }
+
+                // Phase I G4/G4b: Example registered — copy its folder at
+                // library level (*.ctl/*.ctt/*.ctm + INCLUDE.DBF +
+                // PROJECT.CIT; ~2.5MB of .ctl) so registered-context
+                // enumeration/probe resolve BOILER in the temp root.
+                if (_variant == RegistryVariant.RegisteredExampleTabG4
+                    || _variant == RegistryVariant.RegisteredExampleOnlyG4b)
+                {
+                    CopyLibraryLevelProject(
+                        Path.Combine(realUserRoot, "Example"),
+                        Path.Combine(_userRoot, "Example"));
+                }
+            }
+
+            private static void CopyLibraryLevelProject(string sourceDirectory, string destinationDirectory)
+            {
+                Directory.CreateDirectory(destinationDirectory);
+                if (!Directory.Exists(sourceDirectory))
+                {
+                    return;
+                }
+
+                foreach (string file in Directory.GetFiles(sourceDirectory))
+                {
+                    string extension = Path.GetExtension(file);
+                    string fileName = Path.GetFileName(file);
+                    if (string.Equals(extension, ".ctl", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(extension, ".ctt", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(extension, ".ctm", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(fileName, "INCLUDE.DBF", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(fileName, "PROJECT.CIT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        CopyFileWithRetry(file, Path.Combine(destinationDirectory, fileName));
+                    }
                 }
             }
 
@@ -1800,6 +1846,25 @@ namespace CitechMcp.Tests
                         RemoveTabIncludeRowFromOwnProject();
                         break;
 
+                    case RegistryVariant.RegisteredExampleTabG4:
+                        FilterMasterRowsRaw(
+                            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                                { "System", "Include", "Tab_Style_Include", "Library_Controls", "Example", ProjectName },
+                            "G4");
+                        VerifyProductionStamp();
+                        CopyLibrariesIntoOwnProject();
+                        break;
+
+                    case RegistryVariant.RegisteredExampleOnlyG4b:
+                        FilterMasterRowsRaw(
+                            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                                { "System", "Include", "Example", ProjectName },
+                            "G4b");
+                        VerifyProductionStamp();
+                        CopyLibrariesIntoOwnProject();
+                        RemoveTabIncludeRowFromOwnProject();
+                        break;
+
                     default:
                         PruneTempRegistryEngine();
                         break;
@@ -2102,6 +2167,19 @@ namespace CitechMcp.Tests
                 string sourceDirectory = Path.Combine(_userRoot, "Tab_Style_Include");
                 foreach (string fileName in new[] { "tab_base.ctl", "tab_style_1.ctt" })
                 {
+                    // Phase I: in G4 the Tab_Style_Include project is
+                    // registered, so template resolution/enumeration
+                    // must use that registered context — an own-dir copy
+                    // shadows it (Core own-first) and type-3 enumeration
+                    // there returns nothing (Phase H evidence).
+                    if (_variant == RegistryVariant.RegisteredExampleTabG4
+                        && string.Equals(fileName, "tab_style_1.ctt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _output.WriteLine(
+                            "G4: not copying tab_style_1.ctt own-dir (registered Tab_Style_Include context wins).");
+                        continue;
+                    }
+
                     string source = Path.Combine(sourceDirectory, fileName);
                     Assert.True(File.Exists(source), "Chain library missing from copied Tab_Style_Include: " + source);
                     string destination = Path.Combine(_projectDirectory, fileName);
@@ -3255,8 +3333,23 @@ namespace CitechMcp.Tests
             {
                 var failures = new List<string>();
 
-                // Phase H: hunted genie (if any) probes first, in its hunted library.
-                if (!string.IsNullOrEmpty(PreferredGenieName))
+                // Phase H/I: hunted genie (if any) probes first via the
+                // cross-project read-only seam in its source-project
+                // context (tool-level inspect_genie on the source
+                // project attach-mismatches while Live17Proj is selected).
+                if (!string.IsNullOrEmpty(PreferredGenieName) && !string.IsNullOrEmpty(HuntSourceProject))
+                {
+                    GenieChoice preferred = TryProbeGenieInSourceProject(
+                        PreferredGenieName,
+                        string.IsNullOrEmpty(PreferredLibraryHint) ? libraryHint : PreferredLibraryHint,
+                        HuntSourceProject,
+                        failures);
+                    if (preferred != null)
+                    {
+                        return preferred;
+                    }
+                }
+                else if (!string.IsNullOrEmpty(PreferredGenieName))
                 {
                     GenieChoice preferred = TryProbeGenie(
                         PreferredGenieName,
@@ -3346,10 +3439,64 @@ namespace CitechMcp.Tests
                 return null;
             }
 
-            private GenieChoice TryProbeGenie(string candidate, string libraryHint, List<string> failures)
+            private static readonly HashSet<string> StandardParameterNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "Tag", "Privilege", "X", "Y", "Width", "Height", "Mode", "ArrayAN", "Row", "RowOffset"
+            };
+
+            private GenieChoice TryProbeGenieInSourceProject(
+                string candidate, string libraryHint, string sourceProject, List<string> failures)
+            {
+                GenieSchema schema;
+                try
+                {
+                    schema = _bridge.ProbeGenieSchemaInSourceProject(sourceProject, libraryHint, candidate);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(candidate + " -> source seam (" + sourceProject + "/" + libraryHint + ") failed: " + ex.Message);
+                    return null;
+                }
+
+                if (schema == null || schema.Parameters == null || schema.Parameters.Count == 0)
+                {
+                    failures.Add(candidate + " -> not_found via source seam (" + sourceProject + "/" + libraryHint + ")");
+                    return null;
+                }
+
+                var choice = new GenieChoice
+                {
+                    Name = string.IsNullOrEmpty(schema.GenieName) ? candidate : schema.GenieName,
+                    Library = string.IsNullOrEmpty(schema.LibraryName) ? libraryHint : schema.LibraryName,
+                    SourceProject = string.IsNullOrEmpty(schema.SourceProject) ? sourceProject : schema.SourceProject,
+                    LibraryProjectName = string.IsNullOrEmpty(schema.SourceProject) ? sourceProject : schema.SourceProject,
+                    ParameterNames = new List<string>(),
+                    Substitutions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                };
+                foreach (GenieParameter parameter in schema.Parameters)
+                {
+                    if (parameter == null || string.IsNullOrEmpty(parameter.Name))
+                    {
+                        continue;
+                    }
+
+                    choice.ParameterNames.Add(parameter.Name);
+                    if (!StandardParameterNames.Contains(parameter.Name.Trim()))
+                    {
+                        choice.Substitutions[parameter.Name] = string.IsNullOrWhiteSpace(parameter.DefaultValue)
+                            ? KeptTag
+                            : parameter.DefaultValue;
+                    }
+                }
+
+                Assert.True(choice.ParameterNames.Count > 0, "Source-seam probe for '" + candidate + "' reported no parameters.");
+                return choice;
+            }
+
+            private GenieChoice TryProbeGenie(string candidate, string libraryHint, List<string> failures, string probeProject = null)
             {
                 Dictionary<string, object> args = Args(
-                    "project_name", ProjectName, "genie_name", candidate);
+                    "project_name", probeProject ?? ProjectName, "genie_name", candidate);
                 if (!string.IsNullOrEmpty(libraryHint))
                 {
                     args["library_name"] = libraryHint;
@@ -3364,6 +3511,7 @@ namespace CitechMcp.Tests
                         Name = Convert.ToString(data["genie_name"]),
                         Library = Convert.ToString(data["library_name"]),
                         SourceProject = Convert.ToString(data["source_project"]),
+                        LibraryProjectName = Convert.ToString(data["source_project"]),
                         ParameterNames = new List<string>(),
                         Substitutions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                     };
@@ -3483,6 +3631,19 @@ namespace CitechMcp.Tests
             /// </summary>
             public void AssertCacheBehaviour(GenieChoice genie)
             {
+                // Cross-project genies (Phase I) are probed via the
+                // source-context seam, bypassing the tool-level Core
+                // cache lane; the cached/re-probe assertions apply to
+                // same-project probes only.
+                if (!string.IsNullOrEmpty(genie.LibraryProjectName)
+                    && !string.Equals(genie.LibraryProjectName, ProjectName, StringComparison.OrdinalIgnoreCase))
+                {
+                    _output.WriteLine(
+                        "Cache-behaviour check skipped for cross-project Genie (source '" + genie.LibraryProjectName
+                        + "'): probed via source seam, not the tool-level cache lane.");
+                    return;
+                }
+
                 Dictionary<string, object> args = Args(
                     "project_name", ProjectName, "genie_name", genie.Name, "library_name", genie.Library);
 

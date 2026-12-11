@@ -67,6 +67,23 @@ namespace CitechMcp.Core.Seams
         GenieSchema ProbeGenieSchema(string projectName, string genieName, string libraryName);
 
         /// <summary>
+        /// Read-only library-property probe in a SOURCE project's
+        /// library context (ticket #17 Phase I): returns the schema
+        /// for <paramref name="genieName"/> in
+        /// <paramref name="libraryName"/> of
+        /// <paramref name="sourceProjectName"/>, or null when not
+        /// found. Unlike <see cref="ProbeGenieSchema(string, string, string)"/>
+        /// this does **not** require the source project to be the
+        /// selected/open one and never switches selection — it exists
+        /// so cross-project placements (`library_project_name`) can
+        /// validate substitutions against the source library while
+        /// the target project stays selected. Enumeration evidence
+        /// (Phase H hunt) proves Builder answers cross-project library
+        /// reads without a selection change.
+        /// </summary>
+        GenieSchema ProbeGenieSchemaInSourceProject(string sourceProjectName, string libraryName, string genieName);
+
+        /// <summary>
         /// Create a new **Graphics Page** in the named **Project** and
         /// save it under the page name, optionally based on a
         /// **Template**. The COM surface is
