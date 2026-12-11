@@ -13,7 +13,8 @@ namespace CitechMcp.Core.Topology
     /// <summary>
     /// Project Engineering service behind the generic Topology tools
     /// (<c>describe_table</c>, <c>list_records</c>, <c>upsert_record</c>,
-    /// <c>delete_record</c>) and <c>provision_standalone_topology</c>.
+    /// <c>delete_record</c>), <c>provision_standalone_topology</c>, and
+    /// <c>provision_io_device</c>.
     /// Owns the DBF read/write path, identity-key
     /// matching, Topology reference validation, dependent-delete handling,
     /// and the write-guard chain (System Project block, Studio Lockout,
@@ -837,21 +838,31 @@ namespace CitechMcp.Core.Topology
 
         private void CollectEncodeIssues(StandaloneRecordPlan plan, List<object> overflowIssues, List<object> validationIssues)
         {
-            foreach (DbfFieldDefinition field in plan.Loaded.Table.Fields)
+            CollectEncodeIssues(plan.Definition, plan.Loaded, plan.CreationRow, overflowIssues, validationIssues);
+        }
+
+        private static void CollectEncodeIssues(
+            DomainTableDefinition definition,
+            LoadedTable loaded,
+            Dictionary<string, object> creationRow,
+            List<object> overflowIssues,
+            List<object> validationIssues)
+        {
+            foreach (DbfFieldDefinition field in loaded.Table.Fields)
             {
                 object value;
-                plan.CreationRow.TryGetValue(field.Name, out value);
+                creationRow.TryGetValue(field.Name, out value);
                 try
                 {
-                    plan.Loaded.Table.EncodeField(field, value);
+                    loaded.Table.EncodeField(field, value);
                 }
                 catch (DbfFieldEncodeException ex)
                 {
                     Dictionary<string, object> issue = new Dictionary<string, object>
                     {
-                        { "table", plan.Definition.WireName },
-                        { "dbf_file", plan.Loaded.ActualFileName },
-                        { "key", KeyDictionary(plan.Definition, plan.CreationRow) },
+                        { "table", definition.WireName },
+                        { "dbf_file", loaded.ActualFileName },
+                        { "key", KeyDictionary(definition, creationRow) },
                         { "field", ex.FieldName },
                         { "width", ex.Width },
                         {
@@ -1033,6 +1044,671 @@ namespace CitechMcp.Core.Topology
         }
 
         // ------------------------------------------------------------------
+        // provision_io_device (ticket #8)
+        //
+        // Ensure-semantics provisioning of one IO Device under ONE lock
+        // acquisition and ONE operation_id, reusing the #7 guarded-batch
+        // pattern. The only preset in this ticket is "memory_disk", a
+        // boardless/portless persisted-memory device (see
+        // IoDevicePresetCatalog for the researched field values): it
+        // ensures the units.DBF row only, never a Board or Port row.
+        // Ensured fields are the preset fields overlaid with
+        // unit_overrides (overrides win), plus SERVER=computer_name,
+        // NAME=io_device_name, and NUMBER (explicit, auto-adopted from a
+        // reused row, or next unused across the Project's units). A live
+        // row with the same identity key (SERVER, NAME) and matching
+        // ensured fields (case-insensitive) is reused with no write; a
+        // missing row is created; a same-key row differing in an ensured
+        // field fails the whole batch before any write, listing conflicts.
+        // SERVER must name an existing Computer; PORT is not required for
+        // a MEMORY=TRUE device (ValidateReferences exemption), while a
+        // non-blank PORT must still reference an existing Port.
+        // ------------------------------------------------------------------
+
+        private sealed class IoDevicePlan
+        {
+            public DomainTableDefinition Definition { get; set; }
+
+            public LoadedTable Loaded { get; set; }
+
+            /// <summary>Canonical target fields (preset + overrides + identity + NUMBER).</summary>
+            public Dictionary<string, object> Target { get; set; }
+
+            /// <summary>Conflict-checked subset of Target (NUMBER excluded only when auto-derived against a blank existing NUMBER).</summary>
+            public Dictionary<string, object> Ensured { get; set; }
+
+            /// <summary>Full blank-decoded row overlaid with Target; validated before any write.</summary>
+            public Dictionary<string, object> CreationRow { get; set; }
+
+            public DbfRecord Existing { get; set; }
+        }
+
+        public ToolResult ProvisionIoDevice(IReadOnlyDictionary<string, object> arguments)
+        {
+            List<object> argumentIssues = new List<object>();
+            string projectName = ReadRequiredName(arguments, "project_name", argumentIssues);
+            string presetName = ReadRequiredName(arguments, "preset", argumentIssues);
+            string ioDeviceName = ReadRequiredName(arguments, "io_device_name", argumentIssues);
+            string computerName = ReadRequiredName(arguments, "computer_name", argumentIssues);
+
+            IoDevicePresetDefinition preset = null;
+            if (presetName != null && !IoDevicePresetCatalog.TryGet(presetName, out preset))
+            {
+                argumentIssues.Add(TopologyToolArguments.Issue(
+                    "Unknown preset '" + presetName + "' for provision_io_device; available presets are: "
+                    + string.Join(", ", IoDevicePresetCatalog.Names) + ".", "preset"));
+            }
+
+            int? explicitNumber = null;
+            object rawNumber;
+            if (arguments.TryGetValue("number", out rawNumber) && rawNumber != null)
+            {
+                int parsedNumber;
+                if (!TopologyToolArguments.TryToInt(rawNumber, out parsedNumber))
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'number' must be an integer.", "number"));
+                }
+                else if (parsedNumber < 1)
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'number' must be at least 1.", "number"));
+                }
+                else
+                {
+                    explicitNumber = parsedNumber;
+                }
+            }
+
+            Dictionary<string, object> unitOverridesRaw = TopologyToolArguments.OptionalDictionary(arguments, "unit_overrides");
+            Dictionary<string, object> boardOverridesRaw = TopologyToolArguments.OptionalDictionary(arguments, "board_overrides");
+            Dictionary<string, object> portOverridesRaw = TopologyToolArguments.OptionalDictionary(arguments, "port_overrides");
+
+            if (preset != null && !preset.RequiresBoardPortChain)
+            {
+                string boardName = TopologyToolArguments.OptionalString(arguments, "board_name");
+                if (!string.IsNullOrEmpty(boardName))
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'board_name' must not be supplied for preset '" + preset.Name
+                        + "': a memory/disk IO Device is boardless and ensures no Board row.", "board_name"));
+                }
+
+                string portName = TopologyToolArguments.OptionalString(arguments, "port_name");
+                if (!string.IsNullOrEmpty(portName))
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'port_name' must not be supplied for preset '" + preset.Name
+                        + "': a memory/disk IO Device is portless and ensures no Port row; set PORT through unit_overrides only for a classic disk device (PORT=DISKDRV).", "port_name"));
+                }
+
+                if (boardOverridesRaw != null && boardOverridesRaw.Count > 0)
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'board_overrides' must not be supplied for preset '" + preset.Name
+                        + "': a memory/disk IO Device is boardless and ensures no Board row.", "board_overrides"));
+                }
+
+                if (portOverridesRaw != null && portOverridesRaw.Count > 0)
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'port_overrides' must not be supplied for preset '" + preset.Name
+                        + "': a memory/disk IO Device is portless and ensures no Port row.", "port_overrides"));
+                }
+            }
+
+            if (argumentIssues.Count > 0)
+            {
+                Dictionary<string, object> details = new Dictionary<string, object>
+                {
+                    { "issues", argumentIssues },
+                    { "allowed_presets", IoDevicePresetCatalog.Names.Cast<object>().ToList() }
+                };
+                if (projectName != null)
+                {
+                    details["project_name"] = projectName;
+                }
+
+                if (presetName != null)
+                {
+                    details["preset"] = presetName;
+                }
+
+                throw TopologyToolArguments.Validation(
+                    "provision_io_device requires project_name, preset, io_device_name, and computer_name; "
+                    + "no values were written.",
+                    details);
+            }
+
+            using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
+            {
+                string projectDirectory = ResolveProjectDirectory(projectName);
+                DomainTableDefinition ioDefinition = DomainTableCatalog.Get(DomainTable.IoDevice);
+                LoadedTable ioLoaded = LoadTable(projectDirectory, ioDefinition);
+                LoadedTable computerLoaded = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.Computer));
+
+                List<object> validationIssues = new List<object>();
+                List<object> overflowIssues = new List<object>();
+
+                // Preset and override fields must exist in the live units
+                // header; overrides are canonicalized to header casing.
+                Dictionary<string, object> overrides = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                if (unitOverridesRaw != null)
+                {
+                    foreach (KeyValuePair<string, object> entry in unitOverridesRaw)
+                    {
+                        DbfFieldDefinition field = ioLoaded.Table.FindField(entry.Key);
+                        if (field == null)
+                        {
+                            validationIssues.Add(IoDeviceIssue(ioLoaded, entry.Key,
+                                "Unknown unit_overrides field '" + entry.Key + "' for table 'io_device'."));
+                            continue;
+                        }
+
+                        if (string.Equals(field.Name, "SERVER", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(field.Name, "NAME", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(field.Name, "NUMBER", StringComparison.OrdinalIgnoreCase))
+                        {
+                            validationIssues.Add(IoDeviceIssue(ioLoaded, field.Name,
+                                "unit_overrides field '" + field.Name + "' must not be supplied; use computer_name, io_device_name, or number instead."));
+                            continue;
+                        }
+
+                        if (overrides.ContainsKey(field.Name))
+                        {
+                            validationIssues.Add(IoDeviceIssue(ioLoaded, field.Name,
+                                "unit_overrides field '" + field.Name + "' was supplied more than once (case-insensitively)."));
+                            continue;
+                        }
+
+                        overrides[field.Name] = entry.Value;
+                    }
+                }
+
+                Dictionary<string, object> target = new Dictionary<string, object>();
+                foreach (KeyValuePair<string, object> entry in preset.UnitFields)
+                {
+                    DbfFieldDefinition field = ioLoaded.Table.FindField(entry.Key);
+                    if (field == null)
+                    {
+                        validationIssues.Add(IoDeviceIssue(ioLoaded, entry.Key,
+                            "Preset '" + preset.Name + "' field '" + entry.Key + "' does not exist in the live 'io_device' header."));
+                        continue;
+                    }
+
+                    target[field.Name] = entry.Value;
+                }
+
+                foreach (KeyValuePair<string, object> entry in overrides)
+                {
+                    target[entry.Key] = entry.Value;
+                }
+
+                string serverField = CanonicalFieldName(ioLoaded, "SERVER");
+                string nameField = CanonicalFieldName(ioLoaded, "NAME");
+                string numberField = CanonicalFieldName(ioLoaded, "NUMBER");
+                target[serverField] = computerName;
+                target[nameField] = ioDeviceName;
+
+                string targetTuple = KeyTupleFromValues(ioDefinition, target);
+                List<DbfRecord> matches = ioLoaded.Table.Records
+                    .Where(r => !r.IsDeleted && KeyTupleFromValues(ioDefinition, r.Values) == targetTuple)
+                    .ToList();
+
+                // NUMBER: explicit wins; an existing row's parseable NUMBER
+                // is adopted so an identical recall reuses instead of
+                // renumbering; otherwise next unused across the Project's
+                // units (max parseable NUMBER + 1, starting at 1).
+                string numberText;
+                bool numberEnsured;
+                if (explicitNumber.HasValue)
+                {
+                    numberText = explicitNumber.Value.ToString(CultureInfo.InvariantCulture);
+                    numberEnsured = true;
+                }
+                else if (matches.Count == 1)
+                {
+                    string existingNumber = FieldString(matches[0].Values, "NUMBER");
+                    int existingParsed;
+                    if (int.TryParse(existingNumber, NumberStyles.Integer, CultureInfo.InvariantCulture, out existingParsed))
+                    {
+                        numberText = existingNumber;
+                        numberEnsured = true;
+                    }
+                    else
+                    {
+                        numberText = NextUnitNumber(ioLoaded).ToString(CultureInfo.InvariantCulture);
+                        numberEnsured = false;
+                    }
+                }
+                else
+                {
+                    numberText = NextUnitNumber(ioLoaded).ToString(CultureInfo.InvariantCulture);
+                    numberEnsured = true;
+                }
+
+                target[numberField] = numberText;
+
+                Dictionary<string, object> ensured = new Dictionary<string, object>();
+                foreach (KeyValuePair<string, object> entry in target)
+                {
+                    if (!numberEnsured && string.Equals(entry.Key, numberField, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    ensured[entry.Key] = entry.Value;
+                }
+
+                Dictionary<string, object> creationRow = ioLoaded.Table.DecodeRecord(ioLoaded.Table.CreateBlankRecordBytes());
+                foreach (KeyValuePair<string, object> entry in target)
+                {
+                    creationRow[entry.Key] = entry.Value;
+                }
+
+                IoDevicePlan plan = new IoDevicePlan
+                {
+                    Definition = ioDefinition,
+                    Loaded = ioLoaded,
+                    Target = target,
+                    Ensured = ensured,
+                    CreationRow = creationRow,
+                    Existing = matches.Count >= 1 ? matches[0] : null
+                };
+
+                CollectEncodeIssues(ioDefinition, ioLoaded, creationRow, overflowIssues, validationIssues);
+                validationIssues.AddRange(ValidateIoDeviceReferences(plan, computerLoaded, projectDirectory, explicitNumber));
+
+                List<object> conflicts = new List<object>();
+                List<object> conflictIssues = new List<object>();
+                ClassifyIoDevicePlan(plan, matches, preset.Name, conflicts, conflictIssues);
+
+                if (conflicts.Count > 0 || validationIssues.Count > 0 || conflictIssues.Count > 0)
+                {
+                    List<object> allIssues = new List<object>();
+                    allIssues.AddRange(validationIssues);
+                    allIssues.AddRange(conflictIssues);
+                    Dictionary<string, object> details = new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "preset", preset.Name },
+                        { "issues", allIssues },
+                        { "conflicts", conflicts }
+                    };
+                    if (overflowIssues.Count > 0)
+                    {
+                        List<object> withOverflow = new List<object>(overflowIssues);
+                        withOverflow.AddRange(allIssues);
+                        details["issues"] = withOverflow;
+                        throw new ToolException(
+                            ToolErrorCode.FieldOverflow,
+                            "One or more provisioned values exceed their DBF width in system ANSI encoding; no values were written.",
+                            details);
+                    }
+
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "IO Device provisioning failed validation or found conflicting existing records; no values were written.",
+                        details);
+                }
+
+                if (overflowIssues.Count > 0)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.FieldOverflow,
+                        "One or more provisioned values exceed their DBF width in system ANSI encoding; no values were written.",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "preset", preset.Name },
+                            { "issues", overflowIssues },
+                            { "conflicts", conflicts }
+                        });
+                }
+
+                // One snapshot with a single operation_id (the units table
+                // only for this boardless preset), then the atomic swap +
+                // stale .ndx removal. A reused row touches no table.
+                string operationId = null;
+                List<string> backups = new List<string>();
+                if (plan.Existing == null)
+                {
+                    operationId = Guid.NewGuid().ToString("N");
+                    string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+                    backups.Add(BackupTable(projectName, ioLoaded, operationId, operationTimestamp));
+
+                    byte[] raw = ioLoaded.Table.CreateBlankRecordBytes();
+                    foreach (KeyValuePair<string, object> entry in target)
+                    {
+                        DbfFieldDefinition field = ioLoaded.Table.FindField(entry.Key);
+                        ioLoaded.Table.ApplyFieldValue(raw, field, entry.Value);
+                    }
+
+                    ioLoaded.Table.Records.Add(new DbfRecord(ioLoaded.Table.Records.Count, false, raw, creationRow));
+                    WriteTableAtomically(ioLoaded, projectDirectory);
+                    DeleteStaleIndex(projectDirectory, ioLoaded.ActualFileName);
+                }
+
+                Dictionary<string, object> identifier = new Dictionary<string, object>
+                {
+                    { "table", ioDefinition.WireName },
+                    { "dbf_file", ioLoaded.ActualFileName },
+                    { "key", KeyDictionary(ioDefinition, target) }
+                };
+                List<object> created = new List<object>();
+                List<object> reused = new List<object>();
+                if (plan.Existing == null)
+                {
+                    created.Add(identifier);
+                }
+                else
+                {
+                    reused.Add(identifier);
+                }
+
+                string portValue = FieldString(target, "PORT");
+                object portReference = portValue.Length == 0 ? null : (object)portValue;
+                Dictionary<string, object> data = new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "preset", preset.Name },
+                    { "io_device_name", ioDeviceName },
+                    { "computer_name", computerName },
+                    { "server", computerName },
+                    { "board", null },
+                    { "port", portReference },
+                    { "number", numberText },
+                    {
+                        "io_device", new Dictionary<string, object>
+                        {
+                            { "name", ioDeviceName },
+                            { "number", numberText },
+                            { "server", computerName },
+                            { "computer", computerName },
+                            { "port", portReference },
+                            { "board", null },
+                            { "key", KeyDictionary(ioDefinition, target) }
+                        }
+                    },
+                    { "created", created },
+                    { "reused", reused },
+                    { "operation_id", operationId },
+                    { "backups", backups.Cast<object>().ToList() }
+                };
+                return ToolResult.Success(data);
+            }
+        }
+
+        private static string ReadRequiredName(
+            IReadOnlyDictionary<string, object> arguments,
+            string name,
+            List<object> issues)
+        {
+            object value;
+            if (!arguments.TryGetValue(name, out value) || value == null)
+            {
+                issues.Add(TopologyToolArguments.Issue("Argument '" + name + "' is required.", name));
+                return null;
+            }
+
+            string text = value as string;
+            if (text == null)
+            {
+                issues.Add(TopologyToolArguments.Issue("Argument '" + name + "' must be a string.", name));
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                issues.Add(TopologyToolArguments.Issue("Argument '" + name + "' must not be empty.", name));
+                return null;
+            }
+
+            return text.Trim();
+        }
+
+        private static string CanonicalFieldName(LoadedTable loaded, string fieldName)
+        {
+            DbfFieldDefinition field = loaded.Table.FindField(fieldName);
+            return field != null ? field.Name : fieldName;
+        }
+
+        private static Dictionary<string, object> IoDeviceIssue(LoadedTable loaded, string fieldName, string message)
+        {
+            return new Dictionary<string, object>
+            {
+                { "table", "io_device" },
+                { "dbf_file", loaded.ActualFileName },
+                { "field", fieldName },
+                { "message", message }
+            };
+        }
+
+        private static int NextUnitNumber(LoadedTable loaded)
+        {
+            int max = 0;
+            foreach (DbfRecord record in loaded.Table.Records)
+            {
+                if (record.IsDeleted)
+                {
+                    continue;
+                }
+
+                int parsed;
+                if (int.TryParse(FieldString(record.Values, "NUMBER"), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)
+                    && parsed > max)
+                {
+                    max = parsed;
+                }
+            }
+
+            return max + 1;
+        }
+
+        private List<object> ValidateIoDeviceReferences(
+            IoDevicePlan plan,
+            LoadedTable computerLoaded,
+            string projectDirectory,
+            int? explicitNumber)
+        {
+            List<object> issues = new List<object>();
+            DomainTableDefinition ioDefinition = plan.Definition;
+
+            // SERVER (= computer_name) must name an existing Computer. This
+            // is checked on the live computer table; the provisioned row
+            // itself is the only row this batch adds.
+            string computerValue = FieldString(plan.Target, "SERVER");
+            DomainTableDefinition computerDefinition = DomainTableCatalog.Get(DomainTable.Computer);
+            bool computerExists = computerLoaded.Table.Records.Any(r =>
+                !r.IsDeleted && ValuesEqual(FieldString(r.Values, "NAME"), computerValue));
+            if (!computerExists)
+            {
+                issues.Add(new Dictionary<string, object>
+                {
+                    { "table", ioDefinition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", KeyDictionary(ioDefinition, plan.Target) },
+                    { "field", "SERVER" },
+                    { "referenced_table", computerDefinition.WireName },
+                    { "referenced_key", new Dictionary<string, object> { { "NAME", computerValue } } },
+                    { "message", "Field 'SERVER' references a 'computer' record that does not exist in the Project." }
+                });
+            }
+
+            // PORT: blank is exempt only for a MEMORY=TRUE device (the same
+            // rule ValidateReferences applies to generic upserts); a
+            // non-blank PORT must reference an existing Port on that server.
+            string portValue = FieldString(plan.Target, "PORT");
+            bool memoryMode = ValuesEqual(FieldString(plan.Target, "MEMORY"), "TRUE");
+            if (portValue.Length == 0)
+            {
+                if (!memoryMode)
+                {
+                    issues.Add(new Dictionary<string, object>
+                    {
+                        { "table", ioDefinition.WireName },
+                        { "dbf_file", plan.Loaded.ActualFileName },
+                        { "key", KeyDictionary(ioDefinition, plan.Target) },
+                        { "field", "PORT" },
+                        { "referenced_table", "port" },
+                        { "message", "Field 'PORT' is required and must reference an existing 'port' record." }
+                    });
+                }
+            }
+            else
+            {
+                DomainTableDefinition portDefinition = DomainTableCatalog.Get(DomainTable.Port);
+                LoadedTable portLoaded;
+                Dictionary<string, object> portKey = KeyOf(DomainTable.Port, "SERVER", computerValue, "NAME", portValue);
+                if (!TryLoadTable(projectDirectory, portDefinition, out portLoaded))
+                {
+                    issues.Add(new Dictionary<string, object>
+                    {
+                        { "table", ioDefinition.WireName },
+                        { "dbf_file", plan.Loaded.ActualFileName },
+                        { "key", KeyDictionary(ioDefinition, plan.Target) },
+                        { "field", "PORT" },
+                        { "referenced_table", portDefinition.WireName },
+                        { "referenced_key", portKey },
+                        { "message", "Referenced table 'port' file was not found in the Project." }
+                    });
+                }
+                else
+                {
+                    string tuple = KeyTupleFromValues(portDefinition, portKey);
+                    bool portExists = portLoaded.Table.Records.Any(r =>
+                        !r.IsDeleted && KeyTupleFromValues(portDefinition, r.Values) == tuple);
+                    if (!portExists)
+                    {
+                        issues.Add(new Dictionary<string, object>
+                        {
+                            { "table", ioDefinition.WireName },
+                            { "dbf_file", plan.Loaded.ActualFileName },
+                            { "key", KeyDictionary(ioDefinition, plan.Target) },
+                            { "field", "PORT" },
+                            { "referenced_table", portDefinition.WireName },
+                            { "referenced_key", portKey },
+                            { "message", "Field 'PORT' references a 'port' record that does not exist in the Project." }
+                        });
+                    }
+                }
+            }
+
+            // An explicitly supplied NUMBER must not already belong to a
+            // different IO Device (help: the number is unique system-wide
+            // unless the device is a redundant copy of itself).
+            if (explicitNumber.HasValue)
+            {
+                string targetTuple = KeyTupleFromValues(ioDefinition, plan.Target);
+                foreach (DbfRecord record in plan.Loaded.Table.Records)
+                {
+                    if (record.IsDeleted || KeyTupleFromValues(ioDefinition, record.Values) == targetTuple)
+                    {
+                        continue;
+                    }
+
+                    int parsed;
+                    if (int.TryParse(FieldString(record.Values, "NUMBER"), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)
+                        && parsed == explicitNumber.Value)
+                    {
+                        issues.Add(new Dictionary<string, object>
+                        {
+                            { "table", ioDefinition.WireName },
+                            { "dbf_file", plan.Loaded.ActualFileName },
+                            { "key", KeyDictionary(ioDefinition, plan.Target) },
+                            { "field", "NUMBER" },
+                            { "message", "Field 'NUMBER' value '" + explicitNumber.Value.ToString(CultureInfo.InvariantCulture)
+                                + "' is already used by IO Device '" + FieldString(record.Values, "NAME") + "'." }
+                        });
+                        break;
+                    }
+                }
+            }
+
+            return issues;
+        }
+
+        private void ClassifyIoDevicePlan(
+            IoDevicePlan plan,
+            List<DbfRecord> matches,
+            string presetName,
+            List<object> conflicts,
+            List<object> conflictIssues)
+        {
+            if (matches.Count > 1)
+            {
+                Dictionary<string, object> duplicateEntry = new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", KeyDictionary(plan.Definition, plan.Target) },
+                    { "fields", new List<object>() },
+                    { "duplicate_count", matches.Count },
+                    { "record_indexes", matches.Select(r => (object)r.Index).ToList() },
+                    { "message", "Table 'io_device' already contains duplicate live records for this identity key; provisioning is ambiguous and was refused." }
+                };
+                conflicts.Add(duplicateEntry);
+                conflictIssues.Add(new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", duplicateEntry["key"] },
+                    { "field", plan.Definition.IdentityKeyFields[0] },
+                    { "message", (string)duplicateEntry["message"] }
+                });
+                return;
+            }
+
+            plan.Existing = matches.Count == 1 ? matches[0] : null;
+            if (plan.Existing == null)
+            {
+                return;
+            }
+
+            List<object> fieldConflicts = new List<object>();
+            foreach (KeyValuePair<string, object> ensured in plan.Ensured)
+            {
+                string actual = FieldString(plan.Existing.Values, ensured.Key);
+                string expected = TopologyToolArguments.Stringify(ensured.Value).Trim();
+                if (!ValuesEqual(actual, expected))
+                {
+                    fieldConflicts.Add(new Dictionary<string, object>
+                    {
+                        { "field", ensured.Key },
+                        { "expected", expected },
+                        { "actual", actual },
+                        { "message", "Field '" + ensured.Key + "' on 'io_device' record '" + FieldString(plan.Target, "NAME")
+                            + "' is '" + actual + "' but " + presetName + " provisioning requires '" + expected + "'." }
+                    });
+                }
+            }
+
+            if (fieldConflicts.Count > 0)
+            {
+                Dictionary<string, object> key = KeyDictionary(plan.Definition, plan.Existing.Values);
+                conflicts.Add(new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", key },
+                    { "fields", fieldConflicts },
+                    { "message", "Existing 'io_device' record differs from the " + presetName + " provisioning values; the whole batch was refused." }
+                });
+                foreach (Dictionary<string, object> fieldConflict in fieldConflicts.Cast<Dictionary<string, object>>())
+                {
+                    conflictIssues.Add(new Dictionary<string, object>
+                    {
+                        { "table", plan.Definition.WireName },
+                        { "dbf_file", plan.Loaded.ActualFileName },
+                        { "key", key },
+                        { "field", fieldConflict["field"] },
+                        { "message", (string)fieldConflict["message"] }
+                    });
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
         // Validation of a merged upsert row
         // ------------------------------------------------------------------
 
@@ -1166,9 +1842,23 @@ namespace CitechMcp.Core.Topology
                     RequireReference(
                         issues, merged, "SERVER", scan, DomainTable.Computer,
                         KeyOf(DomainTable.Computer, "NAME", FieldString(merged, "SERVER")), required: true);
-                    RequireReference(
-                        issues, merged, "PORT", scan, DomainTable.Port,
-                        KeyOf(DomainTable.Port, "SERVER", FieldString(merged, "SERVER"), "NAME", FieldString(merged, "PORT")), required: true);
+                    // MEMORY-mode exemption (narrowly scoped): a device with
+                    // MEMORY=TRUE and a blank PORT is a boardless/portless
+                    // memory device and needs no Port reference (installed
+                    // help, Add an I/O Device: with Memory=TRUE "the Port
+                    // Name and Address fields can be left blank"); a
+                    // non-blank PORT is still validated, and SERVER above
+                    // is always required, so the grandfathered fixture rows
+                    // whose SERVER=IOServer names no Computer still fail.
+                    string portValue = FieldString(merged, "PORT");
+                    bool memoryMode = ValuesEqual(FieldString(merged, "MEMORY"), "TRUE");
+                    if (!(memoryMode && portValue.Length == 0))
+                    {
+                        RequireReference(
+                            issues, merged, "PORT", scan, DomainTable.Port,
+                            KeyOf(DomainTable.Port, "SERVER", FieldString(merged, "SERVER"), "NAME", FieldString(merged, "PORT")), required: true);
+                    }
+
                     break;
                 case DomainTable.AlarmServer:
                 case DomainTable.TrendServer:

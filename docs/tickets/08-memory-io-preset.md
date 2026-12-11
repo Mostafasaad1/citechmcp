@@ -6,8 +6,8 @@
 **Blocked by:** #7  
 **Status:** ready-for-agent
 
-- [ ] Board, Port, and IO Device names are explicit parameters; missing required names fail validation listing what is missing
-- [ ] Preset field values match the researched 2018 R2 driver definitions captured as versioned fixtures
-- [ ] Raw override parameters (driver/protocol/special options/address) win over preset values
-- [ ] Existing identical Board/Port rows are reused; conflicting same-name rows fail the batch
-- [ ] The result returns the created/reused chain references a Variable Tag needs
+- [x] Board, Port, and IO Device names are explicit parameters; missing required names fail validation listing what is missing
+- [x] Preset field values match the researched 2018 R2 driver definitions captured as versioned fixtures
+- [x] Raw override parameters (driver/protocol/special options/address) win over preset values
+- [x] Existing identical Board/Port rows are reused; conflicting same-name rows fail the batch
+- [x] The result returns the created/reused chain references a Variable Tag needs
