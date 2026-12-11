@@ -566,13 +566,19 @@ namespace CitechMcp.Tests
             Assert.Contains(issues, i => string.Equals(Convert.ToString(i["field"]), "io_device_name", StringComparison.Ordinal));
             Assert.Contains(issues, i => string.Equals(Convert.ToString(i["field"]), "computer_name", StringComparison.Ordinal));
 
-            ToolResult unknownPreset = Provision(Args("preset", "modbus_tcp"));
+            // Ticket #9 registered modbus_tcp/opc, so the unknown-preset
+            // example now uses a name that is still not registered; the
+            // allowed list now carries all three presets.
+            ToolResult unknownPreset = Provision(Args("preset", "no_such_preset"));
             Assert.False(unknownPreset.Ok);
             Assert.Equal(ToolErrorCode.ValidationFailed, unknownPreset.Error.Code);
             Dictionary<string, object> details = ErrorDetailsOf(unknownPreset);
             Assert.Contains(IssuesOf(details), i =>
                 string.Equals(Convert.ToString(i["field"]), "preset", StringComparison.Ordinal));
-            Assert.Contains("memory_disk", ListOf(details, "allowed_presets").Select(v => (string)v).ToList());
+            List<string> allowedPresets = ListOf(details, "allowed_presets").Select(v => (string)v).ToList();
+            Assert.Contains("memory_disk", allowedPresets);
+            Assert.Contains("modbus_tcp", allowedPresets);
+            Assert.Contains("opc", allowedPresets);
         }
 
         [Fact]

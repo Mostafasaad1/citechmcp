@@ -52,8 +52,15 @@ namespace CitechMcp.Core.Topology
     /// <summary>
     /// Frozen preset registry for <c>provision_io_device</c>. Values are
     /// researched from the installed Citect SCADA 2018 R2 definitions and
-    /// fixtures (see the <c>memory_disk</c> entry); later tickets add
-    /// Modbus/OPC entries here without changing the provisioning service.
+    /// fixtures; see the per-entry evidence comments and
+    /// <c>tests\CitechMcp.Tests\Fixtures\io-device-presets-evidence.txt</c>.
+    /// Only portable frozen values live in a preset dictionary: identity
+    /// keys (SERVER, NAME), the Port-to-Board and IO Device-to-Port links,
+    /// and NUMBER are computed by the provisioning service. Fields absent
+    /// from a preset dictionary are written blank on creation and are not
+    /// conflict-checked on reuse (mirroring the ensured-vs-creation-only
+    /// split of ticket #7); preset fields plus explicit overrides are the
+    /// ensured (conflict-checked) set.
     /// </summary>
     public static class IoDevicePresetCatalog
     {
@@ -103,6 +110,159 @@ namespace CitechMcp.Core.Topology
                             { "ADDR", string.Empty },
                             { "MEMORY", "TRUE" },
                             { "PERSIST", "TRUE" }
+                        })
+                },
+                {
+                    "modbus_tcp",
+                    new IoDevicePresetDefinition(
+                        "modbus_tcp",
+                        requiresBoardPortChain: true,
+                        boardFields: new Dictionary<string, object>
+                        {
+                            // TCPIP board: Bin\EXPRBRD.DBF row TCPIP
+                            // (TYPE=TCPIP, ADDR=0, rest blank) is the board
+                            // row the Express Communications Wizard applies
+                            // to every Modbus/TCP device (Bin\EXPRWIZ.DBF:
+                            // COMM='Modbus/TCP (Ethernet)', BOARD=TCPIP).
+                            // Installed help "Using Ethernet"
+                            // (Using_a_Ethernet_Card.htm): "Check that the
+                            // Boards configuration has TCP/IP as the Type,
+                            // and the Address set to 0. The I/O Port,
+                            // Interrupt and Special Opt can be left blank."
+                            // Bin\HELP.DBF lists TCPIP under BOARDTYPE.
+                            { "TYPE", "TCPIP" },
+                            { "ADDR", "0" }
+                        },
+                        portFields: new Dictionary<string, object>
+                        {
+                            // No frozen positive Port fields: for a TCPIP
+                            // board the destination IP/port live in the
+                            // Port Special Opt field ("-Ia -Pn -T", help
+                            // Using_a_Ethernet_Card.htm and
+                            // TCPIP_driver_special_options_reference.html),
+                            // which is deployment-specific, so callers set
+                            // it through port_overrides (OPTIONS). Serial
+                            // fields (PORT, BAUD_RATE, DATA_BITS, STOP_BITS,
+                            // PARITY) stay blank, as "Leave other fields
+                            // blank" prescribes for Ethernet ports. The
+                            // BOARD link field is computed from board_name.
+                            { "OPTIONS", string.Empty }
+                        },
+                        unitFields: new Dictionary<string, object>
+                        {
+                            // Modbus over Ethernet TCP/IP is the MODNET
+                            // driver, not the serial MODBUS driver:
+                            // Bin\DriverReadMe\readme_MODBUS.html states
+                            // "The MODBUS driver should be used for Modbus
+                            // communication via RS232. To use Modbus over
+                            // Ethernet TCP/IP, please search for the
+                            // CitectSCADA driver called MODNET."
+                            // Bin\EXPRWIZ.DBF generic row (Industry
+                            // Standard Protocols, PROTOCOLID=1495,
+                            // COMM='Modbus/TCP (Ethernet)', PROTOCOL=MODNET,
+                            // BOARD=TCPIP, ADDRESS blank) freezes
+                            // PROTOCOL/PROTOCOLID; Bin\PROTDIR.DBF maps TAG
+                            // MODNET to file MODNET_1_1. MODE=Primary is
+                            // the Bin\SUNITS.DBF form default (PRIMARY) and
+                            // the documented default startup mode
+                            // (Add_an_IO_Device.html, Primary). ADDR is
+                            // blank: the TCP rows of EXPRWIZ.DBF carry no
+                            // unit ADDRESS (the IP address lives in Port
+                            // OPTIONS); a slave/unit id is deployment
+                            // specific and reachable through
+                            // unit_overrides (ADDR). PORT is computed from
+                            // port_name. Ambiguity: model-specific variants
+                            // MODNET20 (EXPRWIZ PROTOCOLID 203/1484...)
+                            // and MODNET30 (1478...) exist; the generic
+                            // MODNET/1495 row is the documented-default
+                            // pick, switchable through unit_overrides.
+                            // The remote TCP port is NOT frozen: install
+                            // text documents only the generic TCPIP -Pn
+                            // default (2222, Using_a_Ethernet_Card.htm);
+                            // MODNET.chm could not be read on this machine
+                            // (hh.exe decompile yields nothing), so no
+                            // Modbus-specific port (e.g. 502) is asserted
+                            // from install evidence - callers put the full
+                            // "-I<ip> -P<n> -T" string in port_overrides.
+                            { "PROTOCOL", "MODNET" },
+                            { "PROTOCOLID", "1495" },
+                            { "MODE", "Primary" },
+                            { "ADDR", string.Empty }
+                        })
+                },
+                {
+                    "opc",
+                    new IoDevicePresetDefinition(
+                        "opc",
+                        requiresBoardPortChain: true,
+                        boardFields: new Dictionary<string, object>
+                        {
+                            // OFSOPC board: Bin\EXPRBRD.DBF row OFSOPC
+                            // (TYPE=OFSOPC, ADDR=0, rest blank);
+                            // Bin\HELP.DBF lists OFSOPC under BOARDTYPE;
+                            // Bin\EXPRWIZ.DBF PROTOCOLID 1396 row
+                            // (Schneider-Electric OPC Factory Server,
+                            // COMM=OFSOPC) specifies BOARD=OFSOPC. The
+                            // generic OPC DA Client board (TYPE=OPC,
+                            // EXPRBRD row OPC, EXPRWIZ PROTOCOLID
+                            // 204/1252/1401) is the documented
+                            // alternative reachable through
+                            // board_overrides (TYPE=OPC).
+                            { "TYPE", "OFSOPC" },
+                            { "ADDR", "0" }
+                        },
+                        portFields: new Dictionary<string, object>
+                        {
+                            // No frozen positive Port fields for the OPC
+                            // board driver (EXPRBRD OPC/OFSOPC rows carry
+                            // no Port/OPTIONS values; Bin\SPORTS.DBF form
+                            // defaults are serial-oriented). OPTIONS is
+                            // frozen blank here so a wizard-created port
+                            // carrying driver options conflicts loudly
+                            // instead of being silently adopted; serial
+                            // fields stay blank on creation. The BOARD
+                            // link field is computed from board_name.
+                            { "OPTIONS", string.Empty }
+                        },
+                        unitFields: new Dictionary<string, object>
+                        {
+                            // OFSOPC is Schneider's OPC Factory Server
+                            // client driver (Bin\DriverReadMe\
+                            // readme_OFSOPC.html: "A special OPC Driver
+                            // specifically designed to talk to the OPC
+                            // Factory Server (OFS)"; the generic OPC
+                            // driver "will continue to be offered for
+                            // use with a broad range of OPC Servers").
+                            // PROTOCOLID 1396 is the installed default:
+                            // Config\citect.ini [CTEDIT]
+                            // DefaultProtocolID=1396, and the
+                            // EXPRWIZ.DBF row for 1396 froze
+                            // PROTOCOL=OFSOPC / BOARD=OFSOPC. The shipped
+                            // Example/ExampleSA fixture units use exactly
+                            // PROTOCOL=OFSOPC + PROTOCOLID=1396 (Example:
+                            // Internal, EnergyDev, RawMilk, Mixer;
+                            // ExampleSA: PLC, LOCAL, EnergyDev).
+                            // DRIVERID=OFS is the ExampleSA unit pattern
+                            // (the Example project's older CONNSTRING=OFS
+                            // rows are the pre-DRIVERID spelling; frozen
+                            // as DRIVERID). MODE=Primary matches the
+                            // ExampleSA OFSOPC rows and the SUNITS default.
+                            // ADDR is blank: EXPRWIZ.DBF ADDRESS for 1396
+                            // is the wizard placeholder
+                            // 'Enter_PLC_Alias_here', i.e. a caller-specific
+                            // PLC alias supplied through unit_overrides
+                            // (ADDR), not a freezable value. MEMORY/PERSIST
+                            // are deliberately absent: every fixture OFSOPC
+                            // row is a MEMORY=TRUE emulation (boardless by
+                            // the memory exemption); a real OFSOPC device
+                            // leaves MEMORY blank (FALSE default, see
+                            // Add_an_IO_Device.html). PORT is computed
+                            // from port_name.
+                            { "PROTOCOL", "OFSOPC" },
+                            { "PROTOCOLID", "1396" },
+                            { "DRIVERID", "OFS" },
+                            { "MODE", "Primary" },
+                            { "ADDR", string.Empty }
                         })
                 }
             };

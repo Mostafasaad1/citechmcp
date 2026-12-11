@@ -1,0 +1,181 @@
+Ticket #9 research evidence: modbus_tcp and opc IO presets
+=============================================================
+Captured 2026-12-11 from the installed Citect SCADA 2018 R2 on this
+machine (read-only). Install root:
+  D:\Program Files (x86)\AVEVA\Citect SCADA 2018 R2\Bin
+Config root:
+  D:\ProgramData\AVEVA\Citect SCADA 2018 R2\Config
+User projects scanned read-only: Example, ExampleSA, qq, System and the
+shipped Include projects. Every boards/ports table on this machine is
+empty (0 live rows in all projects), so no real Board/Port example
+exists here; the only live unit rows are MEMORY=TRUE emulations in
+Example (24 rows) and ExampleSA (5 rows). Evidence therefore comes from
+the install's wizard/driver definition tables, the HTML help, the
+driver readmes, citect.ini, and those fixture unit rows.
+
+Fixtures frozen by tests\CitechMcp.Tests\ChainedIoDeviceProvisionTests.cs
+are the values below. Fields absent from a preset dictionary are written
+blank on creation and are not conflict-checked on reuse.
+
+preset modbus_tcp (RequiresBoardPortChain=true)
+------------------------------------------------
+Verdict: chained Board -> Port -> IO Device.
+
+Board (boards.DBF), SERVER=computer_name, NAME=board_name (computed):
+  TYPE=TCPIP  Bin\EXPRBRD.DBF row "TCPIP" (TYPE=TCPIP, ADDR=0, rest
+              blank); Bin\EXPRWIZ.DBF: every COMM="Modbus/TCP (Ethernet)"
+              row has BOARD=TCPIP; Bin\HELP.DBF lists TCPIP in BOARDTYPE;
+              help Using_a_Ethernet_Card.htm: "Check that the Boards
+              configuration has TCP/IP as the Type, and the Address set
+              to 0. The I/O Port, Interrupt and Special Opt can be left
+              blank."
+  ADDR=0      Same EXPRBRD row and Using Ethernet help as above.
+
+Port (ports.DBF), SERVER=computer_name, NAME=port_name,
+BOARD=board_name (computed):
+  OPTIONS=""  Destination IP/port for a TCPIP port live in the Port
+              Special Opt field, format "-Ia -Pn -T" (help
+              Using_a_Ethernet_Card.htm; TCPIP_driver_special_options_
+              reference.html: -Ia remote IP, -Pn remote port, -T TCP).
+              That string is deployment-specific (it contains the device
+              IP), so the preset freezes it blank and callers supply it
+              via port_overrides {"OPTIONS":"-I<ip> -P<n> -T"}.
+  (serial fields PORT/BAUD_RATE/DATA_BITS/STOP_BITS/PARITY blank on
+   creation, not ensured: "Leave other fields blank" for Ethernet ports,
+   Using_a_Ethernet_Card.htm; Bin\SPORTS.DBF form fields are the serial
+   defaults BAUD 9600/DATA 8/STOP 1/PARITY 0 and do not apply to TCPIP.)
+
+IO Device (units.DBF), SERVER=computer_name, NAME=io_device_name,
+PORT=port_name, NUMBER computed (computed):
+  PROTOCOL=MODNET      Bin\EXPRWIZ.DBF generic row PROTOCOLID=1495
+                       (Industry Standard Protocols, COMM="Modbus/TCP
+                       (Ethernet)", PROTOCOL=MODNET, BOARD=TCPIP);
+                       Bin\PROTDIR.DBF TAG MODNET -> FILE MODNET_1_1;
+                       Bin\DriverReadMe\readme_MODBUS.html: "The MODBUS
+                       driver should be used for Modbus communication via
+                       RS232. To use Modbus over Ethernet TCP/IP, please
+                       search for the CitectSCADA driver called MODNET."
+  PROTOCOLID=1495      Same EXPRWIZ generic row as above.
+  MODE=Primary         Bin\SUNITS.DBF form default MODE=PRIMARY; help
+                       Add_an_IO_Device.html: Primary is the default
+                       startup mode if no mode is specified.
+  ADDR=""              EXPRWIZ Modbus/TCP rows carry no unit ADDRESS
+                       (blank); the TCPIP address (device IP) is collected
+                       separately by the Device Communications Wizard
+                       (Device_Communications_Wizard_-_TCPIP_address.html)
+                       and stored in Port OPTIONS. A slave/unit id, if
+                       wanted, goes through unit_overrides ADDR.
+  DRIVERID/CONNSTRING/MEMORY/PERSIST blank on creation, not ensured:
+                       no MODNET pattern exists in any installed table or
+                       fixture row.
+
+Ambiguities (flagged, documented-default pick made):
+  A1. Model-specific Modbus/TCP variants exist in EXPRWIZ.DBF:
+      MODNET20 (PROTOCOLID 203 Quantum, 1484/1490/1494...) and MODNET30
+      (PROTOCOLID 1478 M340, 1582 M580...). The generic MODNET/1495
+      Industry Standard row was picked; variants are reachable through
+      unit_overrides PROTOCOL/PROTOCOLID.
+  A2. Remote TCP port number NOT frozen. Install text documents only the
+      generic TCPIP driver default of 2222 for -Pn when omitted
+      (Using_a_Ethernet_Card.htm: "Use this option only if you want to
+      override the default of 2222"). MODNET.chm/TCPIP driver help could
+      not be read on this machine (hh.exe -decompile produces no output),
+      and no searchable install text states a Modbus-specific port, so no
+      port number (e.g. 502) is asserted from install evidence. Callers
+      set the full OPTIONS string, including -P<n>, via port_overrides.
+  A3. Unit ADDR blank vs "1": serial Modbus rows in EXPRWIZ.DBF use
+      ADDRESS=1 (slave id), TCP rows use blank. Blank picked per A2/TCP
+      rows; set ADDR through unit_overrides if a slave id is required.
+
+preset opc (RequiresBoardPortChain=true)  [OFSOPC model]
+---------------------------------------------------------
+Verdict: chained Board -> Port -> IO Device. NOT boardless.
+Evidence for a chain: Bin\HELP.DBF lists OFSOPC (and OPC, OPCLX, OPCUA)
+in BOARDTYPE; Bin\EXPRBRD.DBF has board rows OFSOPC/TYPE=OFSOPC/ADDR=0
+and OPC/TYPE=OPC/ADDR=0; Bin\EXPRWIZ.DBF specifies BOARD=OFSOPC
+(PROTOCOLID 1396 row) and BOARD=OPC (generic OPC DA rows). Help
+Configure_IO_Device_Communications.html prescribes server -> board ->
+port -> IO device for every device, and Add_a_Board.html notes the
+Board concept is logical even where no physical board exists ("it may
+be software"). The only boardless OFSOPC rows on this machine are
+MEMORY=TRUE emulations (below), which use the memory exemption, not an
+OPC driver model.
+
+Board (boards.DBF), SERVER=computer_name, NAME=board_name (computed):
+  TYPE=OFSOPC  Bin\EXPRBRD.DBF row OFSOPC (TYPE=OFSOPC, ADDR=0);
+               EXPRWIZ PROTOCOLID 1396 row BOARD=OFSOPC; HELP.DBF
+               BOARDTYPE OFSOPC.
+  ADDR=0       Same EXPRBRD row.
+
+Port (ports.DBF), SERVER=computer_name, NAME=port_name,
+BOARD=board_name (computed):
+  OPTIONS=""   EXPRBRD OFSOPC/OPC rows carry no Port/OPTIONS values;
+               no port special options are documented for the OPC board
+               drivers in the searchable install text. Frozen blank so a
+               hand-tuned port conflicts loudly instead of being silently
+               adopted; serial fields blank on creation.
+
+IO Device (units.DBF), SERVER=computer_name, NAME=io_device_name,
+PORT=port_name, NUMBER computed (computed):
+  PROTOCOL=OFSOPC      Bin\EXPRWIZ.DBF PROTOCOLID=1396 row
+                       (Schneider-Electric, OPC Factory Server,
+                       COMM=OFSOPC, PROTOCOL=OFSOPC, BOARD=OFSOPC);
+                       Bin\DriverReadMe\readme_OFSOPC.html ("A special
+                       OPC Driver specifically designed to talk to the
+                       OPC Factory Server (OFS)"); fixture units below.
+  PROTOCOLID=1396      Config\citect.ini [CTEDIT] DefaultProtocolID=1396
+                       (the installed documented default); EXPRWIZ 1396
+                       row; Example fixture units Internal/EnergyDev/
+                       RawMilk/Mixer PROTOCOLID=1396; ExampleSA units
+                       PLC/LOCAL/EnergyDev PROTOCOLID=1396.
+  DRIVERID=OFS         ExampleSA fixture units (PLC, LOCAL, EnergyDev):
+                       PROTOCOL=OFSOPC, PROTOCOLID=1396, DRIVERID=OFS,
+                       MODE=Primary. (Example's older RawMilk/Mixer rows
+                       spell the same value CONNSTRING=OFS; DRIVERID is
+                       the current-schema field, frozen here.)
+  MODE=Primary         ExampleSA OFSOPC rows; SUNITS default.
+  ADDR=""              EXPRWIZ 1396 ADDRESS is the wizard placeholder
+                       "Enter_PLC_Alias_here" - a caller-specific PLC
+                       alias, supplied through unit_overrides ADDR, not a
+                       freezable value. Frozen blank, never the literal
+                       placeholder.
+  MEMORY/PERSIST/CONNSTRING blank on creation, not ensured. Every
+                       fixture OFSOPC row is MEMORY=TRUE (an emulation
+                       with blank PORT/ADDR); a real OFSOPC device must
+                       not freeze MEMORY=TRUE. Default is FALSE
+                       (Add_an_IO_Device.html, Memory property).
+
+Ambiguities (flagged, documented-default pick made):
+  B1. Generic OPC DA Client is the documented alternative model:
+      PROTOCOL=OPC, board TYPE=OPC (EXPRBRD), EXPRWIZ PROTOCOLID 204
+      (OPC Foundation) / 1252 (Industry Standard Protocols) / 1401
+      (Microsoft), ADDRESS placeholder "Enter_OPC_SERVER_APP_ID_here";
+      Bin\DriverReadMe\readme_OPC.html describes it as the broad-range
+      OPC v1.0/v2.0 client. OFSOPC/1396 was picked because it is this
+      install's documented default (citect.ini DefaultProtocolID=1396)
+      and the model of every shipped fixture OPC unit. Generic OPC is
+      reachable through overrides (board TYPE=OPC; unit PROTOCOL=OPC,
+      PROTOCOLID=204|1252|1401, DRIVERID="").
+  B2. DRIVERID=OFS vs CONNSTRING=OFS across Example vs ExampleSA
+      fixtures (see above); DRIVERID picked, CONNSTRING left blank.
+  B3. PLC alias ADDRESS cannot be frozen from install defaults (only the
+      wizard placeholder exists); blank + unit_overrides ADDR.
+
+Cross-checks performed (all read-only):
+  - Bin\HELP.DBF parsed with a throwaway dBASE reader: BOARDTYPE rows
+    include TCPIP, OPC, OFSOPC (no MODBUS/MODNET board type - MODNET is
+    a protocol on the TCPIP board); PROTOCOL rows include the
+    MODBUS/MODNET/OPC families.
+  - Config\drvtype.DBF (tag-import drivers) lists OPC, OFSviaOPC, OPCUA;
+    not used for unit PROTOCOL (import/driverid there is CiTrans).
+  - Bin\PROTDIR.DBF: MODNET->MODNET_1_1, OPC->OPC, OFSOPC->OFSOPC
+    protocol register-template files (those per-driver .DBF files in Bin
+    hold address templates, not Board/Port defaults).
+  - Bin\SPORTS.DBF / SBOARDS.DBF / SUNITS.DBF are the generic Topology
+    form-schema definitions (defaults quoted above).
+  - MODBUS.chm, MODNET.chm, OPC.chm, OFSOPC.chm exist in Bin; CHM bodies
+    are LZX-compressed and hh.exe -decompile yields no output on this
+    machine, so CHM topic bodies were not used as evidence (only topic
+    filenames inside the CHM directory strings were noted).
+  - All user projects' boards/ports tables scanned: 0 rows everywhere;
+    units rows are the Example/ExampleSA MEMORY=TRUE sets quoted above.

@@ -6,8 +6,8 @@
 **Blocked by:** #8  
 **Status:** ready-for-agent
 
-- [ ] Modbus TCP preset creates a Topology-valid Board/Port/**IO Device** chain from researched, fixture-frozen values
-- [ ] OPC preset likewise creates a valid chain from researched, fixture-frozen values
-- [ ] Raw overrides keep winning over preset values on both presets
-- [ ] A fully-raw invocation with no preset works for an unpreset driver
-- [ ] Preset values are covered by tests asserting the exact stored fields
+- [x] Modbus TCP preset creates a Topology-valid Board/Port/**IO Device** chain from researched, fixture-frozen values
+- [x] OPC preset likewise creates a valid chain from researched, fixture-frozen values
+- [x] Raw overrides keep winning over preset values on both presets
+- [x] A fully-raw invocation with no preset works for an unpreset driver
+- [x] Preset values are covered by tests asserting the exact stored fields
