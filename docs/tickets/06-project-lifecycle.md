@@ -6,10 +6,10 @@
 **Blocked by:** #5  
 **Status:** ready-for-agent
 
-- [ ] `list_projects` marks shipped-name and `*_Include` Projects as system/read-only via the frozen classifier and reports classifier hits
-- [ ] `inspect_project` returns the recursive Include chain with broken or circular links flagged; the walk never hangs
-- [ ] `create_project` with no starter named uses the installed default starter, failing with the available-starter list if it is absent; explicit installed or custom `.ctz`/folder starters work
-- [ ] Destination is always the resolver-derived User-root/Project-name path; duplicate names or paths fail, and a failed registration cleans up the just-cloned directory
-- [ ] Registration is a guarded DBF write (lockout, backup, atomic swap, invalidation)
-- [ ] `set_project_includes` replaces the user Include list atomically, rejecting cycles and missing targets; reads still flag pre-existing broken chains
+- [x] `list_projects` marks shipped-name and `*_Include` Projects as system/read-only via the frozen classifier and reports classifier hits
+- [x] `inspect_project` returns the recursive Include chain with broken or circular links flagged; the walk never hangs
+- [x] `create_project` with no starter named uses the installed default starter, failing with the available-starter list if it is absent; explicit installed or custom `.ctz`/folder starters work
+- [x] Destination is always the resolver-derived User-root/Project-name path; duplicate names or paths fail, and a failed registration cleans up the just-cloned directory
+- [x] Registration is a guarded DBF write (lockout, backup, atomic swap, invalidation)
+- [x] `set_project_includes` replaces the user Include list atomically, rejecting cycles and missing targets; reads still flag pre-existing broken chains
 - [ ] A live-category smoke creates a disposable Project on this install

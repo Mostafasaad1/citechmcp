@@ -43,6 +43,10 @@ namespace CitechMcp.Server
 
             ToolRegistry registry = new ToolRegistry();
             registry.Register(DiagnoseEnvironmentTool.CreateDefinition());
+            registry.Register(ListProjectsTool.CreateDefinition());
+            registry.Register(InspectProjectTool.CreateDefinition());
+            registry.Register(CreateProjectTool.CreateDefinition());
+            registry.Register(SetProjectIncludesTool.CreateDefinition());
             registry.Register(DescribeTableTool.CreateDefinition());
             registry.Register(ListRecordsTool.CreateDefinition());
             registry.Register(UpsertRecordTool.CreateDefinition());

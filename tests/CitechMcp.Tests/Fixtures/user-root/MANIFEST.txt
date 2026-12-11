@@ -1,0 +1,47 @@
+CitechMCP user-root fixture manifest (Ticket #6: Project lifecycle & Includes)
+================================================================================
+
+Source root:   D:\ProgramData\AVEVA\Citect SCADA 2018 R2\User
+Capture date:  2026-12-11
+Captured by:   Ticket #6 fixture capture. Files were copied read-only from the
+               installed User root. Tests must copy this fixture to a
+               temporary User root per test and mutate only the copies.
+               NEVER write to the real User root or any real Project.
+
+Captured files (byte-for-byte copies; SHA-256 verified against sources)
+------------------------------------------------------------------------
+MASTER.DBF                8760 bytes, 13 live rows. Fields NAME(64,C),
+                          TITLE(254,C), PATH(240,C), MAJOR_VER(4,C),
+                          MINOR_VER(4,C), DATE(20,C), TIME(20,C),
+                          PRIVILEGE(32,C), STATUS(10,C). System rows carry
+                          MAJOR_VER/MINOR_VER "0000" and DATE like
+                          "10 Dec 2026" / TIME "19:33"; user rows Example /
+                          ExampleSA have blank versions/date/time; qq has
+                          MINOR_VER "0001". Every PATH ends with a
+                          trailing backslash.
+Example\INCLUDE.DBF        325 bytes, 2 rows: SxW_Style_Include,
+                          Library_Equipment. Fields NAME(64,C), COMMENT(48,C).
+System\INCLUDE.DBF          98 bytes, 0 rows (empty Include table).
+Tab_Style_Include\INCLUDE.DBF   212 bytes, 1 row: Library_Controls
+                          (COMMENT "Included project for common GUI controls").
+SA_Include\INCLUDE.DBF     324 bytes, 2 rows: Include, SA_Controls.
+
+Scrubbing / adaptation notes
+----------------------------
+- No bytes were scrubbed. Contents are vendor demo configuration.
+- The captured MASTER.DBF PATH values still point at the real install
+  (D:\ProgramData\...). Tests copy MASTER.DBF into a temp User root and
+  rewrite PATH (and any extra rows) in the temp copy through the Core DBF
+  engine before dispatching tools; project directories in temp are created
+  per test with INCLUDE.DBF tables copied from this fixture or crafted
+  with the same NAME(64)/COMMENT(48) schema.
+- Starter .ctz evidence (2026-12-11, read-only probes): *.ctz files in
+  <dataRoot>\Starter are plain ZIP archives (local-file-header signature
+  50 4B 03 04). Tab_Style_1_HD1080_titlebar.ctz has 174 entries (86 .DBF
+  files at the archive root, Dictionary/*.txt, CustFiles.zip,
+  PROJECT.CIT) including include.DBF with one row Tab_Style_Include.
+  A trial extraction into a temp directory produced a Project-shaped
+  folder. CtBack32.exe exists in the install Bin ("Backup Tool" 8.20)
+  but invoking it with /? launched a GUI with no console output and did
+  not exit within 8 s, so ticket #6 clones .ctz archives by ZIP
+  extraction instead of automating CtBack32.
