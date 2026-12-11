@@ -6,9 +6,9 @@
 **Blocked by:** None (can start immediately)  
 **Status:** ready-for-agent
 
-- [ ] Solution builds as x86 .NET Framework 4.8 using a provisioned .NET 8 SDK with .NET Framework reference assemblies
-- [ ] `ICitectHostEnvironment` and `IGraphicsBuilderBridge` seams exist with fake implementations usable from tests
-- [ ] One tool registry (name, schema, handler) is the single source for tool listing metadata and dispatch
-- [ ] Success results use `{ok:true, data, warnings[]}` and failures use `{ok:false, error:{code, message, details}}`
-- [ ] Diagnostics go to stderr and a daily rolling log file; stdout is reserved for transport framing
-- [ ] xUnit suite runs green through the dispatch boundary against the placeholder tool
+- [x] Solution builds as x86 .NET Framework 4.8 using a provisioned .NET 8 SDK with .NET Framework reference assemblies
+- [x] `ICitectHostEnvironment` and `IGraphicsBuilderBridge` seams exist with fake implementations usable from tests
+- [x] One tool registry (name, schema, handler) is the single source for tool listing metadata and dispatch
+- [x] Success results use `{ok:true, data, warnings[]}` and failures use `{ok:false, error:{code, message, details}}`
+- [x] Diagnostics go to stderr and a daily rolling log file; stdout is reserved for transport framing
+- [x] xUnit suite runs green through the dispatch boundary against the placeholder tool
