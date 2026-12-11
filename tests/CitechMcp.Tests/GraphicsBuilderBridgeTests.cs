@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using CitechMcp.Core.Projects;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Server.GraphicsBuilder;
@@ -65,6 +66,71 @@ namespace CitechMcp.Tests
                 Assert.Equal("builder_project_mismatch", ex.Code.ToWireString());
                 Assert.Contains("Example", ex.Message);
             }
+        }
+
+        /// <summary>
+        /// Phase H tolerance: Builder reports the PROJECT.CIT internal
+        /// name, which for a pre-existing starter clone differs from
+        /// the registry/folder name. Attach must succeed on either
+        /// match (here: internal name only), without ProjectSelect.
+        /// </summary>
+        [Fact]
+        public void AttachSucceedsWhenSelectedMatchesProjectCitInternalName()
+        {
+            string directory = CreateProjectCitDirectory("InternalNameX");
+            try
+            {
+                _host.Projects["ProjX"] = directory;
+                _invoker.OnReturns("ProjectSelected", "InternalNameX");
+                using (GraphicsBuilderBridge bridge = CreateBridge())
+                {
+                    bridge.AttachOrLaunch("ProjX");
+
+                    Assert.True(bridge.SessionVerified);
+                    Assert.Equal(0, _invoker.CallCount("ProjectSelect"));
+                    Assert.True(bridge.VerifyActiveProject("ProjX"));
+                }
+            }
+            finally
+            {
+                DeleteDirectoryQuietly(directory);
+            }
+        }
+
+        [Fact]
+        public void AttachStillFailsWhenNeitherRegistryNorInternalNameMatches()
+        {
+            string directory = CreateProjectCitDirectory("InternalNameX");
+            try
+            {
+                _host.Projects["ProjX"] = directory;
+                _invoker.OnReturns("ProjectSelected", "OtherProj");
+                using (GraphicsBuilderBridge bridge = CreateBridge())
+                {
+                    ToolException ex = Assert.Throws<ToolException>(() => bridge.AttachOrLaunch("ProjX"));
+                    Assert.Equal("builder_project_mismatch", ex.Code.ToWireString());
+                }
+            }
+            finally
+            {
+                DeleteDirectoryQuietly(directory);
+            }
+        }
+
+        private static string CreateProjectCitDirectory(string internalName)
+        {
+            string directory = Path.Combine(
+                Path.GetTempPath(), "CitechMcpBridgeCitTests-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            File.WriteAllBytes(
+                Path.Combine(directory, ProjectCitReader.ProjectCitFileName),
+                TestCfbBuilder.BuildProjectCit(internalName));
+            return directory;
+        }
+
+        private static void DeleteDirectoryQuietly(string directory)
+        {
+            try { if (Directory.Exists(directory)) Directory.Delete(directory, true); } catch { }
         }
 
         [Fact]

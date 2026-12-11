@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using CitechMcp.Core.Dbf;
+using CitechMcp.Core.Projects;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Tests.Fakes;
@@ -315,7 +316,7 @@ namespace CitechMcp.Tests
             return File.ReadAllBytes(path);
         }
 
-        private string BuildSyntheticStarterCtz(string fileName)
+        private string BuildSyntheticStarterCtz(string fileName, bool includeProjectCit = true)
         {
             string starterDirectory = Path.Combine(_root, "Starters");
             Directory.CreateDirectory(starterDirectory);
@@ -330,7 +331,14 @@ namespace CitechMcp.Tests
                 }));
                 WriteZipEntry(archive, "cluster.DBF", File.ReadAllBytes(Path.Combine(minimalProject, "cluster.DBF")));
                 WriteZipEntry(archive, "computer.DBF", File.ReadAllBytes(Path.Combine(minimalProject, "computer.DBF")));
-                WriteZipEntry(archive, "PROJECT.CIT", Encoding.ASCII.GetBytes("synthetic starter"));
+                if (includeProjectCit)
+                {
+                    // Real-shaped compound file whose Name stream carries
+                    // the starter's built-in internal name (Phase H stamp).
+                    WriteZipEntry(
+                        archive, "PROJECT.CIT",
+                        TestCfbBuilder.BuildProjectCit("Tab_Style_1_HD1080_titlebar"));
+                }
             }
 
             return path;
@@ -347,6 +355,9 @@ namespace CitechMcp.Tests
             }));
             File.Copy(Path.Combine(minimalProject, "cluster.DBF"), Path.Combine(folder, "cluster.DBF"));
             File.Copy(Path.Combine(minimalProject, "computer.DBF"), Path.Combine(folder, "computer.DBF"));
+            File.WriteAllBytes(
+                Path.Combine(folder, "PROJECT.CIT"),
+                TestCfbBuilder.BuildProjectCit("Tab_Style_1_HD1080_titlebar"));
             return folder;
         }
 
@@ -633,6 +644,8 @@ namespace CitechMcp.Tests
             Assert.True(File.Exists(Path.Combine(destination, "cluster.DBF")));
             Assert.True(File.Exists(Path.Combine(destination, "computer.DBF")));
             Assert.True(File.Exists(Path.Combine(destination, "PROJECT.CIT")));
+            // Phase H: clone stamps PROJECT.CIT internal name to the new project.
+            Assert.Equal("NewProj", ProjectCitReader.TryReadInternalName(destination));
             List<Tuple<string, string>> includes = ReadIncludeRows(destination);
             Assert.Equal("Tab_Style_Include", Assert.Single(includes).Item1);
 
@@ -708,6 +721,7 @@ namespace CitechMcp.Tests
             Assert.Equal("folder", data["starter_kind"]);
             Assert.True(File.Exists(Path.Combine(ProjectDir("FromFolder"), "include.DBF")));
             Assert.True(File.Exists(Path.Combine(ProjectDir("FromFolder"), "computer.DBF")));
+            Assert.Equal("FromFolder", ProjectCitReader.TryReadInternalName(ProjectDir("FromFolder")));
         }
 
         [Fact]
@@ -881,6 +895,23 @@ namespace CitechMcp.Tests
             Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
             Assert.Equal("starter_clone_invalid", ErrorDetailsOf(result)["reason"]);
             Assert.False(Directory.Exists(ProjectDir("NoIncludeProj")));
+            Assert.Empty(Directory.GetDirectories(_userRoot, ".citechmcp-create-*"));
+        }
+
+        [Fact]
+        public void Create_StarterWithoutProjectCit_FailsCloneInvalidNoDestination()
+        {
+            // Phase H: a clone without a stampable PROJECT.CIT (here:
+            // absent entirely) fails the same starter_clone_invalid
+            // sanity check before registration, leaving no destination.
+            string ctzPath = BuildSyntheticStarterCtz("NoCitStarter.ctz", includeProjectCit: false);
+
+            ToolResult result = Call("create_project",
+                Args("project_name", "NoCitProj", "starter_name", ctzPath));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+            Assert.Equal("starter_clone_invalid", ErrorDetailsOf(result)["reason"]);
+            Assert.False(Directory.Exists(ProjectDir("NoCitProj")));
             Assert.Empty(Directory.GetDirectories(_userRoot, ".citechmcp-create-*"));
         }
 

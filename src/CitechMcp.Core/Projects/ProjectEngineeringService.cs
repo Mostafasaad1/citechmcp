@@ -263,6 +263,7 @@ namespace CitechMcp.Core.Projects
                 {
                     CloneStarter(starter, stagingDirectory);
                     ValidateClonedStarter(stagingDirectory, starter);
+                    StampClonedProjectCit(stagingDirectory, projectName, starter);
 
                     if (Directory.Exists(destination) || File.Exists(destination))
                     {
@@ -1559,6 +1560,75 @@ namespace CitechMcp.Core.Projects
                 catch (DbfFormatException ex)
                 {
                     failure = "The cloned Starter Project INCLUDE.DBF is not a readable dBASE III file: " + ex.Message;
+                }
+            }
+
+            if (failure != null)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Cloned Starter Project failed sanity checks and was not installed: " + failure,
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "starter_name", starter.Name },
+                        { "starter_path", starter.FullPath },
+                        { "reason", "starter_clone_invalid" },
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(failure, "starter_name")) }
+                    }));
+            }
+        }
+
+        /// <summary>
+        /// Stamp the cloned project's PROJECT.CIT internal name to the
+        /// new project name (ticket #17 Phase H). A starter clone
+        /// keeps the starter's built-in internal name (e.g.
+        /// `Tab_Style_1_HD1080_titlebar`), which Graphics Builder
+        /// reports via `ProjectSelected`; without stamping, bridge
+        /// verification mismatches every clone not named after its
+        /// starter. Only a readable PROJECT.CIT with a non-empty
+        /// `Name` stream is stamped (byte-preserving except the name
+        /// bytes + stream size field); anything else — missing file,
+        /// missing/empty/unreadable Name stream, name too long for
+        /// the slot — fails as `starter_clone_invalid` with the same
+        /// rollback shape as the other clone sanity checks. The
+        /// stamped file is read back and verified before proceeding.
+        /// </summary>
+        private void StampClonedProjectCit(string stagingDirectory, string projectName, ResolvedStarter starter)
+        {
+            string failure = null;
+            string citPath = ProjectCitReader.FindProjectCit(stagingDirectory);
+            if (citPath == null)
+            {
+                failure = "The cloned Starter Project does not contain a PROJECT.CIT file.";
+            }
+            else
+            {
+                try
+                {
+                    byte[] original = File.ReadAllBytes(citPath);
+                    string current = ProjectCitReader.ReadInternalName(original);
+                    if (string.IsNullOrWhiteSpace(current))
+                    {
+                        failure = "The cloned Starter Project PROJECT.CIT has an empty internal project name.";
+                    }
+                    else if (!string.Equals(current, projectName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        byte[] stamped = ProjectCitReader.StampInternalName(original, projectName);
+                        File.WriteAllBytes(citPath, stamped);
+                        string verified = ProjectCitReader.TryReadInternalName(stagingDirectory);
+                        if (!string.Equals(verified, projectName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            failure = "PROJECT.CIT internal-name stamp could not be verified after writing "
+                                + "(read back '" + (verified ?? "(null)") + "').";
+                        }
+                    }
+                }
+                catch (ProjectCitFormatException ex)
+                {
+                    failure = "The cloned Starter Project PROJECT.CIT is not stampable: " + ex.Message;
+                }
+                catch (IOException ex)
+                {
+                    failure = "The cloned Starter Project PROJECT.CIT could not be read/written for stamping: " + ex.Message;
                 }
             }
 

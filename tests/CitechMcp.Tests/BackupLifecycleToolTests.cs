@@ -763,6 +763,9 @@ namespace CitechMcp.Tests
             }));
             File.Copy(Path.Combine(minimalProject, "cluster.DBF"), Path.Combine(folder, "cluster.DBF"));
             File.Copy(Path.Combine(minimalProject, "computer.DBF"), Path.Combine(folder, "computer.DBF"));
+            File.WriteAllBytes(
+                Path.Combine(folder, "PROJECT.CIT"),
+                TestCfbBuilder.BuildProjectCit("Tab_Style_1_HD1080_titlebar"));
             return folder;
         }
 

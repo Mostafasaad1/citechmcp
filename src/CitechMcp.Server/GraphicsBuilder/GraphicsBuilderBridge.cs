@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using CitechMcp.Core.Build;
 using CitechMcp.Core.Logging;
+using CitechMcp.Core.Projects;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 
@@ -242,7 +243,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 return RunSta<bool>("VerifyActiveProject", _pageTimeout, delegate
                 {
                     string selected = ReadSelectedProjectOnSta();
-                    bool match = string.Equals(selected, projectName, StringComparison.OrdinalIgnoreCase);
+                    bool match = SelectedMatchesProject(selected, projectName);
                     if (match) MarkVerified(projectName, null);
                     else MarkUnverified();
                     return match;
@@ -275,7 +276,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 return RunSta<bool>("VerifyActivePage", _pageTimeout, delegate
                 {
                     string selected = ReadSelectedProjectOnSta();
-                    if (!string.Equals(selected, projectName, StringComparison.OrdinalIgnoreCase))
+                    if (!SelectedMatchesProject(selected, projectName))
                     {
                         MarkUnverified();
                         return false;
@@ -1320,6 +1321,49 @@ namespace CitechMcp.Server.GraphicsBuilder
             }
         }
 
+        /// <summary>
+        /// Selected-project match with internal-name tolerance
+        /// (ticket #17 Phase H): Builder reports `ProjectSelected` by
+        /// the project's internal PROJECT.CIT name, which for
+        /// pre-existing starter clones differs from the registry
+        /// name (new clones are stamped at creation). Accept a match
+        /// on either the requested registry name or the target
+        /// project's internal name; mismatch on both stays a
+        /// `builder_project_mismatch`. Reader failures fall back to
+        /// the strict name comparison only.
+        /// </summary>
+        private bool SelectedMatchesProject(string selected, string projectName)
+        {
+            if (string.Equals(selected, projectName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(selected) || string.IsNullOrEmpty(projectName))
+            {
+                return false;
+            }
+
+            string directory = null;
+            try
+            {
+                directory = _host.ResolveProjectDirectory(projectName);
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(directory))
+            {
+                return false;
+            }
+
+            string internalName = ProjectCitReader.TryReadInternalName(directory);
+            return !string.IsNullOrEmpty(internalName)
+                && string.Equals(selected, internalName, StringComparison.OrdinalIgnoreCase);
+        }
+
         private string ReadSelectedProjectOnSta()
         {
             EnsureBoundOnSta();
@@ -1342,7 +1386,7 @@ namespace CitechMcp.Server.GraphicsBuilder
         private void EnsureAttachedOnSta(string projectName)
         {
             string selected = ReadSelectedProjectOnSta();
-            if (string.Equals(selected, projectName, StringComparison.OrdinalIgnoreCase))
+            if (SelectedMatchesProject(selected, projectName))
             {
                 MarkVerified(projectName, _verifiedPage);
                 return;
@@ -1355,7 +1399,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 InvokeOnSta(MemberProjectSelect, projectName);
                 _launchSelectDone = true;
                 selected = ReadSelectedProjectOnSta();
-                if (string.Equals(selected, projectName, StringComparison.OrdinalIgnoreCase))
+                if (SelectedMatchesProject(selected, projectName))
                 {
                     MarkVerified(projectName, null);
                     return;
