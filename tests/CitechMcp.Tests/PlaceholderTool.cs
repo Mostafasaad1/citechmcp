@@ -101,8 +101,8 @@ namespace CitechMcp.Tests
                         data["mutated_object_type"] = mutated.ObjectType;
                     }
 
-                    byte[] preview = context.GraphicsBuilder.CapturePreview(projectName, pageName);
-                    data["preview_byte_count"] = preview == null ? 0 : preview.Length;
+                    PreviewCapture preview = context.GraphicsBuilder.CapturePreview(projectName, pageName);
+                    data["preview_byte_count"] = preview == null || preview.ImageBytes == null ? 0 : preview.ImageBytes.Length;
                 }
 
                 string genieName = GetString(arguments, "genie_name");

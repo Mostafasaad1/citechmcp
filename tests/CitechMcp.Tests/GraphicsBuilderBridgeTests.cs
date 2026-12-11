@@ -333,7 +333,7 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void ApplyMutationPlacesGenieAndPreviewStillNotSupported()
+        public void ApplyMutationPlacesGenie()
         {
             _invoker.OnReturns("ProjectSelected", "qq");
             _invoker.OnReturns("PageName", "Home");
@@ -359,7 +359,6 @@ namespace CitechMcp.Tests
                 Assert.Equal(77, mutated.AnimationNumber);
                 Assert.Equal("Genie", mutated.ObjectType);
                 Assert.Equal(1, _invoker.CallCount("PageSave"));
-                Assert.Throws<NotSupportedException>(() => bridge.CapturePreview("qq", "Home"));
             }
         }
 

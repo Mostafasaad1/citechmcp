@@ -42,12 +42,32 @@ namespace CitechMcp.Core.Environment
             }
 
             string candidate = trimmed.Substring(prefix.Length, trimmed.Length - prefix.Length - suffix.Length);
-            if (!CitectHostEnvironment.IsSinglePathSegment(candidate))
+
+            // Traversal hardening (ticket #16 audit): decode percent-
+            // escapes before validating, so %2e%2e%2f / %5c spellings of
+            // separators or ".." cannot smuggle a multi-segment path
+            // past the single-segment check; the decoded name is what
+            // gets read, so a legitimately escaped name (%20) still
+            // resolves. A trailing dot is also rejected: Win32 path
+            // normalization strips it, which would let an unadvertised
+            // spelling ("ProjA.") read ProjA's file.
+            string decoded;
+            try
+            {
+                decoded = Uri.UnescapeDataString(candidate);
+            }
+            catch
             {
                 return false;
             }
 
-            projectName = candidate;
+            if (!CitectHostEnvironment.IsSinglePathSegment(decoded)
+                || decoded.EndsWith(".", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            projectName = decoded;
             return true;
         }
 
@@ -82,7 +102,9 @@ namespace CitechMcp.Core.Environment
         public static bool TryReadGuidelines(string userRoot, string projectName, out string content)
         {
             content = null;
-            if (string.IsNullOrWhiteSpace(userRoot) || !CitectHostEnvironment.IsSinglePathSegment(projectName))
+            if (string.IsNullOrWhiteSpace(userRoot)
+                || !CitectHostEnvironment.IsSinglePathSegment(projectName)
+                || projectName.Trim().EndsWith(".", StringComparison.Ordinal))
             {
                 return false;
             }

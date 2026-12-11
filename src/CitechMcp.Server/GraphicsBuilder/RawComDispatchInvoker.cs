@@ -25,6 +25,10 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const short VtI4 = 3;
         private const short VtBstr = 8;
         private const short VtBool = 11;
+        private const short VtI1 = 16;
+        private const short VtUi1 = 17;
+        private const short VtSafeArray = 27;
+        private const short VtArray = 0x2000;
         private const short VtByRef = 0x4000;
         private const int VariantSize = 16;
         private const int DispParamsSize = 16;
@@ -341,8 +345,22 @@ namespace CitechMcp.Server.GraphicsBuilder
                         Marshal.FreeBSTR(bstr);
                         return value;
                     }
+                // SAFEARRAY byte returns (ticket #16 PageGetThumbnail): the
+                // TLB models the return as VT_SAFEARRAY; Automation wire
+                // form is VT_ARRAY|VT_UI1 (signed VT_ARRAY|VT_I1 accepted
+                // too — single-byte elements copy identically). The
+                // returned SAFEARRAY is caller-owned: copy out, then
+                // destroy exactly once (SafeArrayByteReader contract).
+                case (short)(VtArray | VtUi1):
+                case (short)(VtArray | VtI1):
+                case VtSafeArray:
+                    {
+                        IntPtr psa = new IntPtr(Marshal.ReadInt32(variant, 8));
+                        if (psa == IntPtr.Zero) return null;
+                        return SafeArrayByteReader.CopyAndDestroy(psa);
+                    }
                 default:
-                    throw new ComInvocationException(member, unchecked((int)0x80020005), "Unsupported return VARTYPE " + vt + " (SAFEARRAY thumbnail returns are not read by this skeleton).");
+                    throw new ComInvocationException(member, unchecked((int)0x80020005), "Unsupported return VARTYPE " + vt + ".");
             }
         }
 

@@ -84,8 +84,22 @@ namespace CitechMcp.Core.Seams
         /// </summary>
         void CreateGraphicsPage(string projectName, string pageName, string templateProjectName, string templateStyle, string templateName);
 
-        /// <summary>Capture a visual preview image of the <b>Graphics Page</b> as encoded bytes.</summary>
-        byte[] CapturePreview(string projectName, string pageName);
+        /// <summary>
+        /// Capture a visual preview image of the <b>Graphics Page</b>
+        /// (ticket #16, view-only navigation: attach-verify the named
+        /// **Project**, open/activate the page, then try the evidenced
+        /// lanes in order — COM <c>PageGetThumbnail(Project, Page)</c>
+        /// SAFEARRAY first, then <c>PageThumbnailToClipboard(Size)</c>
+        /// clipboard thumbnail). No cropped full-resolution lane is
+        /// implemented: no TLB/help member evidences copying a whole
+        /// **Graphics Page** as a full-resolution image (the clipboard
+        /// copy members copy selected objects/metafiles, <c>PagePrint</c>
+        /// prints). Returns the decode-validated capture with lane
+        /// provenance; modal and project-mismatch failures propagate
+        /// with their frozen codes, and <c>preview_failed</c> is thrown
+        /// when no lane yields a non-blank decodable image.
+        /// </summary>
+        PreviewCapture CapturePreview(string projectName, string pageName);
 
         /// <summary>Run <c>ProjectCompile</c> and return the parsed <b>Compile Report</b>.</summary>
         CompileReport ProjectCompile(string projectName);

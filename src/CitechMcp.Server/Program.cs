@@ -69,6 +69,7 @@ namespace CitechMcp.Server
             registry.Register(InspectGraphicsPageTool.CreateDefinition());
             registry.Register(CreateGraphicsPageTool.CreateDefinition());
             registry.Register(MutateGraphicsPageTool.CreateDefinition());
+            registry.Register(PreviewGraphicsPageTool.CreateDefinition());
 
             IGraphicsBuilderBridge graphicsBuilder = new GraphicsBuilderBridge(hostEnvironment, logger);
 

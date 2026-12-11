@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -38,9 +40,11 @@ namespace CitechMcp.Server.GraphicsBuilder
     /// <see cref="ApplyMutation"/> (placement/drawing/selection/
     /// property-puts on the evidenced member surface of ADR 0008;
     /// live placement proof deferred to hardening while a user Builder
-    /// session runs), <see cref="DetectModalDialog"/>.
-    /// <see cref="CapturePreview"/> remains clearly
-    /// <see cref="NotSupportedException"/> until the preview ticket.
+    /// session runs), <see cref="CapturePreview"/> (ticket #16:
+    /// <c>PageGetThumbnail</c> SAFEARRAY lane, then
+    /// <c>PageThumbnailToClipboard</c> clipboard lane; no evidenced
+    /// cropped full-resolution member exists — see the method remarks),
+    /// <see cref="DetectModalDialog"/>.
     /// </summary>
     public sealed class GraphicsBuilderBridge : IGraphicsBuilderBridge, IDisposable
     {
@@ -55,6 +59,12 @@ namespace CitechMcp.Server.GraphicsBuilder
 
         /// <summary>Timeout for compile/pack (long operations).</summary>
         public const int CompileTimeoutSeconds = 300;
+
+        /// <summary>Timeout for preview capture (page open + thumbnail render/clipboard round-trip).</summary>
+        public const int PreviewTimeoutSeconds = 60;
+
+        /// <summary>Requested pixel size for the <c>PageThumbnailToClipboard</c> lane (<c>nSize</c>, Extensibility help).</summary>
+        private const short ClipboardThumbnailSizePixels = 512;
 
         private const string MemberProjectSelected = "ProjectSelected";
         private const string MemberProjectSelect = "ProjectSelect";
@@ -74,6 +84,11 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberPageSaveAs = "PageSaveAs";
         private const string MemberProjectCompile = "ProjectCompile";
         private const string MemberProjectPackDatabase = "ProjectPackDatabase";
+
+        // Preview lane (ticket #16; TLB + Extensibility help evidence —
+        // PageGetThumbnail(BSTR,BSTR)->SAFEARRAY, PageThumbnailToClipboard(I2)->VOID).
+        private const string MemberPageGetThumbnail = "PageGetThumbnail";
+        private const string MemberPageThumbnailToClipboard = "PageThumbnailToClipboard";
 
         // Mutation lane (ticket #15; member evidence in ADR 0008).
         private const string MemberLibraryObjectPlaceEx = "LibraryObjectPlaceEx";
@@ -127,6 +142,8 @@ namespace CitechMcp.Server.GraphicsBuilder
         private readonly TimeSpan _pageTimeout;
         private readonly TimeSpan _probeTimeout;
         private readonly TimeSpan _compileTimeout;
+        private readonly TimeSpan _previewTimeout;
+        private readonly Func<byte[]> _clipboardReader;
 
         private readonly object _stateGate = new object();
         private readonly Dictionary<string, GenieSchema> _schemaCache =
@@ -163,7 +180,9 @@ namespace CitechMcp.Server.GraphicsBuilder
             TimeSpan? attachTimeout,
             TimeSpan? pageTimeout,
             TimeSpan? probeTimeout,
-            TimeSpan? compileTimeout)
+            TimeSpan? compileTimeout,
+            TimeSpan? previewTimeout = null,
+            Func<byte[]> clipboardReader = null)
         {
             _host = host ?? throw new ArgumentNullException("host");
             _logger = logger;
@@ -175,6 +194,8 @@ namespace CitechMcp.Server.GraphicsBuilder
             _pageTimeout = pageTimeout ?? TimeSpan.FromSeconds(PageOperationTimeoutSeconds);
             _probeTimeout = probeTimeout ?? TimeSpan.FromSeconds(ProbeTimeoutSeconds);
             _compileTimeout = compileTimeout ?? TimeSpan.FromSeconds(CompileTimeoutSeconds);
+            _previewTimeout = previewTimeout ?? TimeSpan.FromSeconds(PreviewTimeoutSeconds);
+            _clipboardReader = clipboardReader ?? delegate { return ClipboardImageReader.ReadDibAsBmp(); };
             _watchdog.EnsurePolling();
         }
 
@@ -1026,10 +1047,205 @@ namespace CitechMcp.Server.GraphicsBuilder
                 : fallback;
         }
 
-        public byte[] CapturePreview(string projectName, string pageName)
+        /// <summary>
+        /// Capture a visual preview of the <b>Graphics Page</b>
+        /// (ticket #16; member evidence from the <c>CtDraw32.TLB</c> dump
+        /// + Extensibility help, 2026-12-11): modal fail-fast, then on
+        /// the STA queue: same-**Project** attach verification, open/
+        /// activate the page (view change only — nothing is mutated or
+        /// saved), then the evidenced lanes in order:
+        /// (1) <c>PageGetThumbnail(bstrProject BSTR, bstrFile BSTR)</c>
+        /// returning a SAFEARRAY of encoded image bytes (read by the
+        /// invoker's SAFEARRAY path);
+        /// (2) <c>PageThumbnailToClipboard(nSize I2)</c> — "creates a
+        /// thumbnail image of the current page and copies it to the
+        /// clipboard", size in pixels (help) — followed by a clipboard
+        /// DIB read re-wrapped as BMP.
+        /// Each lane's bytes are decode-validated (non-empty,
+        /// System.Drawing-decodable, positive dimensions, not blank)
+        /// before acceptance; a lane that throws, is empty/corrupt, or
+        /// is blank falls through to the next. When no lane yields an
+        /// image the call fails <c>preview_failed</c> with per-lane
+        /// failure details.
+        ///
+        /// Lane (3) from the spec — the cropped full-resolution
+        /// fallback — has <b>no evidenced member</b> and is deliberately
+        /// not invented: the TLB/help surface offers no
+        /// copy-page-as-image/metafile or print-to-clipboard member
+        /// (<c>ClipboardCopy</c> copies the selected objects,
+        /// <c>ConvertToBitmap</c> converts the active object,
+        /// <c>PagePrint</c> prints to a printer/dialog). That gap is
+        /// recorded for the hardening ticket; until a member is proven,
+        /// lane (3) simply does not exist and <c>preview_failed</c>
+        /// covers its absence.
+        /// </summary>
+        public PreviewCapture CapturePreview(string projectName, string pageName)
         {
-            throw new NotSupportedException(
-                "Graphics Builder preview capture is not implemented in the bridge skeleton ticket: thumbnail/clipboard capture design arrives with the preview ticket (see docs/adr/0007).");
+            RequireProjectName(projectName);
+            RequirePageName(pageName);
+            ThrowIfModalDialog();
+
+            return RunSta<PreviewCapture>("CapturePreview", _previewTimeout, delegate
+            {
+                EnsureAttachedOnSta(projectName);
+                EnsurePageOpenOnSta(projectName, pageName);
+
+                var laneAttempts = new List<string>();
+                var laneFailures = new List<string>();
+
+                // Lane 1: COM thumbnail SAFEARRAY.
+                laneAttempts.Add(PreviewCaptureSources.ComThumbnail);
+                try
+                {
+                    byte[] thumbnail = InvokeOnSta(MemberPageGetThumbnail, projectName, pageName).ReturnValue as byte[];
+                    PreviewCapture capture = TryDecodePreview(thumbnail, PreviewCaptureSources.ComThumbnail, laneFailures);
+                    if (capture != null)
+                    {
+                        return capture;
+                    }
+                }
+                catch (ComInvocationException ex)
+                {
+                    laneFailures.Add(PreviewCaptureSources.ComThumbnail + ": " + ex.Message);
+                }
+
+                // Lane 2: clipboard thumbnail of the now-current page.
+                laneAttempts.Add(PreviewCaptureSources.ClipboardThumbnail);
+                try
+                {
+                    InvokeOnSta(MemberPageThumbnailToClipboard, ClipboardThumbnailSizePixels);
+                    byte[] clipboardBytes = _clipboardReader();
+                    PreviewCapture capture = TryDecodePreview(clipboardBytes, PreviewCaptureSources.ClipboardThumbnail, laneFailures);
+                    if (capture != null)
+                    {
+                        return capture;
+                    }
+                }
+                catch (ComInvocationException ex)
+                {
+                    laneFailures.Add(PreviewCaptureSources.ClipboardThumbnail + ": " + ex.Message);
+                }
+
+                // Lane 3 (cropped full-resolution fallback): no evidenced
+                // member — see method remarks. Not attempted.
+                var details = new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "page_name", pageName },
+                    { "reason", "preview_failed" },
+                    { "lanes_attempted", laneAttempts.Cast<object>().ToList() },
+                    { "lane_failures", laneFailures.Cast<object>().ToList() }
+                };
+                throw new ToolException(
+                    ToolErrorCode.PreviewFailed,
+                    "Graphics Builder returned no usable preview image for Graphics Page '" + pageName
+                    + "' in Project '" + projectName + "' (COM thumbnail and clipboard thumbnail lanes both failed; no full-resolution capture member is evidenced in the Builder COM surface).",
+                    details);
+            });
+        }
+
+        /// <summary>
+        /// Decode-validates one lane's bytes and builds the capture
+        /// DTO, or records why they were rejected and returns null
+        /// (empty, undecodable, unknown format, non-positive size, or
+        /// blank — a single sampled colour). The original bytes are
+        /// returned verbatim (never re-encoded) so the MCP image block
+        /// carries exactly what the lane produced.
+        /// </summary>
+        internal static PreviewCapture TryDecodePreview(byte[] bytes, string captureSource, List<string> laneFailures)
+        {
+            string prefix = (captureSource ?? "unknown") + ": ";
+            if (bytes == null || bytes.Length == 0)
+            {
+                if (laneFailures != null) laneFailures.Add(prefix + "empty bytes.");
+                return null;
+            }
+
+            try
+            {
+                using (var stream = new MemoryStream(bytes))
+                using (Image image = Image.FromStream(stream))
+                {
+                    if (image.Width <= 0 || image.Height <= 0)
+                    {
+                        if (laneFailures != null) laneFailures.Add(prefix + "decoded image has non-positive dimensions.");
+                        return null;
+                    }
+
+                    string mimeType = MimeTypeFromImageFormat(image.RawFormat);
+                    if (mimeType == null)
+                    {
+                        if (laneFailures != null) laneFailures.Add(prefix + "decoded image format is not a supported web image type.");
+                        return null;
+                    }
+
+                    if (IsBlankImage(image))
+                    {
+                        if (laneFailures != null) laneFailures.Add(prefix + "decoded image is blank (single colour).");
+                        return null;
+                    }
+
+                    return new PreviewCapture
+                    {
+                        ImageBytes = bytes,
+                        CaptureSource = captureSource,
+                        MimeType = mimeType,
+                        Width = image.Width,
+                        Height = image.Height
+                    };
+                }
+            }
+            catch (Exception ex)
+            {
+                if (laneFailures != null) laneFailures.Add(prefix + "bytes did not decode as an image (" + ex.GetType().Name + ").");
+                return null;
+            }
+        }
+
+        private static string MimeTypeFromImageFormat(ImageFormat format)
+        {
+            if (format == null) return null;
+            if (format.Equals(ImageFormat.Png)) return "image/png";
+            if (format.Equals(ImageFormat.Bmp)) return "image/bmp";
+            if (format.Equals(ImageFormat.Jpeg)) return "image/jpeg";
+            if (format.Equals(ImageFormat.Gif)) return "image/gif";
+            if (format.Equals(ImageFormat.Tiff)) return "image/tiff";
+            return null;
+        }
+
+        /// <summary>
+        /// Blank = every sampled pixel shares one colour (an empty
+        /// rendered page / failed thumbnail). Samples on a bounded
+        /// grid (at most ~10k points) so large clipboard images stay
+        /// cheap; a page whose content is genuinely a single colour
+        /// is blank by this definition (ticket: blank thumbnail falls
+        /// through to the next lane).
+        /// </summary>
+        private static bool IsBlankImage(Image image)
+        {
+            using (Bitmap bitmap = new Bitmap(image))
+            {
+                int stepX = Math.Max(1, bitmap.Width / 100);
+                int stepY = Math.Max(1, bitmap.Height / 100);
+                int? firstColor = null;
+                for (int y = 0; y < bitmap.Height; y += stepY)
+                {
+                    for (int x = 0; x < bitmap.Width; x += stepX)
+                    {
+                        int argb = bitmap.GetPixel(x, y).ToArgb();
+                        if (firstColor == null)
+                        {
+                            firstColor = argb;
+                        }
+                        else if (argb != firstColor.Value)
+                        {
+                            return false;
+                        }
+                    }
+                }
+
+                return true;
+            }
         }
 
         // ------------------------------------------------------------------

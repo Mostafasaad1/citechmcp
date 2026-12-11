@@ -322,9 +322,44 @@ namespace CitechMcp.Tests.Fakes
             });
         }
 
-        public byte[] CapturePreview(string projectName, string pageName)
+        /// <summary>Lane provenance reported by the fake preview capture (ticket #16).</summary>
+        public string PreviewCaptureSource { get; set; } = "com_thumbnail";
+
+        /// <summary>Media type reported by the fake preview capture, or null (tool sniffs it).</summary>
+        public string PreviewMimeType { get; set; }
+
+        public int PreviewWidth { get; set; }
+
+        public int PreviewHeight { get; set; }
+
+        /// <summary>When set, CapturePreview throws this after logging the attempt.</summary>
+        public Exception PreviewFailure { get; set; }
+
+        public int PreviewCallCount
         {
-            return PreviewBytes;
+            get { return CallLog.FindAll(entry => entry == "CapturePreview").Count; }
+        }
+
+        public PreviewCapture CapturePreview(string projectName, string pageName)
+        {
+            CallLog.Add("CapturePreview");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (PreviewFailure != null)
+            {
+                throw PreviewFailure;
+            }
+
+            ActiveProject = projectName;
+            ActivePage = pageName;
+            return new PreviewCapture
+            {
+                ImageBytes = PreviewBytes,
+                CaptureSource = PreviewCaptureSource,
+                MimeType = PreviewMimeType,
+                Width = PreviewWidth,
+                Height = PreviewHeight
+            };
         }
 
         public CompileReport ProjectCompile(string projectName)

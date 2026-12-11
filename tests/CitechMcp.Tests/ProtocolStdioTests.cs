@@ -218,6 +218,143 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void PreviewGraphicsPageListedAndMissingPageIsNotFoundBeforeBuilderContact()
+        {
+            // Ticket #16: the production tool is listed with the frozen
+            // argument shape, and a missing Graphics Page fails
+            // not_found from the filesystem/PAGES check alone — the
+            // bridge (and thus any running Builder session) is never
+            // contacted. Single text content block on the error path.
+            string root = Path.Combine(Path.GetTempPath(), "CitechMcpProtocolTests-" + Guid.NewGuid().ToString("N"));
+            string userRoot = Path.Combine(root, "User");
+            string home = Path.Combine(root, "Install");
+            Directory.CreateDirectory(Path.Combine(userRoot, "ProjEmpty"));
+            Directory.CreateDirectory(home);
+
+            try
+            {
+                using (StdioSession session = StdioSession.Start("--citect-home", home, "--user-root", userRoot))
+                {
+                    session.SendInitialize(1, "2025-06-18");
+                    session.WaitForId(1);
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
+                    JObject toolsList = session.WaitForId(2);
+                    JObject preview = null;
+                    foreach (JObject tool in (JArray)toolsList["result"]["tools"])
+                    {
+                        if ((string)tool["name"] == "preview_graphics_page")
+                        {
+                            preview = tool;
+                        }
+                    }
+
+                    Assert.NotNull(preview);
+                    JArray required = (JArray)preview["inputSchema"]["required"];
+                    Assert.Contains("project_name", required.Values<string>());
+                    Assert.Contains("page_name", required.Values<string>());
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"preview_graphics_page\",\"arguments\":{\"project_name\":\"ProjEmpty\",\"page_name\":\"Nope\"}}}");
+                    JObject call = session.WaitForId(3);
+                    Assert.True((bool)call["result"]["isError"]);
+                    JArray content = (JArray)call["result"]["content"];
+                    Assert.Single(content);
+                    Assert.Equal("text", (string)content[0]["type"]);
+                    JObject envelope = JObject.Parse((string)content[0]["text"]);
+                    Assert.False((bool)envelope["ok"]);
+                    Assert.Equal("not_found", (string)envelope["error"]["code"]);
+
+                    session.AssertStdoutPurity();
+                    Assert.Equal(0, session.CloseAndWaitForExit(ExitTimeoutMs));
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(root))
+                    {
+                        Directory.Delete(root, true);
+                    }
+                }
+                catch
+                {
+                    // Best-effort test cleanup only.
+                }
+            }
+        }
+
+        [Fact]
+        public void GuidelineResourcesRejectTraversalUris()
+        {
+            // Ticket #16 audit over real stdio: only the advertised
+            // resource reads; traversal-ish spellings (dot segments,
+            // percent-encoded separators, trailing-dot normalization)
+            // are -32602 and never reach the filesystem outside the
+            // Project directory.
+            string root = Path.Combine(Path.GetTempPath(), "CitechMcpProtocolTests-" + Guid.NewGuid().ToString("N"));
+            string userRoot = Path.Combine(root, "User");
+            string home = Path.Combine(root, "Install");
+            Directory.CreateDirectory(Path.Combine(userRoot, "ProjA"));
+            Directory.CreateDirectory(home);
+            File.WriteAllText(Path.Combine(userRoot, "ProjA", "hmi-guidelines.md"), "# ProjA guidelines\n");
+            File.WriteAllText(Path.Combine(userRoot, "hmi-guidelines.md"), "# user-root level secret\n");
+
+            try
+            {
+                using (StdioSession session = StdioSession.Start("--citect-home", home, "--user-root", userRoot))
+                {
+                    session.SendInitialize(1, "2025-06-18");
+                    session.WaitForId(1);
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}");
+                    JObject list = session.WaitForId(2);
+                    JArray resources = (JArray)list["result"]["resources"];
+                    Assert.Single(resources);
+                    Assert.Equal("citech://projects/ProjA/hmi-guidelines", (string)resources[0]["uri"]);
+
+                    string[] traversalUris =
+                    {
+                        "citech://projects/../ProjA/hmi-guidelines",
+                        "citech://projects/%2e%2e%2fProjA/hmi-guidelines",
+                        "citech://projects/%2e%2e%5cProjA/hmi-guidelines",
+                        "citech://projects/ProjA./hmi-guidelines",
+                        "citech://projects/ProjA/hmi-guidelines/extra"
+                    };
+                    for (int i = 0; i < traversalUris.Length; i++)
+                    {
+                        int id = 10 + i;
+                        session.Send("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"resources/read\",\"params\":{\"uri\":\"" + traversalUris[i] + "\"}}");
+                        JObject rejected = session.WaitForId(id);
+                        Assert.Equal(-32602, (int)rejected["error"]["code"]);
+                    }
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://projects/ProjA/hmi-guidelines\"}}");
+                    JObject read = session.WaitForId(3);
+                    Assert.Equal("# ProjA guidelines\n", (string)read["result"]["contents"][0]["text"]);
+                    Assert.Equal("text/markdown", (string)read["result"]["contents"][0]["mimeType"]);
+
+                    session.AssertStdoutPurity();
+                    Assert.Equal(0, session.CloseAndWaitForExit(ExitTimeoutMs));
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(root))
+                    {
+                        Directory.Delete(root, true);
+                    }
+                }
+                catch
+                {
+                    // Best-effort test cleanup only.
+                }
+            }
+        }
+
+        [Fact]
         public void UnknownCliArgumentExitsNonzeroWithUsageOnStderrAndEmptyStdout()
         {
             using (StdioSession session = StdioSession.Start("--bogus"))

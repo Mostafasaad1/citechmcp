@@ -26,7 +26,12 @@ namespace CitechMcp.Server
     /// always carry the standard envelope as one text content block —
     /// success <c>{ok:true,data,warnings}</c>, failure
     /// <c>{ok:false,error:{code,message,details}}</c> with
-    /// <c>isError:true</c>. No structuredContent is used.
+    /// <c>isError:true</c>. No structuredContent is used. The one
+    /// exception (ticket #16, <c>preview_graphics_page</c>): a result
+    /// carrying image bytes gets a second MCP <c>image</c> content
+    /// block (base64 data + mimeType) after the text envelope; the raw
+    /// bytes never enter the JSON text. Every other tool keeps the
+    /// single-text-block shape unchanged.
     /// </summary>
     internal sealed class McpStdioServer
     {
@@ -104,13 +109,40 @@ namespace CitechMcp.Server
             Dictionary<string, object> arguments = ConvertArguments(parameters != null ? parameters.Arguments : null);
 
             ToolResult result = _registry.Dispatch(parameters != null ? parameters.Name : null, arguments, _context);
-            string envelopeJson = SerializeEnvelope(result);
 
-            return new ValueTask<CallToolResult>(new CallToolResult
+            return new ValueTask<CallToolResult>(BuildCallToolResult(result));
+        }
+
+        /// <summary>
+        /// Builds the wire result for one dispatched tool: always the
+        /// text envelope block first; when the result carries image
+        /// bytes (ticket #16 preview only), a second MCP image block
+        /// with base64 data + mime type follows. Internal-static so
+        /// unit tests can pin the wire shape without a subprocess.
+        /// </summary>
+        internal static CallToolResult BuildCallToolResult(ToolResult result)
+        {
+            if (result == null) throw new ArgumentNullException("result");
+
+            var content = new List<ContentBlock>
+            {
+                new TextContentBlock { Text = SerializeEnvelope(result) }
+            };
+
+            if (result.Ok && result.ImageBytes != null && result.ImageBytes.Length > 0)
+            {
+                content.Add(new ImageContentBlock
+                {
+                    MimeType = result.ImageMimeType ?? "application/octet-stream",
+                    Data = result.ImageBytes
+                });
+            }
+
+            return new CallToolResult
             {
                 IsError = !result.Ok,
-                Content = new List<ContentBlock> { new TextContentBlock { Text = envelopeJson } }
-            });
+                Content = content
+            };
         }
 
         private ValueTask<ListResourcesResult> ListResources(RequestContext<ListResourcesRequestParams> context, CancellationToken cancellationToken)

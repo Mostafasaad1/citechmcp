@@ -586,6 +586,246 @@ namespace CitechMcp.Core.Graphics
         }
 
         // ------------------------------------------------------------------
+        // preview_graphics_page (ticket #16)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Captures a visual preview of one <b>Graphics Page</b> through
+        /// the bridge (view-only: the page is opened/activated in the
+        /// same-Project Builder session; nothing is mutated, saved, or
+        /// locked — no per-**Project** write lock and no **Studio
+        /// Lockout** because this is a read/view operation whose STA
+        /// queue serialization is the bridge's). The page must exist
+        /// (live PAGES row or <c>.ctg</c> file, resolved own-Project-first
+        /// across the chain) before Builder is attached, so a missing
+        /// page fails <c>not_found</c> with zero bridge calls. The
+        /// bridge-returned bytes are re-validated here (image magic
+        /// bytes + positive dimensions): empty/corrupt captures fail
+        /// <c>preview_failed</c>; modal and project-mismatch failures
+        /// propagate from the bridge with their frozen codes. On
+        /// success the envelope data carries
+        /// <c>{page_name, source_project, mime_type, width, height,
+        /// capture_source}</c> and the raw bytes ride on the result as
+        /// the MCP image payload (never inside the JSON text).
+        /// </summary>
+        public ToolResult PreviewGraphicsPage(IReadOnlyDictionary<string, object> arguments)
+        {
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+            string pageName = TopologyToolArguments.RequireString(arguments, "page_name");
+            ValidatePageName(projectName, pageName);
+
+            ChainResult chain = BuildChain(projectName);
+            List<string> warnings = new List<string>(chain.Warnings);
+            PageIdentity identity = FindPageIdentity(chain, pageName, warnings);
+            if (identity == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.NotFound,
+                    "Graphics Page '" + pageName + "' was not found (no live PAGES row or .ctg file) in Project '" + chain.Own.Name + "' or its Include chain.",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", chain.Own.Name },
+                        { "page_name", pageName },
+                        { "reason", "page_not_found" }
+                    });
+            }
+
+            IGraphicsBuilderBridge bridge = RequireBridge();
+            PreviewCapture capture = bridge.CapturePreview(chain.Own.Name, identity.Name);
+
+            string captureSource = capture != null ? capture.CaptureSource : null;
+            byte[] imageBytes = capture != null ? capture.ImageBytes : null;
+            if (imageBytes == null || imageBytes.Length == 0)
+            {
+                throw PreviewFailed(chain.Own.Name, identity, captureSource,
+                    "empty_preview_bytes",
+                    "Graphics Builder returned no preview image bytes for Graphics Page '" + identity.Name
+                    + "' in Project '" + chain.Own.Name + "'.");
+            }
+
+            string sniffedMime;
+            if (!TrySniffImageMime(imageBytes, out sniffedMime))
+            {
+                throw PreviewFailed(chain.Own.Name, identity, captureSource,
+                    "corrupt_preview_bytes",
+                    "Graphics Builder returned preview bytes for Graphics Page '" + identity.Name
+                    + "' in Project '" + chain.Own.Name + "' that are not a recognised PNG/BMP/JPEG/GIF image (bad magic bytes).");
+            }
+
+            int width = capture.Width;
+            int height = capture.Height;
+            if (width <= 0 || height <= 0)
+            {
+                TrySniffImageDimensions(imageBytes, sniffedMime, out width, out height);
+            }
+
+            if (width <= 0 || height <= 0)
+            {
+                throw PreviewFailed(chain.Own.Name, identity, captureSource,
+                    "corrupt_preview_bytes",
+                    "Graphics Builder returned preview bytes for Graphics Page '" + identity.Name
+                    + "' in Project '" + chain.Own.Name + "' without decodable image dimensions.");
+            }
+
+            Dictionary<string, object> data = new Dictionary<string, object>
+            {
+                { "page_name", identity.Name },
+                { "source_project", identity.SourceProject },
+                { "mime_type", sniffedMime },
+                { "width", width },
+                { "height", height },
+                { "capture_source", string.IsNullOrEmpty(captureSource) ? "unknown" : captureSource }
+            };
+            return ToolResult.Success(data, warnings, imageBytes, sniffedMime);
+        }
+
+        private static ToolException PreviewFailed(string projectName, PageIdentity identity, string captureSource, string reason, string message)
+        {
+            return new ToolException(
+                ToolErrorCode.PreviewFailed,
+                message,
+                new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "page_name", identity != null ? identity.Name : null },
+                    { "source_project", identity != null ? identity.SourceProject : null },
+                    { "capture_source", captureSource },
+                    { "reason", reason }
+                });
+        }
+
+        /// <summary>
+        /// Recognises PNG/BMP/JPEG/GIF by magic bytes and returns the
+        /// canonical media type. This is the Core-side re-validation of
+        /// the bridge-returned bytes (the production bridge additionally
+        /// decode-validates via System.Drawing); anything else is
+        /// treated as corrupt preview data.
+        /// </summary>
+        private static bool TrySniffImageMime(byte[] bytes, out string mimeType)
+        {
+            mimeType = null;
+            if (bytes == null || bytes.Length < 4)
+            {
+                return false;
+            }
+
+            // PNG: 89 50 4E 47 0D 0A 1A 0A
+            if (bytes.Length >= 8
+                && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+                && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A)
+            {
+                mimeType = "image/png";
+                return true;
+            }
+
+            // BMP: "BM"
+            if (bytes[0] == (byte)'B' && bytes[1] == (byte)'M')
+            {
+                mimeType = "image/bmp";
+                return true;
+            }
+
+            // JPEG: FF D8 FF
+            if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            {
+                mimeType = "image/jpeg";
+                return true;
+            }
+
+            // GIF: "GIF8"
+            if (bytes[0] == (byte)'G' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F' && bytes[3] == (byte)'8')
+            {
+                mimeType = "image/gif";
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Best-effort header dimensions for the sniffed formats, used
+        /// only when the bridge DTO carries none (fakes): PNG IHDR,
+        /// BMP BITMAPINFOHEADER, GIF logical screen descriptor, and a
+        /// JPEG SOF marker scan. Returns false when no positive
+        /// dimensions can be read.
+        /// </summary>
+        private static bool TrySniffImageDimensions(byte[] bytes, string mimeType, out int width, out int height)
+        {
+            width = 0;
+            height = 0;
+            try
+            {
+                if (mimeType == "image/png" && bytes.Length >= 24)
+                {
+                    width = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+                    height = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+                }
+                else if (mimeType == "image/bmp" && bytes.Length >= 26)
+                {
+                    width = BitConverter.ToInt32(bytes, 18);
+                    height = Math.Abs(BitConverter.ToInt32(bytes, 22));
+                }
+                else if (mimeType == "image/gif" && bytes.Length >= 10)
+                {
+                    width = BitConverter.ToUInt16(bytes, 6);
+                    height = BitConverter.ToUInt16(bytes, 8);
+                }
+                else if (mimeType == "image/jpeg")
+                {
+                    return TrySniffJpegDimensions(bytes, out width, out height);
+                }
+            }
+            catch
+            {
+                width = 0;
+                height = 0;
+                return false;
+            }
+
+            return width > 0 && height > 0;
+        }
+
+        private static bool TrySniffJpegDimensions(byte[] bytes, out int width, out int height)
+        {
+            width = 0;
+            height = 0;
+            int offset = 2; // past SOI (FF D8)
+            while (offset + 9 < bytes.Length)
+            {
+                if (bytes[offset] != 0xFF)
+                {
+                    offset++;
+                    continue;
+                }
+
+                byte marker = bytes[offset + 1];
+                // SOF0 (C0), SOF1 (C1), SOF2 (C2): length(2) precision(1) height(2) width(2)
+                if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2)
+                {
+                    height = (bytes[offset + 5] << 8) | bytes[offset + 6];
+                    width = (bytes[offset + 7] << 8) | bytes[offset + 8];
+                    return width > 0 && height > 0;
+                }
+
+                if (marker == 0xD9 || marker == 0xDA)
+                {
+                    break; // EOI or SOS: no SOF seen
+                }
+
+                int segmentLength = (bytes[offset + 2] << 8) | bytes[offset + 3];
+                if (segmentLength < 2)
+                {
+                    break;
+                }
+
+                offset += 2 + segmentLength;
+            }
+
+            return false;
+        }
+
+        // ------------------------------------------------------------------
         // create_graphics_page
         // ------------------------------------------------------------------
 

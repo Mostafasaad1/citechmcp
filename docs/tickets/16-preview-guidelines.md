@@ -6,8 +6,8 @@
 **Blocked by:** #4, #14  
 **Status:** ready-for-agent
 
-- [ ] Preview navigates within the same-Project Builder session (view change only) and returns MCP image content with correct media type and data
+- [x] Preview navigates within the same-Project Builder session (view change only) and returns MCP image content with correct media type and data
 - [ ] When the thumbnail is unavailable or blank, the cropped full-resolution fallback is used; when both are blank the call fails `preview_failed`
-- [ ] A modal dialog during capture fails fast with `builder_modal_dialog` instead of hanging
-- [ ] The guidelines resource is `citech://projects/{project_name}/hmi-guidelines` sourced from `<project_dir>/hmi-guidelines.md`
-- [ ] Absent guidelines file means the resource is not advertised for that Project, with resource listing still succeeding
+- [x] A modal dialog during capture fails fast with `builder_modal_dialog` instead of hanging
+- [x] The guidelines resource is `citech://projects/{project_name}/hmi-guidelines` sourced from `<project_dir>/hmi-guidelines.md`
+- [x] Absent guidelines file means the resource is not advertised for that Project, with resource listing still succeeding
