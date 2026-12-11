@@ -1,0 +1,67 @@
+using CitechMcp.Core.Logging;
+using CitechMcp.Core.Seams;
+using CitechMcp.Core.Tools;
+using CitechMcp.Server.GraphicsBuilder;
+
+namespace CitechMcp.Server
+{
+    /// <summary>
+    /// Shared production composition (ticket #17): the single place that
+    /// registers the 28 V1 tools and creates the production Graphics
+    /// Builder bridge / tool context. <see cref="Program"/> hosts the
+    /// stdio transport over this composition; the opt-in
+    /// <c>LiveCitect</c> test suite composes the identical production
+    /// services and bridge through the same factory, so live E2E runs
+    /// exercise exactly what ships (no test-only wiring drift).
+    /// </summary>
+    internal static class ProductionComposition
+    {
+        public static ToolRegistry CreateRegistry()
+        {
+            ToolRegistry registry = new ToolRegistry();
+            registry.Register(DiagnoseEnvironmentTool.CreateDefinition());
+            registry.Register(ListProjectsTool.CreateDefinition());
+            registry.Register(InspectProjectTool.CreateDefinition());
+            registry.Register(CreateProjectTool.CreateDefinition());
+            registry.Register(SetProjectIncludesTool.CreateDefinition());
+            registry.Register(DescribeTableTool.CreateDefinition());
+            registry.Register(ListRecordsTool.CreateDefinition());
+            registry.Register(UpsertRecordTool.CreateDefinition());
+            registry.Register(DeleteRecordTool.CreateDefinition());
+            registry.Register(ProvisionStandaloneTopologyTool.CreateDefinition());
+            registry.Register(ProvisionIoDeviceTool.CreateDefinition());
+            registry.Register(QueryVariableTagsTool.CreateDefinition());
+            registry.Register(BulkUpsertVariableTagsTool.CreateDefinition());
+            registry.Register(DeleteVariableTagsTool.CreateDefinition());
+            registry.Register(QueryEquipmentTool.CreateDefinition());
+            registry.Register(BulkUpsertEquipmentTool.CreateDefinition());
+            registry.Register(DeleteEquipmentTool.CreateDefinition());
+            registry.Register(PackProjectTool.CreateDefinition());
+            registry.Register(CompileProjectTool.CreateDefinition());
+            registry.Register(ListBackupsTool.CreateDefinition());
+            registry.Register(RestoreBackupTool.CreateDefinition());
+            registry.Register(ListGraphicsPagesTool.CreateDefinition());
+            registry.Register(ListGraphicsLibraryTool.CreateDefinition());
+            registry.Register(InspectGenieTool.CreateDefinition());
+            registry.Register(InspectGraphicsPageTool.CreateDefinition());
+            registry.Register(CreateGraphicsPageTool.CreateDefinition());
+            registry.Register(MutateGraphicsPageTool.CreateDefinition());
+            registry.Register(PreviewGraphicsPageTool.CreateDefinition());
+            return registry;
+        }
+
+        public static IGraphicsBuilderBridge CreateGraphicsBuilderBridge(
+            ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger)
+        {
+            return new GraphicsBuilderBridge(hostEnvironment, logger);
+        }
+
+        public static ToolContext CreateToolContext(
+            ICitectHostEnvironment hostEnvironment,
+            IGraphicsBuilderBridge graphicsBuilder,
+            ICitechMcpLogger logger)
+        {
+            return new ToolContext(hostEnvironment, graphicsBuilder, logger);
+        }
+    }
+}

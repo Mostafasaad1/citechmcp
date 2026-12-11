@@ -41,39 +41,11 @@ namespace CitechMcp.Server
 
             CitectHostEnvironment hostEnvironment = new CitectHostEnvironment(citectHomeOverride, userRootOverride);
 
-            ToolRegistry registry = new ToolRegistry();
-            registry.Register(DiagnoseEnvironmentTool.CreateDefinition());
-            registry.Register(ListProjectsTool.CreateDefinition());
-            registry.Register(InspectProjectTool.CreateDefinition());
-            registry.Register(CreateProjectTool.CreateDefinition());
-            registry.Register(SetProjectIncludesTool.CreateDefinition());
-            registry.Register(DescribeTableTool.CreateDefinition());
-            registry.Register(ListRecordsTool.CreateDefinition());
-            registry.Register(UpsertRecordTool.CreateDefinition());
-            registry.Register(DeleteRecordTool.CreateDefinition());
-            registry.Register(ProvisionStandaloneTopologyTool.CreateDefinition());
-            registry.Register(ProvisionIoDeviceTool.CreateDefinition());
-            registry.Register(QueryVariableTagsTool.CreateDefinition());
-            registry.Register(BulkUpsertVariableTagsTool.CreateDefinition());
-            registry.Register(DeleteVariableTagsTool.CreateDefinition());
-            registry.Register(QueryEquipmentTool.CreateDefinition());
-            registry.Register(BulkUpsertEquipmentTool.CreateDefinition());
-            registry.Register(DeleteEquipmentTool.CreateDefinition());
-            registry.Register(PackProjectTool.CreateDefinition());
-            registry.Register(CompileProjectTool.CreateDefinition());
-            registry.Register(ListBackupsTool.CreateDefinition());
-            registry.Register(RestoreBackupTool.CreateDefinition());
-            registry.Register(ListGraphicsPagesTool.CreateDefinition());
-            registry.Register(ListGraphicsLibraryTool.CreateDefinition());
-            registry.Register(InspectGenieTool.CreateDefinition());
-            registry.Register(InspectGraphicsPageTool.CreateDefinition());
-            registry.Register(CreateGraphicsPageTool.CreateDefinition());
-            registry.Register(MutateGraphicsPageTool.CreateDefinition());
-            registry.Register(PreviewGraphicsPageTool.CreateDefinition());
+            ToolRegistry registry = ProductionComposition.CreateRegistry();
 
-            IGraphicsBuilderBridge graphicsBuilder = new GraphicsBuilderBridge(hostEnvironment, logger);
+            IGraphicsBuilderBridge graphicsBuilder = ProductionComposition.CreateGraphicsBuilderBridge(hostEnvironment, logger);
 
-            ToolContext context = new ToolContext(hostEnvironment, graphicsBuilder, logger);
+            ToolContext context = ProductionComposition.CreateToolContext(hostEnvironment, graphicsBuilder, logger);
 
             ResolvedPath home = hostEnvironment.ResolveCitectHomePath();
             ResolvedPath userRoot = hostEnvironment.ResolveUserRootPath();
