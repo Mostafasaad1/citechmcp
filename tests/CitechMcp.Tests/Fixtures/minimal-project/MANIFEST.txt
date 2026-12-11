@@ -1,0 +1,62 @@
+CitechMCP minimal-project fixture manifest
+==========================================
+
+Source path:   D:\ProgramData\AVEVA\Citect SCADA 2018 R2\User\Example
+Capture date:  2026-12-11
+Captured by:   Ticket #5 (DBF engine & generic Topology tools) fixture capture.
+               Files were copied read-only from the installed Example project.
+               Tests must copy this fixture to a temporary directory per test
+               and mutate only the copies. NEVER write to the real install.
+
+Topology tables (full verbatim copies, DBF + NDX companions where present)
+-------------------------------------------------------------------------
+File            Bytes   Records  Identity key (candidate, verified below)   Notes
+cluster.DBF       164        1    NAME                                      1 row: Cluster1
+computer.DBF      512        1    NAME                                      1 row: LocalComputer / localhost. No 0x1A EOF marker in original file.
+computer.NDX     1024        -    -                                         Companion index present in source.
+BOARDS.DBF        290        0    (SERVER, NAME)                            0 rows in Example. Companion: boards.NDX.
+boards.NDX       1024        -    -                                         Companion index present in source.
+ports.DBF         355        0    (SERVER, NAME)                            0 rows in Example. Companion: ports.NDX.
+ports.NDX        1024        -    -                                         Companion index present in source.
+units.DBF       60434       24    (SERVER, NAME)                            All 24 rows SERVER=IOServer, PORT blank, MEMORY devices etc. No 0x1A EOF marker in original.
+units.NDX        2048        -    -                                         Companion index present in source.
+almsrv.DBF       1103        1    NAME                                      1 row: AlarmServer1, CLUSTER blank.
+trnsrv.DBF        505        1    NAME                                      1 row: TrendServer1, CLUSTER blank.
+repsrv.DBF        505        1    NAME                                      1 row: ReportServer1, CLUSTER blank.
+
+Schema-only captures (header only, see scrubbing notes)
+-------------------------------------------------------
+variable.DBF     1027        0    NAME    (Variable Tags; describe-only in this ticket)
+equip.DBF        1027        0    NAME    (Equipment; describe-only in this ticket)
+
+Identity-key evidence (scanned from the captured rows above, 2026-12-11)
+------------------------------------------------------------------------
+- cluster:   NAME values {Cluster1} - unique.
+- computer:  NAME values {LocalComputer} - unique.
+- boards:    0 rows - (SERVER, NAME) unopposed; field evidence: BOARD references
+             in ports/IO devices are qualified by SERVER, so the key must include SERVER.
+- ports:     0 rows - (SERVER, NAME) unopposed; same SERVER-qualified reasoning.
+- units:     24 distinct (SERVER, NAME) pairs, all SERVER=IOServer, NAME distinct -
+             unique under (SERVER, NAME) and also under NAME alone in this fixture;
+             (SERVER, NAME) is frozen because IO Device references from Variable
+             Tags/drivers are server-qualified in the Citect model and the ticket
+             contract specifies (SERVER, NAME).
+- almsrv / trnsrv / repsrv: NAME unique in each table (1 row each).
+No duplicate identity keys exist in the captured fixture under the frozen keys.
+Duplicate-key behaviour is tested with a row raw-appended to a temp copy.
+
+Scrubbing notes
+---------------
+- Topology DBF/NDX files: copied byte-for-byte, no scrubbing. Contents are vendor
+  demo configuration (localhost, Cluster1, LocalComputer). No credentials,
+  secrets, or site data are present in these eight tables.
+- variable.DBF / equip.DBF: NOT full copies. Variable Tags and Equipment are
+  schema-only for ticket #5 (describe_table only; list/upsert/delete reject them),
+  so only their live headers are needed. Each file is the verbatim header slice
+  (first header-length bytes) of the Example table with the dBASE record-count
+  field (bytes 4-7) zeroed and a single 0x1A EOF marker appended, yielding a
+  valid empty table with the real field names/types/widths. Full Example sizes
+  for reference: variable.DBF 3668262 bytes / 1115 records, equip.DBF 971269
+  bytes / 182 records. No record data from those tables is included.
+- .INF files (BOARDS.INF / PORTS.INF / UNITS.INF) were not captured; the engine
+  does not read them and stale-index invalidation targets .NDX files only.

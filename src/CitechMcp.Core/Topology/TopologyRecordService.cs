@@ -1,0 +1,1543 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using CitechMcp.Core.Dbf;
+using CitechMcp.Core.Environment;
+using CitechMcp.Core.Seams;
+using CitechMcp.Core.Tools;
+
+namespace CitechMcp.Core.Topology
+{
+    /// <summary>
+    /// Project Engineering service behind the generic Topology tools
+    /// (<c>describe_table</c>, <c>list_records</c>, <c>upsert_record</c>,
+    /// <c>delete_record</c>). Owns the DBF read/write path, identity-key
+    /// matching, Topology reference validation, dependent-delete handling,
+    /// and the write-guard chain (System Project block, Studio Lockout,
+    /// per-Project write lock, full in-memory validation, Snapshot Backup,
+    /// atomic same-directory swap, stale .ndx removal).
+    ///
+    /// Lock-held failures use the frozen <c>validation_failed</c> code: the
+    /// V1 enum has no concurrency code, and the details carry
+    /// <c>reason="project_write_lock_held"</c> plus best-effort owner
+    /// pid/timestamp.
+    ///
+    /// Snapshot Backup file scheme (grouped later by the backup-lifecycle
+    /// ticket): under <c>%LOCALAPPDATA%\CitechMcp\backups\&lt;project&gt;\</c>,
+    /// each affected file is copied to
+    /// <c>&lt;dbfFileName&gt;.yyyyMMdd-HHmmssfff.&lt;operationId8&gt;.bak</c>
+    /// where operationId8 is the first 8 hex characters of the per-call
+    /// operation GUID shared by every file of one mutating call (also
+    /// returned as <c>operation_id</c> in the tool data).
+    /// </summary>
+    public sealed class TopologyRecordService
+    {
+        private const int DefaultListLimit = 500;
+        private const int MaxListLimit = 5000;
+        private const string KeySeparator = "";
+
+        private readonly ToolContext _context;
+
+        public TopologyRecordService(ToolContext context)
+        {
+            _context = context;
+        }
+
+        // ------------------------------------------------------------------
+        // describe_table
+        // ------------------------------------------------------------------
+
+        public ToolResult DescribeTable(IReadOnlyDictionary<string, object> arguments)
+        {
+            DomainTableDefinition definition = ParseTable(arguments, topologyOnly: false);
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+            string projectDirectory = ResolveProjectDirectory(projectName);
+            string resolvedProjectName = projectName;
+
+            LoadedTable loaded = LoadTable(projectDirectory, definition);
+            List<object> fields = new List<object>();
+            foreach (DbfFieldDefinition field in loaded.Table.Fields)
+            {
+                fields.Add(new Dictionary<string, object>
+                {
+                    { "name", field.Name },
+                    { "width", field.Width },
+                    { "type", field.FieldType.ToString() }
+                });
+            }
+
+            Dictionary<string, object> data = new Dictionary<string, object>
+            {
+                { "table", definition.WireName },
+                { "dbf_file", loaded.ActualFileName },
+                { "project_name", resolvedProjectName },
+                { "fields", fields },
+                { "record_count", loaded.Table.Records.Count }
+            };
+            return ToolResult.Success(data);
+        }
+
+        // ------------------------------------------------------------------
+        // list_records
+        // ------------------------------------------------------------------
+
+        public ToolResult ListRecords(IReadOnlyDictionary<string, object> arguments)
+        {
+            DomainTableDefinition definition = ParseTable(arguments, topologyOnly: true);
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+            bool includeDeleted = TopologyToolArguments.GetBool(arguments, "include_deleted", false);
+            int limit = TopologyToolArguments.GetInt(arguments, "limit", DefaultListLimit);
+            int offset = TopologyToolArguments.GetInt(arguments, "offset", 0);
+            if (limit < 0 || offset < 0)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Arguments 'limit' and 'offset' must not be negative.",
+                    TopologyToolArguments.DetailsWithIssues(
+                        new Dictionary<string, object>
+                        {
+                            { "table", definition.WireName },
+                            { "project_name", projectName },
+                            {
+                                "issues", TopologyToolArguments.Issues(
+                                    TopologyToolArguments.Issue("Argument 'limit' must not be negative.", "limit"),
+                                    TopologyToolArguments.Issue("Argument 'offset' must not be negative.", "offset"))
+                            }
+                        }));
+            }
+
+            if (limit > MaxListLimit)
+            {
+                limit = MaxListLimit;
+            }
+
+            string projectDirectory = ResolveProjectDirectory(projectName);
+            LoadedTable loaded = LoadTable(projectDirectory, definition);
+
+            Dictionary<string, object> filter = ReadFilterArgument(arguments);
+            Dictionary<string, object> canonicalFilter = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            if (filter != null)
+            {
+                List<object> issues = new List<object>();
+                foreach (KeyValuePair<string, object> entry in filter)
+                {
+                    DbfFieldDefinition field = loaded.Table.FindField(entry.Key);
+                    if (field == null)
+                    {
+                        issues.Add(TopologyToolArguments.Issue(
+                            "Unknown filter field '" + entry.Key + "' for table '" + definition.WireName + "'.", entry.Key));
+                    }
+                    else
+                    {
+                        canonicalFilter[field.Name] = entry.Value;
+                    }
+                }
+
+                if (issues.Count > 0)
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Filter contains unknown field(s) for table '" + definition.WireName + "'.",
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "table", definition.WireName },
+                            { "dbf_file", loaded.ActualFileName },
+                            { "issues", issues }
+                        }));
+                }
+            }
+
+            List<DbfRecord> visible = new List<DbfRecord>();
+            foreach (DbfRecord record in loaded.Table.Records)
+            {
+                if (record.IsDeleted && !includeDeleted)
+                {
+                    continue;
+                }
+
+                if (!MatchesFilter(record, canonicalFilter))
+                {
+                    continue;
+                }
+
+                visible.Add(record);
+            }
+
+            List<object> duplicateKeys = FindDuplicateKeys(definition, visible.Where(r => !r.IsDeleted));
+            List<string> warnings = new List<string>();
+            if (duplicateKeys.Count > 0)
+            {
+                warnings.Add("duplicate_key: table '" + definition.WireName + "' contains "
+                    + duplicateKeys.Count + " duplicate identity key(s) among the returned rows.");
+            }
+
+            visible.Sort(delegate (DbfRecord left, DbfRecord right)
+            {
+                int byKey = CompareRecordsByKey(definition, left, right);
+                return byKey != 0 ? byKey : left.Index.CompareTo(right.Index);
+            });
+
+            int totalCount = visible.Count;
+            List<DbfRecord> page = visible.Skip(offset).Take(limit).ToList();
+
+            List<object> records = new List<object>();
+            foreach (DbfRecord record in page)
+            {
+                Dictionary<string, object> row = new Dictionary<string, object>();
+                foreach (DbfFieldDefinition field in loaded.Table.Fields)
+                {
+                    object value;
+                    row[field.Name] = record.Values.TryGetValue(field.Name, out value) ? value : null;
+                }
+
+                if (includeDeleted)
+                {
+                    row["_deleted"] = record.IsDeleted;
+                }
+
+                records.Add(row);
+            }
+
+            Dictionary<string, object> data = new Dictionary<string, object>
+            {
+                { "table", definition.WireName },
+                { "dbf_file", loaded.ActualFileName },
+                { "project_name", projectName },
+                { "records", records },
+                { "total_count", totalCount },
+                { "truncated", offset + page.Count < totalCount },
+                { "limit", limit },
+                { "offset", offset },
+                { "include_deleted", includeDeleted },
+                { "duplicate_keys", duplicateKeys }
+            };
+            return ToolResult.Success(data, warnings);
+        }
+
+        // ------------------------------------------------------------------
+        // upsert_record
+        // ------------------------------------------------------------------
+
+        public ToolResult UpsertRecord(IReadOnlyDictionary<string, object> arguments)
+        {
+            DomainTableDefinition definition = ParseTable(arguments, topologyOnly: true);
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+            Dictionary<string, object> inputRecord = TopologyToolArguments.RequireDictionary(arguments, "record");
+
+            using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
+            {
+                string projectDirectory = ResolveProjectDirectory(projectName);
+                LoadedTable loaded = LoadTable(projectDirectory, definition);
+
+                // Unknown / duplicated field names.
+                List<object> issues = new List<object>();
+                Dictionary<string, object> patch = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, DbfFieldDefinition> patchFields = new Dictionary<string, DbfFieldDefinition>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<string, object> entry in inputRecord)
+                {
+                    DbfFieldDefinition field = loaded.Table.FindField(entry.Key);
+                    if (field == null)
+                    {
+                        issues.Add(TopologyToolArguments.Issue(
+                            "Unknown field '" + entry.Key + "' for table '" + definition.WireName + "'.", entry.Key));
+                        continue;
+                    }
+
+                    if (patch.ContainsKey(field.Name))
+                    {
+                        issues.Add(TopologyToolArguments.Issue(
+                            "Field '" + field.Name + "' was supplied more than once (case-insensitively).", field.Name));
+                        continue;
+                    }
+
+                    patch[field.Name] = entry.Value;
+                    patchFields[field.Name] = field;
+                }
+
+                if (issues.Count > 0)
+                {
+                    throw ValidationWithIssues(definition, loaded, projectName, issues);
+                }
+
+                // Full non-empty identity key is required to identify/create the row.
+                List<object> keyIssues = new List<object>();
+                foreach (string keyField in definition.IdentityKeyFields)
+                {
+                    object keyValue;
+                    if (!patch.TryGetValue(keyField, out keyValue))
+                    {
+                        keyIssues.Add(TopologyToolArguments.Issue(
+                            "Identity key field '" + keyField + "' is required for table '" + definition.WireName + "'.", keyField));
+                    }
+                    else if (TopologyToolArguments.Stringify(keyValue).Trim().Length == 0)
+                    {
+                        keyIssues.Add(TopologyToolArguments.Issue(
+                            "Identity key field '" + keyField + "' must be non-empty.", keyField));
+                    }
+                }
+
+                if (keyIssues.Count > 0)
+                {
+                    throw ValidationWithIssues(definition, loaded, projectName, keyIssues);
+                }
+
+                string patchKeyTuple = KeyTupleFromValues(definition, patch);
+                List<DbfRecord> matches = loaded.Table.Records
+                    .Where(r => !r.IsDeleted && KeyTupleFromValues(definition, r.Values) == patchKeyTuple)
+                    .ToList();
+                if (matches.Count > 1)
+                {
+                    throw DuplicateKeyException(definition, loaded, patch, matches);
+                }
+
+                DbfRecord existing = matches.Count == 1 ? matches[0] : null;
+
+                // Merged row: existing values kept for omitted fields, explicit
+                // empty/null clears, new rows start from blanks.
+                Dictionary<string, object> merged = existing != null
+                    ? new Dictionary<string, object>(existing.Values)
+                    : loaded.Table.DecodeRecord(loaded.Table.CreateBlankRecordBytes());
+                foreach (KeyValuePair<string, object> entry in patch)
+                {
+                    merged[entry.Key] = entry.Value;
+                }
+
+                ValidateMergedRow(definition, loaded, merged, projectDirectory);
+
+                string operationId = Guid.NewGuid().ToString("N");
+                string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+                List<string> backups = new List<string>
+                {
+                    BackupTable(projectName, loaded, operationId, operationTimestamp)
+                };
+
+                DbfRecord targetRecord;
+                if (existing != null)
+                {
+                    byte[] raw = (byte[])existing.RawBytes.Clone();
+                    foreach (KeyValuePair<string, object> entry in patch)
+                    {
+                        loaded.Table.ApplyFieldValue(raw, patchFields[entry.Key], entry.Value);
+                    }
+
+                    existing.RawBytes = raw;
+                    existing.Values = merged;
+                    targetRecord = existing;
+                }
+                else
+                {
+                    byte[] raw = loaded.Table.CreateBlankRecordBytes();
+                    foreach (KeyValuePair<string, object> entry in patch)
+                    {
+                        loaded.Table.ApplyFieldValue(raw, patchFields[entry.Key], entry.Value);
+                    }
+
+                    targetRecord = new DbfRecord(loaded.Table.Records.Count, false, raw, merged);
+                    loaded.Table.Records.Add(targetRecord);
+                }
+
+                WriteTableAtomically(loaded, projectDirectory);
+                DeleteStaleIndex(projectDirectory, loaded.ActualFileName);
+
+                Dictionary<string, object> data = new Dictionary<string, object>
+                {
+                    { "table", definition.WireName },
+                    { "dbf_file", loaded.ActualFileName },
+                    { "project_name", projectName },
+                    { "operation_id", operationId },
+                    { "action", existing != null ? "updated" : "created" },
+                    { "key", KeyDictionary(definition, merged) },
+                    { "record", merged },
+                    { "backups", backups.Cast<object>().ToList() }
+                };
+                return ToolResult.Success(data);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // delete_record
+        // ------------------------------------------------------------------
+
+        public ToolResult DeleteRecord(IReadOnlyDictionary<string, object> arguments)
+        {
+            DomainTableDefinition definition = ParseTable(arguments, topologyOnly: true);
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+            Dictionary<string, object> inputKey = ReadKeyArgument(arguments, definition);
+            bool force = TopologyToolArguments.GetBool(arguments, "force", false);
+
+            using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
+            {
+                string projectDirectory = ResolveProjectDirectory(projectName);
+                LoadedTable loaded = LoadTable(projectDirectory, definition);
+                Dictionary<DomainTable, LoadedTable> loadedByTable = new Dictionary<DomainTable, LoadedTable>
+                {
+                    { definition.Table, loaded }
+                };
+
+                // Normalize and validate the identity-key input.
+                List<object> keyIssues = new List<object>();
+                Dictionary<string, object> requestedKey = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<string, object> entry in inputKey)
+                {
+                    DbfFieldDefinition field = loaded.Table.FindField(entry.Key);
+                    if (field == null)
+                    {
+                        keyIssues.Add(TopologyToolArguments.Issue(
+                            "Unknown key field '" + entry.Key + "' for table '" + definition.WireName + "'.", entry.Key));
+                    }
+                    else
+                    {
+                        requestedKey[field.Name] = entry.Value;
+                    }
+                }
+
+                foreach (string keyField in definition.IdentityKeyFields)
+                {
+                    object value;
+                    if (!requestedKey.TryGetValue(keyField, out value))
+                    {
+                        keyIssues.Add(TopologyToolArguments.Issue(
+                            "Identity key field '" + keyField + "' is required for table '" + definition.WireName + "'.", keyField));
+                    }
+                    else if (TopologyToolArguments.Stringify(value).Trim().Length == 0)
+                    {
+                        keyIssues.Add(TopologyToolArguments.Issue(
+                            "Identity key field '" + keyField + "' must be non-empty.", keyField));
+                    }
+                }
+
+                if (keyIssues.Count > 0)
+                {
+                    throw ValidationWithIssues(definition, loaded, projectName, keyIssues);
+                }
+
+                string keyTuple = KeyTupleFromValues(definition, requestedKey);
+                List<DbfRecord> matches = loaded.Table.Records
+                    .Where(r => !r.IsDeleted && KeyTupleFromValues(definition, r.Values) == keyTuple)
+                    .ToList();
+                if (matches.Count == 0)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.NotFound,
+                        "No live '" + definition.WireName + "' record matches the supplied key.",
+                        new Dictionary<string, object>
+                        {
+                            { "table", definition.WireName },
+                            { "dbf_file", loaded.ActualFileName },
+                            { "project_name", projectName },
+                            { "key", KeyDictionary(definition, requestedKey) }
+                        });
+                }
+
+                if (matches.Count > 1)
+                {
+                    throw DuplicateKeyException(definition, loaded, requestedKey, matches);
+                }
+
+                DbfRecord target = matches[0];
+
+                Dictionary<DomainTable, Dictionary<int, DbfRecord>> toDelete = new Dictionary<DomainTable, Dictionary<int, DbfRecord>>();
+                List<ManifestEntry> directDependents = new List<ManifestEntry>();
+                CollectDeleteClosure(definition, target, projectDirectory, loadedByTable, toDelete, directDependents, isTarget: true);
+
+                if (directDependents.Count > 0 && !force)
+                {
+                    List<object> dependentData = directDependents.Select(m => (object)m.ToDictionary()).ToList();
+                    List<object> cascadeData = BuildManifest(definition, target, toDelete, loadedByTable)
+                        .Where(m => !(m.TableEnum == definition.Table && m.RecordIndex == target.Index))
+                        .Select(m => (object)m.ToDictionary())
+                        .ToList();
+                    throw new ToolException(
+                        ToolErrorCode.DependentRecordsExist,
+                        "Cannot delete '" + definition.WireName + "' record because dependent Topology records exist. Pass force=true to cascade the logical delete.",
+                        new Dictionary<string, object>
+                        {
+                            { "table", definition.WireName },
+                            { "dbf_file", loaded.ActualFileName },
+                            { "project_name", projectName },
+                            { "key", KeyDictionary(definition, target.Values) },
+                            { "dependents", dependentData },
+                            { "dependent_count", dependentData.Count },
+                            { "cascade_dependents", cascadeData },
+                            { "force", false }
+                        });
+                }
+
+                List<ManifestEntry> manifest = BuildManifest(definition, target, toDelete, loadedByTable);
+                string operationId = Guid.NewGuid().ToString("N");
+                string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+
+                List<LoadedTable> affectedTables = toDelete.Keys
+                    .Select(t => loadedByTable[t])
+                    .ToList();
+                List<string> backups = new List<string>();
+                foreach (LoadedTable affected in affectedTables)
+                {
+                    backups.Add(BackupTable(projectName, affected, operationId, operationTimestamp));
+                }
+
+                foreach (KeyValuePair<DomainTable, Dictionary<int, DbfRecord>> pair in toDelete)
+                {
+                    LoadedTable affected = loadedByTable[pair.Key];
+                    foreach (DbfRecord record in pair.Value.Values)
+                    {
+                        byte[] raw = (byte[])record.RawBytes.Clone();
+                        DbfTableFile.SetRecordDeleted(raw, true);
+                        record.RawBytes = raw;
+                        record.IsDeleted = true;
+                    }
+
+                    WriteTableAtomically(affected, projectDirectory);
+                    DeleteStaleIndex(projectDirectory, affected.ActualFileName);
+                }
+
+                Dictionary<string, object> data = new Dictionary<string, object>
+                {
+                    { "table", definition.WireName },
+                    { "dbf_file", loaded.ActualFileName },
+                    { "project_name", projectName },
+                    { "operation_id", operationId },
+                    { "action", "deleted" },
+                    { "force", force },
+                    { "key", KeyDictionary(definition, target.Values) },
+                    { "deleted", manifest.Select(m => (object)m.ToDictionary()).ToList() },
+                    { "deleted_count", manifest.Count },
+                    { "backups", backups.Cast<object>().ToList() }
+                };
+                return ToolResult.Success(data);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Validation of a merged upsert row
+        // ------------------------------------------------------------------
+
+        private void ValidateMergedRow(
+            DomainTableDefinition definition,
+            LoadedTable loaded,
+            Dictionary<string, object> merged,
+            string projectDirectory)
+        {
+            List<object> overflowIssues = new List<object>();
+            List<object> validationIssues = new List<object>();
+
+            foreach (DbfFieldDefinition field in loaded.Table.Fields)
+            {
+                object value;
+                merged.TryGetValue(field.Name, out value);
+                try
+                {
+                    loaded.Table.EncodeField(field, value);
+                }
+                catch (DbfFieldEncodeException ex)
+                {
+                    Dictionary<string, object> issue = new Dictionary<string, object>
+                    {
+                        { "field", ex.FieldName },
+                        { "width", ex.Width },
+                        { "kind", ex.Kind == DbfFieldEncodeErrorKind.Overflow
+                            ? "field_overflow"
+                            : ex.Kind == DbfFieldEncodeErrorKind.UnmappableCharacter ? "unmappable_character" : "type_mismatch" },
+                        { "message", ex.Message }
+                    };
+                    if (ex.ByteLength >= 0)
+                    {
+                        issue["byte_length"] = ex.ByteLength;
+                    }
+
+                    if (ex.Value is string)
+                    {
+                        issue["value"] = ex.Value;
+                    }
+
+                    if (ex.Kind == DbfFieldEncodeErrorKind.Overflow)
+                    {
+                        overflowIssues.Add(issue);
+                    }
+                    else
+                    {
+                        validationIssues.Add(issue);
+                    }
+                }
+            }
+
+            foreach (string keyField in definition.IdentityKeyFields)
+            {
+                object value;
+                merged.TryGetValue(keyField, out value);
+                if (TopologyToolArguments.Stringify(value).Trim().Length == 0)
+                {
+                    validationIssues.Add(TopologyToolArguments.Issue(
+                        "Identity key field '" + keyField + "' must be non-empty.", keyField));
+                }
+            }
+
+            validationIssues.AddRange(ValidateReferences(definition, merged, projectDirectory));
+
+            if (overflowIssues.Count > 0)
+            {
+                throw new ToolException(
+                    ToolErrorCode.FieldOverflow,
+                    "One or more fields exceed their DBF width in system ANSI encoding; no values were written.",
+                    new Dictionary<string, object>
+                    {
+                        { "table", definition.WireName },
+                        { "dbf_file", loaded.ActualFileName },
+                        { "key", KeyDictionary(definition, merged) },
+                        { "issues", overflowIssues }
+                    });
+            }
+
+            if (validationIssues.Count > 0)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "The merged record failed validation; no values were written.",
+                    new Dictionary<string, object>
+                    {
+                        { "table", definition.WireName },
+                        { "dbf_file", loaded.ActualFileName },
+                        { "key", KeyDictionary(definition, merged) },
+                        { "issues", validationIssues }
+                    });
+            }
+        }
+
+        private List<object> ValidateReferences(
+            DomainTableDefinition definition,
+            Dictionary<string, object> merged,
+            string projectDirectory)
+        {
+            List<object> issues = new List<object>();
+            Dictionary<DomainTable, ReferenceScan> scans = new Dictionary<DomainTable, ReferenceScan>();
+
+            Func<DomainTable, ReferenceScan> scan = delegate (DomainTable table)
+            {
+                ReferenceScan existing;
+                if (!scans.TryGetValue(table, out existing))
+                {
+                    existing = ScanReferenceTable(projectDirectory, DomainTableCatalog.Get(table));
+                    scans[table] = existing;
+                }
+
+                return existing;
+            };
+
+            switch (definition.Table)
+            {
+                case DomainTable.Board:
+                    RequireReference(
+                        issues, merged, "SERVER", scan, DomainTable.Computer,
+                        KeyOf(DomainTable.Computer, "NAME", FieldString(merged, "SERVER")), required: true);
+                    break;
+                case DomainTable.Port:
+                    RequireReference(
+                        issues, merged, "SERVER", scan, DomainTable.Computer,
+                        KeyOf(DomainTable.Computer, "NAME", FieldString(merged, "SERVER")), required: true);
+                    RequireReference(
+                        issues, merged, "BOARD", scan, DomainTable.Board,
+                        KeyOf(DomainTable.Board, "SERVER", FieldString(merged, "SERVER"), "NAME", FieldString(merged, "BOARD")), required: true);
+                    break;
+                case DomainTable.IoDevice:
+                    RequireReference(
+                        issues, merged, "SERVER", scan, DomainTable.Computer,
+                        KeyOf(DomainTable.Computer, "NAME", FieldString(merged, "SERVER")), required: true);
+                    RequireReference(
+                        issues, merged, "PORT", scan, DomainTable.Port,
+                        KeyOf(DomainTable.Port, "SERVER", FieldString(merged, "SERVER"), "NAME", FieldString(merged, "PORT")), required: true);
+                    break;
+                case DomainTable.AlarmServer:
+                case DomainTable.TrendServer:
+                case DomainTable.ReportServer:
+                    RequireReference(
+                        issues, merged, "CLUSTER", scan, DomainTable.Cluster,
+                        KeyOf(DomainTable.Cluster, "NAME", FieldString(merged, "CLUSTER")), required: false);
+                    break;
+            }
+
+            return issues;
+        }
+
+        private static void RequireReference(
+            List<object> issues,
+            Dictionary<string, object> merged,
+            string fieldName,
+            Func<DomainTable, ReferenceScan> scan,
+            DomainTable referencedTable,
+            Dictionary<string, object> referencedKey,
+            bool required)
+        {
+            string value = FieldString(merged, fieldName);
+            DomainTableDefinition referencedDefinition = DomainTableCatalog.Get(referencedTable);
+            if (value.Length == 0)
+            {
+                if (required)
+                {
+                    issues.Add(new Dictionary<string, object>
+                    {
+                        { "field", fieldName },
+                        { "referenced_table", referencedDefinition.WireName },
+                        { "message", "Field '" + fieldName + "' is required and must reference an existing '" + referencedDefinition.WireName + "' record." }
+                    });
+                }
+
+                return;
+            }
+
+            ReferenceScan referenceScan = scan(referencedTable);
+            string tuple = KeyTupleFromValues(referencedDefinition, referencedKey);
+            if (!referenceScan.TableFound)
+            {
+                issues.Add(new Dictionary<string, object>
+                {
+                    { "field", fieldName },
+                    { "referenced_table", referencedDefinition.WireName },
+                    { "referenced_key", referencedKey },
+                    { "message", "Referenced table '" + referencedDefinition.WireName + "' file was not found in the Project." }
+                });
+            }
+            else if (!referenceScan.KeyTuples.Contains(tuple))
+            {
+                issues.Add(new Dictionary<string, object>
+                {
+                    { "field", fieldName },
+                    { "referenced_table", referencedDefinition.WireName },
+                    { "referenced_key", referencedKey },
+                    { "message", "Field '" + fieldName + "' references a '" + referencedDefinition.WireName + "' record that does not exist in the Project." }
+                });
+            }
+        }
+
+        private static Dictionary<string, object> KeyOf(DomainTable table, params string[] fieldValuePairs)
+        {
+            Dictionary<string, object> key = new Dictionary<string, object>();
+            for (int i = 0; i + 1 < fieldValuePairs.Length; i += 2)
+            {
+                key[fieldValuePairs[i]] = fieldValuePairs[i + 1];
+            }
+
+            return key;
+        }
+
+        private sealed class ReferenceScan
+        {
+            public bool TableFound { get; set; }
+
+            public HashSet<string> KeyTuples { get; } = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        private ReferenceScan ScanReferenceTable(string projectDirectory, DomainTableDefinition definition)
+        {
+            ReferenceScan scan = new ReferenceScan();
+            LoadedTable loaded;
+            if (!TryLoadTable(projectDirectory, definition, out loaded))
+            {
+                return scan;
+            }
+
+            scan.TableFound = true;
+            foreach (DbfRecord record in loaded.Table.Records)
+            {
+                if (!record.IsDeleted)
+                {
+                    scan.KeyTuples.Add(KeyTupleFromValues(definition, record.Values));
+                }
+            }
+
+            return scan;
+        }
+
+        // ------------------------------------------------------------------
+        // Delete closure / dependents
+        // ------------------------------------------------------------------
+
+        private sealed class ManifestEntry
+        {
+            public DomainTable TableEnum { get; set; }
+
+            public string Table { get; set; }
+
+            public string DbfFile { get; set; }
+
+            public Dictionary<string, object> Key { get; set; }
+
+            public int RecordIndex { get; set; }
+
+            public string SortTuple { get; set; }
+
+            public Dictionary<string, object> ToDictionary()
+            {
+                return new Dictionary<string, object>
+                {
+                    { "table", Table },
+                    { "dbf_file", DbfFile },
+                    { "key", Key },
+                    { "record_index", RecordIndex }
+                };
+            }
+        }
+
+        private void CollectDeleteClosure(
+            DomainTableDefinition definition,
+            DbfRecord record,
+            string projectDirectory,
+            Dictionary<DomainTable, LoadedTable> loadedByTable,
+            Dictionary<DomainTable, Dictionary<int, DbfRecord>> toDelete,
+            List<ManifestEntry> directDependents,
+            bool isTarget)
+        {
+            Dictionary<int, DbfRecord> forTable;
+            if (!toDelete.TryGetValue(definition.Table, out forTable))
+            {
+                forTable = new Dictionary<int, DbfRecord>();
+                toDelete[definition.Table] = forTable;
+            }
+
+            if (forTable.ContainsKey(record.Index))
+            {
+                return;
+            }
+
+            forTable[record.Index] = record;
+
+            foreach (ManifestEntry dependent in DirectDependents(definition, record, projectDirectory, loadedByTable))
+            {
+                if (isTarget)
+                {
+                    directDependents.Add(dependent);
+                }
+
+                DomainTableDefinition dependentDefinition = DomainTableCatalog.Get(dependent.TableEnum);
+                LoadedTable dependentLoaded = loadedByTable[dependent.TableEnum];
+                DbfRecord dependentRecord = dependentLoaded.Table.Records[dependent.RecordIndex];
+                CollectDeleteClosure(dependentDefinition, dependentRecord, projectDirectory, loadedByTable, toDelete, directDependents, isTarget: false);
+            }
+        }
+
+        private List<ManifestEntry> DirectDependents(
+            DomainTableDefinition definition,
+            DbfRecord record,
+            string projectDirectory,
+            Dictionary<DomainTable, LoadedTable> loadedByTable)
+        {
+            List<ManifestEntry> result = new List<ManifestEntry>();
+            switch (definition.Table)
+            {
+                case DomainTable.Computer:
+                    string computer = FieldString(record.Values, "NAME");
+                    AddDependents(result, DomainTable.Board, projectDirectory, loadedByTable,
+                        row => ValuesEqual(FieldString(row, "SERVER"), computer));
+                    AddDependents(result, DomainTable.Port, projectDirectory, loadedByTable,
+                        row => ValuesEqual(FieldString(row, "SERVER"), computer));
+                    AddDependents(result, DomainTable.IoDevice, projectDirectory, loadedByTable,
+                        row => ValuesEqual(FieldString(row, "SERVER"), computer));
+                    break;
+                case DomainTable.Board:
+                    string boardServer = FieldString(record.Values, "SERVER");
+                    string boardName = FieldString(record.Values, "NAME");
+                    AddDependents(result, DomainTable.Port, projectDirectory, loadedByTable,
+                        row => ValuesEqual(FieldString(row, "SERVER"), boardServer) && ValuesEqual(FieldString(row, "BOARD"), boardName));
+                    break;
+                case DomainTable.Port:
+                    string portServer = FieldString(record.Values, "SERVER");
+                    string portName = FieldString(record.Values, "NAME");
+                    AddDependents(result, DomainTable.IoDevice, projectDirectory, loadedByTable,
+                        row => ValuesEqual(FieldString(row, "SERVER"), portServer) && ValuesEqual(FieldString(row, "PORT"), portName));
+                    break;
+                case DomainTable.Cluster:
+                    string cluster = FieldString(record.Values, "NAME");
+                    AddDependents(result, DomainTable.AlarmServer, projectDirectory, loadedByTable,
+                        row => !string.IsNullOrWhiteSpace(FieldString(row, "CLUSTER")) && ValuesEqual(FieldString(row, "CLUSTER"), cluster));
+                    AddDependents(result, DomainTable.TrendServer, projectDirectory, loadedByTable,
+                        row => !string.IsNullOrWhiteSpace(FieldString(row, "CLUSTER")) && ValuesEqual(FieldString(row, "CLUSTER"), cluster));
+                    AddDependents(result, DomainTable.ReportServer, projectDirectory, loadedByTable,
+                        row => !string.IsNullOrWhiteSpace(FieldString(row, "CLUSTER")) && ValuesEqual(FieldString(row, "CLUSTER"), cluster));
+                    break;
+            }
+
+            return result;
+        }
+
+        private void AddDependents(
+            List<ManifestEntry> result,
+            DomainTable dependentTable,
+            string projectDirectory,
+            Dictionary<DomainTable, LoadedTable> loadedByTable,
+            Func<Dictionary<string, object>, bool> predicate)
+        {
+            LoadedTable loaded;
+            if (!loadedByTable.TryGetValue(dependentTable, out loaded))
+            {
+                DomainTableDefinition dependentDefinition = DomainTableCatalog.Get(dependentTable);
+                if (!TryLoadTable(projectDirectory, dependentDefinition, out loaded))
+                {
+                    return;
+                }
+
+                loadedByTable[dependentTable] = loaded;
+            }
+
+            DomainTableDefinition definition = DomainTableCatalog.Get(dependentTable);
+            foreach (DbfRecord row in loaded.Table.Records)
+            {
+                if (row.IsDeleted || !predicate(row.Values))
+                {
+                    continue;
+                }
+
+                result.Add(new ManifestEntry
+                {
+                    TableEnum = dependentTable,
+                    Table = definition.WireName,
+                    DbfFile = loaded.ActualFileName,
+                    Key = KeyDictionary(definition, row.Values),
+                    RecordIndex = row.Index,
+                    SortTuple = KeyTupleFromValues(definition, row.Values)
+                });
+            }
+        }
+
+        private List<ManifestEntry> BuildManifest(
+            DomainTableDefinition targetDefinition,
+            DbfRecord target,
+            Dictionary<DomainTable, Dictionary<int, DbfRecord>> toDelete,
+            Dictionary<DomainTable, LoadedTable> loadedByTable)
+        {
+            List<ManifestEntry> entries = new List<ManifestEntry>();
+            foreach (KeyValuePair<DomainTable, Dictionary<int, DbfRecord>> pair in toDelete)
+            {
+                DomainTableDefinition definition = DomainTableCatalog.Get(pair.Key);
+                LoadedTable loaded = loadedByTable[pair.Key];
+                foreach (DbfRecord record in pair.Value.Values)
+                {
+                    entries.Add(new ManifestEntry
+                    {
+                        TableEnum = pair.Key,
+                        Table = definition.WireName,
+                        DbfFile = loaded.ActualFileName,
+                        Key = KeyDictionary(definition, record.Values),
+                        RecordIndex = record.Index,
+                        SortTuple = KeyTupleFromValues(definition, record.Values)
+                    });
+                }
+            }
+
+            ManifestEntry targetEntry = entries.First(m => m.TableEnum == targetDefinition.Table && m.RecordIndex == target.Index);
+            List<ManifestEntry> rest = entries
+                .Where(m => !(m.TableEnum == targetDefinition.Table && m.RecordIndex == target.Index))
+                .OrderBy(m => m.Table, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(m => m.SortTuple, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(m => m.RecordIndex)
+                .ToList();
+            rest.Insert(0, targetEntry);
+            return rest;
+        }
+
+        // ------------------------------------------------------------------
+        // Guards, project resolution, table loading
+        // ------------------------------------------------------------------
+
+        private ProjectWriteLock AcquireWriteLockOrThrow(string projectName)
+        {
+            // (1) System Project write-block (name-based, before any file access).
+            if (SystemProjectClassifier.IsSystemProject(projectName))
+            {
+                throw new ToolException(
+                    ToolErrorCode.SystemProjectReadonly,
+                    "Project '" + projectName + "' is a System Project and is read-only.",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "system_project" }
+                    });
+            }
+
+            // (2) Studio Lockout.
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Topology write tools require a host environment, which is not configured.");
+            }
+
+            if (_context.HostEnvironment.IsCitectStudioRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.StudioLockout,
+                    "Citect Studio is running; configuration-table writes are blocked (Studio Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "studio_running" }
+                    });
+            }
+
+            // (3) Per-Project write lock, fail-fast when held.
+            ProjectLockOwnerInfo owner;
+            ProjectWriteLock writeLock = ProjectWriteLock.TryAcquire(ResolveLocksDirectory(), projectName, out owner);
+            if (writeLock == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Project '" + projectName + "' is already being written by another CitechMCP process (write lock held).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "project_write_lock_held" },
+                        { "lock_file", owner != null ? owner.LockFilePath : null },
+                        { "owner_pid", owner != null && owner.OwnerPid.HasValue ? (object)owner.OwnerPid.Value : null },
+                        { "owner_timestamp", owner != null ? owner.OwnerTimestamp : null },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "The per-Project write lock is held by another process; retry after it completes.", "project_name"))
+                        }
+                    });
+            }
+
+            return writeLock;
+        }
+
+        private string ResolveLocksDirectory()
+        {
+            if (_context != null && !string.IsNullOrWhiteSpace(_context.LocksDirectoryOverride))
+            {
+                return _context.LocksDirectoryOverride;
+            }
+
+            return Path.Combine(
+                global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.LocalApplicationData),
+                "CitechMcp", "locks");
+        }
+
+        private string ResolveBackupsRoot()
+        {
+            if (_context != null && !string.IsNullOrWhiteSpace(_context.BackupsDirectoryOverride))
+            {
+                return _context.BackupsDirectoryOverride;
+            }
+
+            return Path.Combine(
+                global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.LocalApplicationData),
+                "CitechMcp", "backups");
+        }
+
+        private static void ValidateSingleSegmentProjectName(string projectName)
+        {
+            if (!CitectHostEnvironment.IsSinglePathSegment(projectName))
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument 'project_name' must be a single Project name without path separators.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Argument 'project_name' must be a single Project name without path separators.", "project_name"))
+                        }
+                    }));
+            }
+        }
+
+        private string ResolveProjectDirectory(string projectName)
+        {
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Topology tools require a host environment, which is not configured.");
+            }
+
+            string directory = _context.HostEnvironment.ResolveProjectDirectory(projectName);
+            if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
+            {
+                return directory;
+            }
+
+            string userRoot = null;
+            ResolvedPath resolvedUserRoot = _context.HostEnvironment.ResolveUserRootPath();
+            if (resolvedUserRoot != null)
+            {
+                userRoot = resolvedUserRoot.Path;
+            }
+
+            if (string.IsNullOrWhiteSpace(userRoot))
+            {
+                userRoot = _context.HostEnvironment.ResolveUserRoot();
+            }
+
+            if (!string.IsNullOrWhiteSpace(userRoot))
+            {
+                string candidate = Path.Combine(userRoot, projectName);
+                if (Directory.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            throw new ToolException(
+                ToolErrorCode.NotFound,
+                "Project '" + projectName + "' was not found.",
+                new Dictionary<string, object> { { "project_name", projectName } });
+        }
+
+        private sealed class LoadedTable
+        {
+            public DomainTableDefinition Definition { get; set; }
+
+            public string FilePath { get; set; }
+
+            public string ActualFileName { get; set; }
+
+            public DbfTableFile Table { get; set; }
+        }
+
+        private LoadedTable LoadTable(string projectDirectory, DomainTableDefinition definition)
+        {
+            LoadedTable loaded;
+            if (!TryLoadTable(projectDirectory, definition, out loaded))
+            {
+                throw new ToolException(
+                    ToolErrorCode.NotFound,
+                    "Table '" + definition.WireName + "' (" + definition.CanonicalDbfFileName + ") was not found in the Project.",
+                    new Dictionary<string, object>
+                    {
+                        { "table", definition.WireName },
+                        { "dbf_file", definition.CanonicalDbfFileName }
+                    });
+            }
+
+            return loaded;
+        }
+
+        private bool TryLoadTable(string projectDirectory, DomainTableDefinition definition, out LoadedTable loaded)
+        {
+            loaded = null;
+            string filePath = FindDbfFile(projectDirectory, definition);
+            if (filePath == null)
+            {
+                return false;
+            }
+
+            DbfTableFile table;
+            try
+            {
+                table = DbfTableFile.ReadFromFile(filePath);
+            }
+            catch (DbfFormatException ex)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Table '" + definition.WireName + "' is not a readable dBASE III file: " + ex.Message,
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "table", definition.WireName },
+                        { "dbf_file", Path.GetFileName(filePath) },
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(ex.Message)) }
+                    }));
+            }
+
+            loaded = new LoadedTable
+            {
+                Definition = definition,
+                FilePath = filePath,
+                ActualFileName = Path.GetFileName(filePath),
+                Table = table
+            };
+            return true;
+        }
+
+        private static string FindDbfFile(string projectDirectory, DomainTableDefinition definition)
+        {
+            if (string.IsNullOrWhiteSpace(projectDirectory) || !Directory.Exists(projectDirectory))
+            {
+                return null;
+            }
+
+            string expected = definition.CanonicalDbfFileName;
+            foreach (string file in Directory.GetFiles(projectDirectory))
+            {
+                if (string.Equals(Path.GetFileName(file), expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return file;
+                }
+            }
+
+            return null;
+        }
+
+        private DomainTableDefinition ParseTable(IReadOnlyDictionary<string, object> arguments, bool topologyOnly)
+        {
+            string raw = TopologyToolArguments.RequireString(arguments, "table");
+            DomainTable table;
+            if (!DomainTableCatalog.TryParse(raw, out table))
+            {
+                throw TopologyToolArguments.Validation(
+                    "Unknown table '" + raw + "'.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "table", raw },
+                        { "allowed_tables", (topologyOnly ? DomainTableCatalog.TopologyWireNames() : DomainTableCatalog.AllWireNames()).Cast<object>().ToList() },
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue("Unknown table '" + raw + "'.", "table")) }
+                    }));
+            }
+
+            DomainTableDefinition definition = DomainTableCatalog.Get(table);
+            if (topologyOnly && !definition.IsTopology)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Table '" + definition.WireName + "' is not a generic Topology table; use its specialized tools.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "table", definition.WireName },
+                        { "allowed_tables", DomainTableCatalog.TopologyWireNames().Cast<object>().ToList() },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Table '" + definition.WireName + "' is not allow-listed for generic Topology tools.", "table"))
+                        }
+                    }));
+            }
+
+            return definition;
+        }
+
+        // ------------------------------------------------------------------
+        // Backup, atomic write, index invalidation
+        // ------------------------------------------------------------------
+
+        private string BackupTable(string projectName, LoadedTable loaded, string operationId, string operationTimestamp)
+        {
+            string backupDirectory = Path.Combine(ResolveBackupsRoot(), projectName.Trim());
+            Directory.CreateDirectory(backupDirectory);
+            string operationToken = operationId.Length >= 8 ? operationId.Substring(0, 8) : operationId;
+            string destination = Path.Combine(
+                backupDirectory,
+                loaded.ActualFileName + "." + operationTimestamp + "." + operationToken + ".bak");
+            int suffix = 2;
+            string candidate = destination;
+            while (File.Exists(candidate))
+            {
+                candidate = Path.Combine(
+                    backupDirectory,
+                    loaded.ActualFileName + "." + operationTimestamp + "." + operationToken + "-" + suffix + ".bak");
+                suffix++;
+            }
+
+            File.Copy(loaded.FilePath, candidate);
+            return candidate;
+        }
+
+        private static void WriteTableAtomically(LoadedTable loaded, string projectDirectory)
+        {
+            byte[] bytes = loaded.Table.ToBytes();
+            string tempPath = Path.Combine(
+                projectDirectory,
+                loaded.ActualFileName + ".citechmcp-tmp-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (FileStream stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
+
+                if (File.Exists(loaded.FilePath))
+                {
+                    File.Replace(tempPath, loaded.FilePath, null);
+                }
+                else
+                {
+                    File.Move(tempPath, loaded.FilePath);
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Best-effort temp cleanup; the swapped target is already durable.
+                }
+            }
+        }
+
+        private static void DeleteStaleIndex(string projectDirectory, string actualFileName)
+        {
+            string stem = Path.GetFileNameWithoutExtension(actualFileName);
+            string expected = stem + ".ndx";
+            foreach (string file in Directory.GetFiles(projectDirectory))
+            {
+                if (string.Equals(Path.GetFileName(file), expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Delete(file);
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Key / value helpers
+        // ------------------------------------------------------------------
+
+        private static Dictionary<string, object> ReadFilterArgument(IReadOnlyDictionary<string, object> arguments)
+        {
+            object raw;
+            if (!arguments.TryGetValue("filter", out raw) || raw == null)
+            {
+                return null;
+            }
+
+            string text = raw as string;
+            if (text == null)
+            {
+                return TopologyToolArguments.OptionalDictionary(arguments, "filter");
+            }
+
+            // Also accept "FIELD=value;FIELD2=value2" string filters.
+            Dictionary<string, object> filter = new Dictionary<string, object>();
+            foreach (string pair in text.Split(';'))
+            {
+                string trimmed = pair.Trim();
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
+                int equals = trimmed.IndexOf('=');
+                if (equals <= 0)
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Argument 'filter' must be an object or a 'FIELD=value' string.",
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            {
+                                "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                    "Filter segment '" + trimmed + "' is not in FIELD=value form.", "filter"))
+                            }
+                        }));
+                }
+
+                filter[trimmed.Substring(0, equals).Trim()] = trimmed.Substring(equals + 1).Trim();
+            }
+
+            return filter;
+        }
+
+        private static Dictionary<string, object> ReadKeyArgument(
+            IReadOnlyDictionary<string, object> arguments,
+            DomainTableDefinition definition)
+        {
+            object raw;
+            if (arguments.TryGetValue("key", out raw))
+            {
+                string text = raw as string;
+                if (text != null)
+                {
+                    // String shorthand is accepted only for single-field identity keys.
+                    if (definition.IdentityKeyFields.Count != 1)
+                    {
+                        throw TopologyToolArguments.Validation(
+                            "Argument 'key' must be an object for table '" + definition.WireName + "' because its identity key is composite.",
+                            TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                            {
+                                { "table", definition.WireName },
+                                {
+                                    "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                        "Argument 'key' must be an object with fields " + string.Join(", ", definition.IdentityKeyFields) + ".", "key"))
+                                }
+                            }));
+                    }
+
+                    return new Dictionary<string, object> { { definition.IdentityKeyFields[0], text } };
+                }
+            }
+
+            return TopologyToolArguments.RequireDictionary(arguments, "key");
+        }
+
+        private static ToolException ValidationWithIssues(
+            DomainTableDefinition definition,
+            LoadedTable loaded,
+            string projectName,
+            List<object> issues)
+        {
+            return TopologyToolArguments.Validation(
+                "The operation failed validation; no values were written.",
+                TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                {
+                    { "table", definition.WireName },
+                    { "dbf_file", loaded != null ? loaded.ActualFileName : definition.CanonicalDbfFileName },
+                    { "project_name", projectName },
+                    { "issues", issues }
+                }));
+        }
+
+        private static ToolException DuplicateKeyException(
+            DomainTableDefinition definition,
+            LoadedTable loaded,
+            Dictionary<string, object> requestedKey,
+            List<DbfRecord> matches)
+        {
+            List<object> duplicates = new List<object>
+            {
+                new Dictionary<string, object>
+                {
+                    { "key", KeyDictionary(definition, requestedKey) },
+                    { "count", matches.Count },
+                    { "record_indexes", matches.Select(r => (object)r.Index).ToList() }
+                }
+            };
+            return new ToolException(
+                ToolErrorCode.Duplicate,
+                "Table '" + definition.WireName + "' already contains duplicate live records for this identity key; the write is ambiguous and was refused.",
+                new Dictionary<string, object>
+                {
+                    { "table", definition.WireName },
+                    { "dbf_file", loaded.ActualFileName },
+                    { "key", KeyDictionary(definition, requestedKey) },
+                    { "duplicates", duplicates }
+                });
+        }
+
+        private static List<object> FindDuplicateKeys(DomainTableDefinition definition, IEnumerable<DbfRecord> records)
+        {
+            Dictionary<string, List<DbfRecord>> groups = new Dictionary<string, List<DbfRecord>>(StringComparer.Ordinal);
+            foreach (DbfRecord record in records)
+            {
+                string tuple = KeyTupleFromValues(definition, record.Values);
+                List<DbfRecord> group;
+                if (!groups.TryGetValue(tuple, out group))
+                {
+                    group = new List<DbfRecord>();
+                    groups[tuple] = group;
+                }
+
+                group.Add(record);
+            }
+
+            List<object> duplicates = new List<object>();
+            foreach (KeyValuePair<string, List<DbfRecord>> pair in groups.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (pair.Value.Count < 2)
+                {
+                    continue;
+                }
+
+                duplicates.Add(new Dictionary<string, object>
+                {
+                    { "key", KeyDictionary(definition, pair.Value[0].Values) },
+                    { "count", pair.Value.Count },
+                    { "record_indexes", pair.Value.Select(r => (object)r.Index).OrderBy(i => i).ToList() }
+                });
+            }
+
+            return duplicates;
+        }
+
+        private static bool MatchesFilter(DbfRecord record, Dictionary<string, object> canonicalFilter)
+        {
+            foreach (KeyValuePair<string, object> entry in canonicalFilter)
+            {
+                object rowValue;
+                record.Values.TryGetValue(entry.Key, out rowValue);
+                string actual = TopologyToolArguments.Stringify(rowValue).Trim();
+                string expected = TopologyToolArguments.Stringify(entry.Value).Trim();
+                if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static int CompareRecordsByKey(DomainTableDefinition definition, DbfRecord left, DbfRecord right)
+        {
+            foreach (string keyField in definition.IdentityKeyFields)
+            {
+                string a = FieldString(left.Values, keyField);
+                string b = FieldString(right.Values, keyField);
+                int compared = string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+                if (compared != 0)
+                {
+                    return compared;
+                }
+
+                compared = string.Compare(a, b, StringComparison.Ordinal);
+                if (compared != 0)
+                {
+                    return compared;
+                }
+            }
+
+            return 0;
+        }
+
+        public static Dictionary<string, object> KeyDictionary(DomainTableDefinition definition, IReadOnlyDictionary<string, object> values)
+        {
+            Dictionary<string, object> key = new Dictionary<string, object>();
+            foreach (string keyField in definition.IdentityKeyFields)
+            {
+                object value;
+                if (values != null && values.TryGetValue(keyField, out value))
+                {
+                    key[keyField] = value is string ? ((string)value).Trim() : value;
+                }
+                else
+                {
+                    key[keyField] = null;
+                }
+            }
+
+            return key;
+        }
+
+        private static string KeyTupleFromValues(DomainTableDefinition definition, IReadOnlyDictionary<string, object> values)
+        {
+            List<string> parts = new List<string>();
+            foreach (string keyField in definition.IdentityKeyFields)
+            {
+                object value;
+                string text = values != null && values.TryGetValue(keyField, out value)
+                    ? TopologyToolArguments.Stringify(value).Trim()
+                    : string.Empty;
+                parts.Add(text.ToUpperInvariant());
+            }
+
+            return string.Join(KeySeparator, parts);
+        }
+
+        private static string FieldString(IReadOnlyDictionary<string, object> values, string fieldName)
+        {
+            object value = null;
+            if (values == null || !values.TryGetValue(fieldName, out value))
+            {
+                // Fall back to a case-insensitive lookup for caller dictionaries.
+                if (values != null)
+                {
+                    foreach (KeyValuePair<string, object> pair in values)
+                    {
+                        if (string.Equals(pair.Key, fieldName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            value = pair.Value;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return TopologyToolArguments.Stringify(value).Trim();
+        }
+
+        private static bool ValuesEqual(string left, string right)
+        {
+            return string.Equals((left ?? string.Empty).Trim(), (right ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+}
+

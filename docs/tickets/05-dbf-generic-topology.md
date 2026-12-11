@@ -6,10 +6,10 @@
 **Blocked by:** #2, #3  
 **Status:** ready-for-agent
 
-- [ ] `describe_table` returns the domain table name, real `dbf_file`, and live header fields/widths/types for allow-listed tables only
-- [ ] List/upsert/delete round-trip on a temporary fixture Project; persisted bytes match system-ANSI encoding and field overflow fails the operation with no silent truncation
-- [ ] Patch semantics hold: omitted fields keep existing values, explicit empty clears, keys match case-insensitively with caller casing stored
-- [ ] Pre-existing duplicate keys surface a `duplicate_key` warning on reads and fail writes to that key
-- [ ] Logically deleted rows are hidden by default and visible with `include_deleted:true`
-- [ ] Every write enforces **Studio Lockout**, **System Project** write-block, per-Project write lock (fail-fast when held), pre-write **Snapshot Backup**, atomic swap, and stale `.ndx` removal
-- [ ] Deletes without force list blocking dependents; forced deletes cascade logically over Topology dependents and return the full manifest
+- [x] `describe_table` returns the domain table name, real `dbf_file`, and live header fields/widths/types for allow-listed tables only
+- [x] List/upsert/delete round-trip on a temporary fixture Project; persisted bytes match system-ANSI encoding and field overflow fails the operation with no silent truncation
+- [x] Patch semantics hold: omitted fields keep existing values, explicit empty clears, keys match case-insensitively with caller casing stored
+- [x] Pre-existing duplicate keys surface a `duplicate_key` warning on reads and fail writes to that key
+- [x] Logically deleted rows are hidden by default and visible with `include_deleted:true`
+- [x] Every write enforces **Studio Lockout**, **System Project** write-block, per-Project write lock (fail-fast when held), pre-write **Snapshot Backup**, atomic swap, and stale `.ndx` removal
+- [x] Deletes without force list blocking dependents; forced deletes cascade logically over Topology dependents and return the full manifest

@@ -43,6 +43,10 @@ namespace CitechMcp.Server
 
             ToolRegistry registry = new ToolRegistry();
             registry.Register(DiagnoseEnvironmentTool.CreateDefinition());
+            registry.Register(DescribeTableTool.CreateDefinition());
+            registry.Register(ListRecordsTool.CreateDefinition());
+            registry.Register(UpsertRecordTool.CreateDefinition());
+            registry.Register(DeleteRecordTool.CreateDefinition());
 
             IGraphicsBuilderBridge graphicsBuilder = new GraphicsBuilderBridge(hostEnvironment, logger);
 

@@ -23,5 +23,18 @@ namespace CitechMcp.Core.Tools
         public IGraphicsBuilderBridge GraphicsBuilder { get; }
 
         public ICitechMcpLogger Logger { get; }
+
+        /// <summary>
+        /// Test seam: full path of the per-Project write-lock directory.
+        /// Null (production) means <c>%LOCALAPPDATA%\CitechMcp\locks</c>.
+        /// </summary>
+        public string LocksDirectoryOverride { get; set; }
+
+        /// <summary>
+        /// Test seam: full path of the Snapshot Backup root (the per-Project
+        /// subfolder is appended). Null (production) means
+        /// <c>%LOCALAPPDATA%\CitechMcp\backups</c> per ADR 0003.
+        /// </summary>
+        public string BackupsDirectoryOverride { get; set; }
     }
 }

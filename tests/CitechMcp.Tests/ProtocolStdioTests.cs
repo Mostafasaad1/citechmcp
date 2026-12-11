@@ -39,8 +39,22 @@ namespace CitechMcp.Tests
                 session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
                 JObject toolsList = session.WaitForId(2);
                 JArray tools = (JArray)toolsList["result"]["tools"];
-                JObject diagnose = Assert.Single(tools) as JObject;
-                Assert.Equal("diagnose_environment", (string)diagnose["name"]);
+                JObject diagnose = null;
+                List<string> toolNames = new List<string>();
+                foreach (JObject tool in tools)
+                {
+                    toolNames.Add((string)tool["name"]);
+                    if ((string)tool["name"] == "diagnose_environment")
+                    {
+                        diagnose = tool;
+                    }
+                }
+
+                Assert.NotNull(diagnose);
+                Assert.Contains("describe_table", toolNames);
+                Assert.Contains("list_records", toolNames);
+                Assert.Contains("upsert_record", toolNames);
+                Assert.Contains("delete_record", toolNames);
                 Assert.Equal("object", (string)diagnose["inputSchema"]["type"]);
 
                 session.Send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"diagnose_environment\",\"arguments\":{}}}");
