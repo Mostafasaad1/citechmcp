@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -369,10 +370,15 @@ namespace CitechMcp.Tests
             _fixture = new LiveFixture(_output);
             _fixture.RunDbfSideSequence();
 
-            // Alt-ini lane (ticket #17 Phase B): launch Builder BEFORE
-            // any bridge-attached tool call, with the temp ini whose
-            // LASTDATABASE auto-opens the temp Project.
-            _fixture.LaunchAltIniBuilder();
+            // Alt-ini lane (ticket #17): launch BEFORE any
+            // bridge-attached tool call, with the temp ini whose
+            // LASTDATABASE auto-opens the temp Project. Phase C
+            // explicitly selects the Studio-first lane
+            // (CitectIDE -i"<temp ini>", documented in the product
+            // help "Using an Alternative INI File"); the Phase B
+            // CtDraw-only lane (studioFirst: false) is retained in
+            // the harness as documented history.
+            _fixture.LaunchAltIniBuilder(studioFirst: true);
 
             Dictionary<string, object> library = _fixture.ListGraphicsLibrary();
             string templateStyle = _fixture.PickTemplateStyle(library);
@@ -583,6 +589,11 @@ namespace CitechMcp.Tests
             private readonly string _realIniPath;
             private Process _builderProcess;
             private int _builderPid;
+            private Process _studioProcess;
+            private int _studioPid;
+            private string _tempIniPath;
+            private readonly List<int> _launchedPids = new List<int>();
+            private bool _childIniMismatch;
 
             public LiveFixture(ITestOutputHelper output)
             {
@@ -643,15 +654,26 @@ namespace CitechMcp.Tests
                     disposable.Dispose();
                 }
 
-                // NEVER kill a Builder process here (Phase B rule):
-                // dispose only the local Process handle, which does
-                // not terminate the target. The alt-ini instance, if
-                // launched, is left running for manual close and its
-                // PID/ini were reported at launch time.
+                // Phase C cleanup: close ONLY the CitectIDE/CtDraw32
+                // processes this phase launched, and only after
+                // verifying each PID's command line contains the
+                // temp fixture ini path. Graceful CloseMainWindow
+                // first; force-kill only those verified PIDs if
+                // hung (pre-authorized for temp-launched processes
+                // when no Citect work is open). Anything else is
+                // left untouched and reported.
+                CloseLaunchedCitectProcesses();
+
                 if (_builderProcess != null)
                 {
                     _builderProcess.Dispose();
                     _builderProcess = null;
+                }
+
+                if (_studioProcess != null)
+                {
+                    _studioProcess.Dispose();
+                    _studioProcess = null;
                 }
 
                 try
@@ -663,16 +685,112 @@ namespace CitechMcp.Tests
                 }
                 catch (Exception ex)
                 {
-                    // Best-effort: a Builder launched by the suite may
-                    // still hold temp files open; report the leftover
-                    // root instead of hiding it.
+                    // Best-effort: a launched Builder/Studio may
+                    // still hold temp files open; report the
+                    // leftover root instead of hiding it.
                     _output.WriteLine(
                         "Live fixture cleanup deferred: temp root '" + _root + "' could not be fully deleted ("
                         + ex.GetType().Name + ": " + ex.Message + ")."
-                        + (_builderPid != 0
-                            ? " Alt-ini Builder PID " + _builderPid + " was left running (not killed); close it, then delete the temp root manually."
+                        + (_launchedPids.Count > 0
+                            ? " Launched Citect PIDs were: " + string.Join(", ", _launchedPids.Select(p => p.ToString()).ToArray()) + "; close any survivors, then delete the temp root manually."
                             : string.Empty));
                 }
+            }
+
+            private void CloseLaunchedCitectProcesses()
+            {
+                foreach (int pid in _launchedPids.ToArray())
+                {
+                    Process process = null;
+                    try
+                    {
+                        process = Process.GetProcessById(pid);
+                    }
+                    catch (ArgumentException)
+                    {
+                        _output.WriteLine("Cleanup: launched PID " + pid + " already exited.");
+                        continue;
+                    }
+
+                    try
+                    {
+                        if (process.HasExited)
+                        {
+                            _output.WriteLine("Cleanup: launched PID " + pid + " (" + process.ProcessName + ") already exited.");
+                            continue;
+                        }
+
+                        string commandLine = GetProcessCommandLine(pid);
+                        if (!CommandLineContainsTempIni(commandLine))
+                        {
+                            _output.WriteLine(
+                                "Cleanup: PID " + pid + " (" + process.ProcessName + ") NOT closed — command line "
+                                + "does not contain the temp ini (verify-before-close rule). CommandLine: "
+                                + (commandLine ?? "(unavailable)"));
+                            continue;
+                        }
+
+                        bool closed = false;
+                        try { closed = process.CloseMainWindow(); } catch { closed = false; }
+                        _output.WriteLine(
+                            "Cleanup: PID " + pid + " (" + process.ProcessName + ") CloseMainWindow -> " + closed + ".");
+                        if (!process.WaitForExit(15000))
+                        {
+                            _output.WriteLine(
+                                "Cleanup: PID " + pid + " still running after graceful close; force-killing "
+                                + "(temp-launched, ini-verified, pre-authorized).");
+                            process.Kill();
+                            process.WaitForExit(10000);
+                        }
+
+                        _output.WriteLine(
+                            "Cleanup: PID " + pid + " (" + process.ProcessName + ") exited="
+                            + process.HasExited + ".");
+                    }
+                    catch (Exception ex)
+                    {
+                        _output.WriteLine(
+                            "Cleanup: PID " + pid + " close attempt failed: " + ex.GetType().Name + ": " + ex.Message);
+                    }
+                    finally
+                    {
+                        if (process != null)
+                        {
+                            process.Dispose();
+                        }
+                    }
+                }
+            }
+
+            private bool CommandLineContainsTempIni(string commandLine)
+            {
+                return !string.IsNullOrEmpty(commandLine)
+                    && !string.IsNullOrEmpty(_tempIniPath)
+                    && commandLine.IndexOf(_tempIniPath, StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+
+            private static string GetProcessCommandLine(int pid)
+            {
+                try
+                {
+                    using (var searcher = new ManagementObjectSearcher(
+                        "SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + pid))
+                    {
+                        foreach (ManagementBaseObject result in searcher.Get())
+                        {
+                            using (result)
+                            {
+                                return result["CommandLine"] as string;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    return null;
+                }
+
+                return null;
             }
 
             private static string DiscoverRealIniPath(string realUserRoot)
@@ -927,18 +1045,30 @@ namespace CitechMcp.Tests
             }
 
             /// <summary>
-            /// Launch CtDraw32 with the temp ini using Studio's form
-            /// `/I"&lt;ini&gt;" /e`, poll (bounded, 60s) for the ROT
-            /// entry, then verify via the unchanged bridge attach
-            /// lane that `ProjectSelected == Live17Proj` (auto-opened
-            /// from LASTDATABASE; bound instances are never
-            /// ProjectSelect-ed, ADR 0007). On mismatch, stop with
-            /// the exact observed state (selected project from the
-            /// bridge error details + a diagnostic PageOpen result
-            /// via the raw invoker) instead of improvising. The
-            /// launched process is left running (never killed).
+            /// Alt-ini launch lane (ticket #17). Phase C explicitly
+            /// selects <paramref name="studioFirst"/> = true:
+            /// launch `CitectIDE.exe -i"&lt;temp ini&gt;"` first (the
+            /// documented alternative-INI form from the product help
+            /// "Using an Alternative INI File"; `/e` belongs to the
+            /// Builder-side form Studio passes to CtDraw32, not to
+            /// Studio), verify via Win32_Process that Studio AND its
+            /// spawned CtDraw32 child carry the temp ini, then poll
+            /// the unchanged bridge attach lane for
+            /// `ProjectSelected == Live17Proj` (auto-opened from
+            /// LASTDATABASE; bound instances are never
+            /// ProjectSelect-ed, ADR 0007). Phase B's CtDraw-only
+            /// lane (`studioFirst: false`, `CtDraw32.exe
+            /// /I"&lt;ini&gt;" /e` — three attempts, modals incl.
+            /// "could not communicate with Project Editor", clean
+            /// exits) is retained below as documented history.
+            /// Failure style: Studio-first failures are a clear FAIL
+            /// with the full diagnostic bundle (the lane was
+            /// explicitly attempted under `CITECHMCP_LIVECITECT=1`);
+            /// the Phase B lane keeps its skip conversion.
+            /// Launched processes are closed in Dispose (ini-verified
+            /// PIDs only).
             /// </summary>
-            public void LaunchAltIniBuilder()
+            public void LaunchAltIniBuilder(bool studioFirst)
             {
                 string reason;
                 if (LiveGuard.TryGetSkipReason(out reason))
@@ -948,23 +1078,17 @@ namespace CitechMcp.Tests
                 }
 
                 string tempIni = PrepareAltIni();
-                string exe = Path.Combine(_realHome, "Bin", "CTDRAW32.EXE");
-                Assert.True(File.Exists(exe), "CtDraw32.exe not found at: " + exe);
-                string binDirectory = Path.GetDirectoryName(exe);
+                _tempIniPath = tempIni;
+                string binDirectory = Path.Combine(_realHome, "Bin");
 
-                var startInfo = new ProcessStartInfo(exe, "/I\"" + tempIni + "\" /e");
-                startInfo.WorkingDirectory = binDirectory;
-                // UseShellExecute=true: detached window process with
-                // no inherited runner pipes (inherited handles made
-                // the runner shell hang in attempt 1) and no
-                // redirected stdin (a redirected/closed stdin made
-                // CtDraw32 exit cleanly in attempt 2).
-                startInfo.UseShellExecute = true;
-                _builderProcess = Process.Start(startInfo);
-                _builderPid = _builderProcess.Id;
-                _output.WriteLine(
-                    "Alt-ini Builder launched: PID=" + _builderPid + ", exe='" + exe
-                    + "', args='/I\"" + tempIni + "\" /e', cwd='" + binDirectory + "'.");
+                if (studioFirst)
+                {
+                    LaunchStudioFirst(tempIni);
+                }
+                else
+                {
+                    LaunchCtDrawOnly(tempIni);
+                }
 
                 // Poll via the bridge's STA attach lane (the first
                 // attempt polled GetActiveObject from the xUnit MTA
@@ -975,14 +1099,30 @@ namespace CitechMcp.Tests
                 // record; retry until the deadline. Bound instances
                 // are never ProjectSelect-ed (ADR 0007), so a retry
                 // can only succeed once auto-open actually happened.
-                DateTime deadline = DateTime.UtcNow.AddSeconds(180);
+                DateTime deadline = DateTime.UtcNow.AddSeconds(studioFirst ? 120 : 180);
                 ToolException lastError = null;
                 bool attached = false;
                 bool exitedEarly = false;
                 int exitCode = 0;
                 while (DateTime.UtcNow < deadline && !attached)
                 {
-                    if (_builderProcess.HasExited)
+                    if (_childIniMismatch)
+                    {
+                        break;
+                    }
+
+                    if (studioFirst)
+                    {
+                        TrackCtDrawChildren();
+                        if (_studioProcess != null && _studioProcess.HasExited
+                            && Process.GetProcessesByName("CtDraw32").Length == 0)
+                        {
+                            exitedEarly = true;
+                            exitCode = _studioProcess.ExitCode;
+                            break;
+                        }
+                    }
+                    else if (_builderProcess.HasExited)
                     {
                         exitedEarly = true;
                         exitCode = _builderProcess.ExitCode;
@@ -997,6 +1137,9 @@ namespace CitechMcp.Tests
                     catch (ToolException tex)
                     {
                         lastError = tex;
+                        _output.WriteLine(
+                            "Attach poll attempt failed: (" + tex.Code.ToWireString() + "): "
+                            + tex.Message + " Details: " + DescribeDetails(tex.Details) + ".");
                         Thread.Sleep(2000);
                     }
                 }
@@ -1010,22 +1153,170 @@ namespace CitechMcp.Tests
                         ? "(no attach attempt completed)"
                         : "(" + lastError.Code.ToWireString() + "): " + lastError.Message
                             + " Details: " + DescribeDetails(lastError.Details);
-                    throw LiveSkip.Because(
-                        "LIVE-BLOCKED alt-ini auto-open: bridge attach never verified Project '"
-                        + ProjectName + "' within 180s."
+                    string bundle =
+                        "LIVE-BLOCKED alt-ini auto-open (" + (studioFirst ? "Studio-first" : "CtDraw-only")
+                        + " lane): bridge attach never verified Project '" + ProjectName + "'."
+                        + (_childIniMismatch
+                            ? " INI MISMATCH: a launched process's command line does not contain the temp ini (see process observation). Stop-and-report; no attach-semantics improvisation."
+                            : string.Empty)
                         + (exitedEarly
-                            ? " CtDraw32 exited early (exit code " + exitCode + ", PID " + _builderPid + "). Stop-and-report per Phase B Step 2c (no attach-semantics improvisation)."
+                            ? " Launcher exited early (exit code " + exitCode + ", PID "
+                                + (studioFirst ? _studioPid : _builderPid) + ")."
                             : string.Empty)
                         + " Last attach error: " + last
                         + ". STA diagnostic: " + diagnostic
                         + ". Builder logs: " + DescribeBuilderLogs()
-                        + ". Alt-ini Builder PID " + _builderPid + " left running if still alive (not killed); ini='"
-                        + tempIni + "', cwd='" + binDirectory + "'.");
+                        + ". Process observation: " + DescribeCitectProcesses()
+                        + ". ini='" + tempIni + "', cwd='" + binDirectory + "'."
+                        + " Cleanup closes only ini-verified launched PIDs (see Dispose).";
+                    _output.WriteLine(bundle);
+                    if (studioFirst)
+                    {
+                        // Phase C choice: an explicitly attempted lane
+                        // under CITECHMCP_LIVECITECT=1 fails loudly
+                        // with the bundle (visible in CI/user runs),
+                        // rather than silently skipping.
+                        Assert.Fail(bundle);
+                    }
+
+                    throw LiveSkip.Because(bundle);
                 }
 
                 _output.WriteLine(
                     "Alt-ini Builder attached: ProjectSelected verified == '" + ProjectName
-                    + "' with no ProjectSelect issued (PID " + _builderPid + ").");
+                    + "' with no ProjectSelect issued (studio PID " + _studioPid
+                    + ", builder PID " + _builderPid + ").");
+            }
+
+            /// <summary>
+            /// Phase C launch: `CitectIDE.exe -i"&lt;temp ini&gt;"`
+            /// (documented alternative-INI form; product help
+            /// "Using an Alternative INI File" uses `-i"...\MY.INI"`
+            /// for CitectIDE.exe/citect32.exe), then bounded-wait
+            /// for the spawned CtDraw32 child, verifying both
+            /// command lines carry the temp ini (Win32_Process).
+            /// </summary>
+            private void LaunchStudioFirst(string tempIni)
+            {
+                string exe = Path.Combine(_realHome, "Bin", "CitectIDE", "CitectIDE.exe");
+                Assert.True(File.Exists(exe), "CitectIDE.exe not found at: " + exe);
+                string workingDirectory = Path.GetDirectoryName(exe);
+
+                var startInfo = new ProcessStartInfo(exe, "-i\"" + tempIni + "\"");
+                startInfo.WorkingDirectory = workingDirectory;
+                startInfo.UseShellExecute = true;
+                _studioProcess = Process.Start(startInfo);
+                _studioPid = _studioProcess.Id;
+                _launchedPids.Add(_studioPid);
+                _output.WriteLine(
+                    "Studio-first alt-ini launched: PID=" + _studioPid + ", exe='" + exe
+                    + "', args='-i\"" + tempIni + "\"', cwd='" + workingDirectory + "'.");
+
+                string studioCommandLine = GetProcessCommandLine(_studioPid);
+                _output.WriteLine(
+                    "Studio CommandLine (Win32_Process read-back): " + (studioCommandLine ?? "(unavailable)")
+                    + " tempIniMatch=" + CommandLineContainsTempIni(studioCommandLine) + ".");
+                if (studioCommandLine != null && !CommandLineContainsTempIni(studioCommandLine))
+                {
+                    _childIniMismatch = true;
+                }
+
+                DateTime childDeadline = DateTime.UtcNow.AddSeconds(60);
+                while (DateTime.UtcNow < childDeadline)
+                {
+                    TrackCtDrawChildren();
+                    if (_builderPid != 0 || _childIniMismatch)
+                    {
+                        break;
+                    }
+
+                    if (_studioProcess.HasExited)
+                    {
+                        _output.WriteLine(
+                            "Studio-first: CitectIDE exited early (exit code "
+                            + _studioProcess.ExitCode + ") before spawning CtDraw32.");
+                        break;
+                    }
+
+                    Thread.Sleep(1000);
+                }
+
+                _output.WriteLine(
+                    "Studio-first child wait done: builder PID=" + _builderPid
+                    + ", iniMismatch=" + _childIniMismatch + ".");
+            }
+
+            /// <summary>
+            /// Phase B lane (retained as documented history):
+            /// standalone `CtDraw32.exe /I"&lt;temp ini&gt;" /e`.
+            /// Three attempts presented "could not communicate with
+            /// Project Editor" modals and exited cleanly without a
+            /// verifiable attach (see ADR 0009 addendum).
+            /// </summary>
+            private void LaunchCtDrawOnly(string tempIni)
+            {
+                string exe = Path.Combine(_realHome, "Bin", "CTDRAW32.EXE");
+                Assert.True(File.Exists(exe), "CtDraw32.exe not found at: " + exe);
+                string binDirectory = Path.GetDirectoryName(exe);
+
+                var startInfo = new ProcessStartInfo(exe, "/I\"" + tempIni + "\" /e");
+                startInfo.WorkingDirectory = binDirectory;
+                // UseShellExecute=true: detached window process with
+                // no inherited runner pipes (inherited handles made
+                // the runner shell hang in Phase B attempt 1) and no
+                // redirected stdin (a redirected/closed stdin made
+                // CtDraw32 exit cleanly in Phase B attempt 2).
+                startInfo.UseShellExecute = true;
+                _builderProcess = Process.Start(startInfo);
+                _builderPid = _builderProcess.Id;
+                _launchedPids.Add(_builderPid);
+                _output.WriteLine(
+                    "Alt-ini Builder launched: PID=" + _builderPid + ", exe='" + exe
+                    + "', args='/I\"" + tempIni + "\" /e', cwd='" + binDirectory + "'.");
+            }
+
+            /// <summary>
+            /// Discover CtDraw32 processes spawned after our Studio
+            /// launch (none were running at test start, per the
+            /// guard), record their PIDs as launched-by-this-phase,
+            /// and verify each command line contains the temp ini.
+            /// A mismatch sets <see cref="_childIniMismatch"/> (the
+            /// poll then stops into the diagnostic bundle; cleanup
+            /// still only closes ini-verified PIDs).
+            /// </summary>
+            private void TrackCtDrawChildren()
+            {
+                Process[] processes = Process.GetProcessesByName("CtDraw32");
+                try
+                {
+                    foreach (Process process in processes)
+                    {
+                        if (_launchedPids.Contains(process.Id))
+                        {
+                            continue;
+                        }
+
+                        string commandLine = GetProcessCommandLine(process.Id);
+                        bool match = CommandLineContainsTempIni(commandLine);
+                        _launchedPids.Add(process.Id);
+                        _builderPid = process.Id;
+                        _output.WriteLine(
+                            "Discovered CtDraw32 PID " + process.Id + " spawned during Studio-first lane. "
+                            + "CommandLine: " + (commandLine ?? "(unavailable)")
+                            + " tempIniMatch=" + match + ".");
+                        if (commandLine != null && !match)
+                        {
+                            _childIniMismatch = true;
+                        }
+                    }
+                }
+                finally
+                {
+                    foreach (Process process in processes)
+                    {
+                        process.Dispose();
+                    }
+                }
             }
 
             /// <summary>
@@ -1131,7 +1422,9 @@ namespace CitechMcp.Tests
                             string startTime = null;
                             try { title = process.MainWindowTitle; } catch { title = "?"; }
                             try { startTime = process.StartTime.ToString("HH:mm:ss"); } catch { startTime = "?"; }
-                            parts.Add(name + " PID " + process.Id + " started " + startTime + " title='" + title + "'");
+                            string commandLine = GetProcessCommandLine(process.Id);
+                            parts.Add(name + " PID " + process.Id + " started " + startTime
+                                + " title='" + title + "' cmdline='" + (commandLine ?? "(unavailable)") + "'");
                         }
                     }
                     finally
