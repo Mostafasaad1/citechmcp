@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using CitechMcp.Core.Seams;
+using CitechMcp.Core.Tools;
 
 namespace CitechMcp.Tests.Fakes
 {
@@ -8,7 +9,14 @@ namespace CitechMcp.Tests.Fakes
     /// Deterministic in-memory <see cref="IGraphicsBuilderBridge"/> for
     /// offline tests: simulated active <b>Project</b>/<b>Graphics Page</b>,
     /// page objects, a modal popup, <b>Genie</b> schemas, preview bytes,
-    /// and <b>Compile Diagnostics</b>.
+    /// and <b>Compile Diagnostics</b>. <see cref="PackProject"/> and
+    /// <see cref="ProjectCompile"/> mirror the production bridge: every
+    /// attempt is appended to <see cref="CallLog"/> first, then a set
+    /// <see cref="ModalDialog"/> fails fast with
+    /// <c>builder_modal_dialog</c>, a set <see cref="OpenProjectOverride"/>
+    /// differing from the target fails with
+    /// <c>builder_project_mismatch</c>, and a configured
+    /// <see cref="PackFailure"/>/<see cref="CompileFailure"/> is thrown.
     /// </summary>
     public sealed class FakeGraphicsBuilderBridge : IGraphicsBuilderBridge
     {
@@ -18,6 +26,7 @@ namespace CitechMcp.Tests.Fakes
             GenieSchemas = new Dictionary<string, GenieSchema>(StringComparer.OrdinalIgnoreCase);
             AppliedMutations = new List<GraphicsPageMutation>();
             PackedProjects = new List<string>();
+            CallLog = new List<string>();
             PreviewBytes = new byte[0];
             CompileReportToReturn = new CompileReport
             {
@@ -45,8 +54,32 @@ namespace CitechMcp.Tests.Fakes
 
         public ModalDialogInfo ModalDialog { get; set; }
 
+        /// <summary>Ordered bridge operation attempts ("PackProject", "ProjectCompile", ...), including failed ones.</summary>
+        public List<string> CallLog { get; }
+
+        /// <summary>When set and different from the target, Pack/Compile fail with builder_project_mismatch (production attach rule).</summary>
+        public string OpenProjectOverride { get; set; }
+
+        /// <summary>When set, PackProject throws this after logging the attempt.</summary>
+        public Exception PackFailure { get; set; }
+
+        /// <summary>When set, ProjectCompile throws this after logging the attempt.</summary>
+        public Exception CompileFailure { get; set; }
+
+        public int PackCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "PackProject").Count; }
+        }
+
+        public int CompileCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "ProjectCompile").Count; }
+        }
+
         public void AttachOrLaunch(string projectName)
         {
+            CallLog.Add("AttachOrLaunch");
+            ThrowIfProjectMismatch(projectName);
             ActiveProject = projectName;
         }
 
@@ -91,6 +124,14 @@ namespace CitechMcp.Tests.Fakes
 
         public CompileReport ProjectCompile(string projectName)
         {
+            CallLog.Add("ProjectCompile");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (CompileFailure != null)
+            {
+                throw CompileFailure;
+            }
+
             CompileReport report = CompileReportToReturn;
             if (report != null && string.IsNullOrEmpty(report.ProjectName))
             {
@@ -102,7 +143,50 @@ namespace CitechMcp.Tests.Fakes
 
         public void PackProject(string projectName)
         {
+            CallLog.Add("PackProject");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (PackFailure != null)
+            {
+                throw PackFailure;
+            }
+
             PackedProjects.Add(projectName);
+        }
+
+        private void ThrowIfModalDialog()
+        {
+            if (ModalDialog == null)
+            {
+                return;
+            }
+
+            throw new ToolException(
+                ToolErrorCode.BuilderModalDialog,
+                "Graphics Builder is blocked by a modal dialog (" + (ModalDialog.Title ?? string.Empty) + "): " + (ModalDialog.Text ?? string.Empty),
+                new Dictionary<string, object>
+                {
+                    { "title", ModalDialog.Title },
+                    { "text", ModalDialog.Text }
+                });
+        }
+
+        private void ThrowIfProjectMismatch(string projectName)
+        {
+            if (OpenProjectOverride == null
+                || string.Equals(OpenProjectOverride, projectName, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            throw new ToolException(
+                ToolErrorCode.BuilderProjectMismatch,
+                "Graphics Builder has Project '" + OpenProjectOverride + "' open, not '" + projectName + "'. Attach refused; Builder was left untouched.",
+                new Dictionary<string, object>
+                {
+                    { "expected_project", projectName },
+                    { "actual_project", OpenProjectOverride }
+                });
         }
 
         public ModalDialogInfo DetectModalDialog()

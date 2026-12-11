@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using CitechMcp.Core.Build;
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
@@ -352,10 +353,18 @@ namespace CitechMcp.Server.GraphicsBuilder
             });
 
             bool passed = failureText == null;
-            string raw = failureText ?? string.Empty;
+            string raw;
             if (passed)
             {
-                raw = _watchdog.ReadCompileWindowText();
+                raw = _watchdog.ReadCompileWindowText() ?? string.Empty;
+            }
+            else
+            {
+                // ADR 0007 raw-text sources: EXCEPINFO on failure (kept
+                // above) plus the Compile Errors window text, which carries
+                // the per-message fields when EXCEPINFO is generic. Merge
+                // both (deduplicated) so no captured text is lost.
+                raw = CombineRawText(failureText, _watchdog.ReadCompileWindowText());
             }
 
             return new CompileReport
@@ -699,38 +708,48 @@ namespace CitechMcp.Server.GraphicsBuilder
         }
 
         /// <summary>
+        /// Merges the two ADR 0007 raw-text sources: keeps the longer text
+        /// when one already contains the other, otherwise EXCEPINFO text
+        /// followed by Compile Errors window text. Never returns null.
+        /// </summary>
+        internal static string CombineRawText(string primary, string secondary)
+        {
+            string first = primary ?? string.Empty;
+            string second = (secondary ?? string.Empty).Trim();
+            if (second.Length == 0)
+            {
+                return first;
+            }
+
+            if (first.Trim().Length == 0)
+            {
+                return second;
+            }
+
+            if (first.IndexOf(second, StringComparison.Ordinal) >= 0)
+            {
+                return first;
+            }
+
+            if (second.IndexOf(first.Trim(), StringComparison.Ordinal) >= 0)
+            {
+                return second;
+            }
+
+            return first.TrimEnd() + "\r\n" + second;
+        }
+
+        /// <summary>
         /// Best-effort <b>Compile Diagnostic</b> parsing from raw compile
-        /// text. Documented compile-message fields are
-        /// Type/Name/Field/Table/Error/Context; without a proven live
-        /// text source (ADR 0007) each non-empty line becomes a
-        /// diagnostic whose Message is the whole line, with pipe-split
-        /// fields recognized when present.
+        /// text, delegated to the Core tolerant parser
+        /// (<see cref="CompileDiagnosticParser"/>): documented
+        /// Type/Name/Field/Table/Error/Context fields and E/W/F codes are
+        /// recognized when present; unparseable lines are preserved as
+        /// message-only diagnostics.
         /// </summary>
         internal static List<CompileDiagnostic> ParseDiagnostics(string rawOutput)
         {
-            var diagnostics = new List<CompileDiagnostic>();
-            if (string.IsNullOrEmpty(rawOutput)) return diagnostics;
-
-            foreach (string rawLine in rawOutput.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
-            {
-                string line = rawLine.Trim();
-                if (line.Length == 0) continue;
-
-                var diagnostic = new CompileDiagnostic { Message = line };
-                string[] fields = line.Split('|');
-                if (fields.Length >= 4)
-                {
-                    diagnostic.Code = fields[0].Trim();
-                    diagnostic.Table = fields[1].Trim();
-                    diagnostic.Field = fields[2].Trim();
-                    diagnostic.Record = fields[3].Trim();
-                    if (fields.Length >= 5) diagnostic.Message = fields[4].Trim();
-                }
-
-                diagnostics.Add(diagnostic);
-            }
-
-            return diagnostics;
+            return CompileDiagnosticParser.Parse(rawOutput);
         }
     }
 }
