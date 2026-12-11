@@ -49,7 +49,13 @@ namespace CitechMcp.Tests
     {
         EnginePrunedV1,
         VerbatimPlaceholderV2,
-        RawBytePrunedV3
+        RawBytePrunedV3,
+
+        /// <summary>Phase F V-B: V2 verbatim with the Live17Proj record relocated to first position (raw relocation, count unchanged).</summary>
+        VerbatimFirstV2B,
+
+        /// <summary>Phase F V-C: V2 verbatim minus only the SA_Library row (raw single-record filter).</summary>
+        VerbatimMinusSaLibraryV2C
     }
 
     /// <summary>
@@ -384,26 +390,30 @@ namespace CitechMcp.Tests
         {
             LiveGuard.EnsureLive();
 
-            // Phase E matrix: try each temp-registry variant with a
-            // fresh fixture (DBF sequence first, then Studio launch);
-            // stop at the first variant Studio accepts cleanly.
-            // Rejected fixtures are disposed between variants (closes
-            // only their launched, ini-verified PIDs).
+            // Phase F selection variants (V-A ruled out by the
+            // Step 1 negative search — no persisted selection value
+            // exists to set/restore): V-B Live17Proj record first,
+            // then V-C minus SA_Library. A variant wins only if
+            // Studio accepts it AND its bind-only poll verifies
+            // ProjectSelected == Live17Proj. Rejected fixtures are
+            // disposed between variants (closes only their launched,
+            // ini-verified PIDs).
             string matrix = string.Empty;
             LiveFixture acceptedFixture = null;
             foreach (RegistryVariant variant in new[]
             {
-                RegistryVariant.EnginePrunedV1,
-                RegistryVariant.VerbatimPlaceholderV2,
-                RegistryVariant.RawBytePrunedV3
+                RegistryVariant.VerbatimFirstV2B,
+                RegistryVariant.VerbatimMinusSaLibraryV2C
             })
             {
                 var attempt = new LiveFixture(_output, variant);
                 attempt.RunDbfSideSequence();
                 bool accepted = attempt.AttemptStudioVariant();
+                bool selected = attempt.LastAttemptVerified;
                 matrix += "--- " + attempt.VariantOutcomeSummary + Environment.NewLine;
-                _output.WriteLine("Variant " + variant + " accepted=" + accepted + ".");
-                if (accepted)
+                _output.WriteLine(
+                    "Variant " + variant + " accepted=" + accepted + " selectedVerified=" + selected + ".");
+                if (accepted && selected)
                 {
                     acceptedFixture = attempt;
                     break;
@@ -414,7 +424,7 @@ namespace CitechMcp.Tests
 
             Assert.True(
                 acceptedFixture != null,
-                "No temp MASTER.DBF variant was accepted by Studio (no corruption modal + stable project shell). Matrix:\n" + matrix);
+                "No Phase F selection variant yielded ProjectSelected == '" + ProjectName + "'. Matrix:\n" + matrix);
             _fixture = acceptedFixture;
 
             // Experiment 2: paired Builder launch on the accepted
@@ -653,6 +663,9 @@ namespace CitechMcp.Tests
 
             /// <summary>Phase E per-variant outcome bundle text (set by AttemptStudioVariant).</summary>
             public string VariantOutcomeSummary { get; private set; }
+
+            /// <summary>Phase F: whether the attempt's bind-only poll verified ProjectSelected == Live17Proj.</summary>
+            public bool LastAttemptVerified { get; private set; }
 
             /// <summary>Phase E paired-launch diagnostic bundle text (set by LaunchPairedBuilderAndPoll).</summary>
             public string PairedDiagnostic { get; private set; }
@@ -918,7 +931,9 @@ namespace CitechMcp.Tests
                 string tempMaster = Path.Combine(_userRoot, "MASTER.DBF");
                 File.Copy(sourceMaster, tempMaster);
 
-                if (_variant == RegistryVariant.VerbatimPlaceholderV2)
+                if (_variant == RegistryVariant.VerbatimPlaceholderV2
+                    || _variant == RegistryVariant.VerbatimFirstV2B
+                    || _variant == RegistryVariant.VerbatimMinusSaLibraryV2C)
                 {
                     // V2: verbatim byte copy (no engine rewrite, no
                     // PATH remap) + empty placeholder folders for
@@ -1322,6 +1337,7 @@ namespace CitechMcp.Tests
                 LaunchStudioFirst(tempIni);
 
                 bool verified = PollBindOnly(45, out string timeline, out string lastError);
+                LastAttemptVerified = verified;
                 bool corruption = !string.IsNullOrEmpty(timeline)
                     && timeline.IndexOf("Corrupted or Empty", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool studioAlive = _studioProcess != null && !_studioProcess.HasExited;
@@ -1556,10 +1572,201 @@ namespace CitechMcp.Tests
                         PruneTempRegistryRawBytes();
                         break;
 
+                    case RegistryVariant.VerbatimFirstV2B:
+                        RelocateLive17ProjToFirst();
+                        break;
+
+                    case RegistryVariant.VerbatimMinusSaLibraryV2C:
+                        RemoveSaLibraryRecordRaw();
+                        break;
+
                     default:
                         PruneTempRegistryEngine();
                         break;
                 }
+            }
+
+            private static void ParseMasterNameField(byte[] bytes, int headerLength, out int nameOffset, out int nameWidth)
+            {
+                Encoding ansi = Encoding.GetEncoding(1252);
+                nameOffset = -1;
+                nameWidth = 0;
+                int runningOffset = 1;
+                int fieldOffset = 32;
+                while (fieldOffset < headerLength && bytes[fieldOffset] != 0x0D)
+                {
+                    int length = 0;
+                    while (length < 11 && bytes[fieldOffset + length] != 0)
+                    {
+                        length++;
+                    }
+
+                    string fieldName = ansi.GetString(bytes, fieldOffset, length).Trim();
+                    int width = bytes[fieldOffset + 16];
+                    if (string.Equals(fieldName, "NAME", StringComparison.OrdinalIgnoreCase))
+                    {
+                        nameOffset = runningOffset;
+                        nameWidth = width;
+                    }
+
+                    runningOffset += width;
+                    fieldOffset += 32;
+                }
+            }
+
+            private List<byte[]> ReadMasterChunks(byte[] original, int headerLength, int recordLength, int recordCount, int nameOffset, int nameWidth, out List<string> names)
+            {
+                Encoding ansi = Encoding.GetEncoding(1252);
+                names = new List<string>();
+                var chunks = new List<byte[]>();
+                for (int i = 0; i < recordCount; i++)
+                {
+                    int start = headerLength + i * recordLength;
+                    var chunk = new byte[recordLength];
+                    Array.Copy(original, start, chunk, 0, recordLength);
+                    chunks.Add(chunk);
+                    names.Add(ansi.GetString(original, start + nameOffset, nameWidth).Trim());
+                }
+
+                return chunks;
+            }
+
+            /// <summary>
+            /// Phase F V-B: relocate the Live17Proj record to the
+            /// FIRST record position in the temp MASTER copy by raw
+            /// record relocation (all other records/bytes/order and
+            /// the record count preserved exactly).
+            /// </summary>
+            private void RelocateLive17ProjToFirst()
+            {
+                string masterPath = Path.Combine(_userRoot, "MASTER.DBF");
+                byte[] original = File.ReadAllBytes(masterPath);
+                int recordCount = BitConverter.ToInt32(original, 4);
+                int headerLength = BitConverter.ToUInt16(original, 8);
+                int recordLength = BitConverter.ToUInt16(original, 10);
+                int nameOffset, nameWidth;
+                ParseMasterNameField(original, headerLength, out nameOffset, out nameWidth);
+                Assert.True(nameOffset > 0, "MASTER.DBF NAME field not found for relocation.");
+                List<string> names;
+                List<byte[]> chunks = ReadMasterChunks(original, headerLength, recordLength, recordCount, nameOffset, nameWidth, out names);
+                int index = names.FindIndex(n => string.Equals(n, ProjectName, StringComparison.OrdinalIgnoreCase));
+                Assert.True(index >= 0, "Live17Proj record not found in temp MASTER for relocation.");
+
+                var rebuilt = new List<byte>();
+                byte[] header = new byte[headerLength];
+                Array.Copy(original, 0, header, 0, headerLength);
+                rebuilt.AddRange(header);
+                rebuilt.AddRange(chunks[index]);
+                for (int i = 0; i < chunks.Count; i++)
+                {
+                    if (i != index)
+                    {
+                        rebuilt.AddRange(chunks[i]);
+                    }
+                }
+
+                int trailerStart = headerLength + recordCount * recordLength;
+                if (trailerStart < original.Length)
+                {
+                    var trailer = new byte[original.Length - trailerStart];
+                    Array.Copy(original, trailerStart, trailer, 0, trailer.Length);
+                    rebuilt.AddRange(trailer);
+                }
+
+                File.WriteAllBytes(masterPath, rebuilt.ToArray());
+                _registryDiffSummary = DescribeMasterDiff(
+                    File.ReadAllBytes(_realMasterSourcePath), rebuilt.ToArray());
+                DbfTableFile verify = DbfTableFile.ReadFromFile(masterPath);
+                string firstName = Convert.ToString(verify.Records[0].Values["NAME"]).Trim();
+                Assert.Equal(ProjectName, firstName);
+                _output.WriteLine(
+                    "V-B relocated " + ProjectName + " from record index " + index + " to first. Diff vs real: "
+                    + _registryDiffSummary);
+
+                ToolResult listed = Call("list_projects", Args());
+                Dictionary<string, object> data = DataOf(listed);
+                var listedNames = new List<string>();
+                foreach (object item in Assert.IsType<List<object>>(data["projects"]))
+                {
+                    listedNames.Add(Convert.ToString(((Dictionary<string, object>)item)["name"]));
+                }
+
+                Assert.Contains(ProjectName, listedNames);
+                _output.WriteLine(
+                    "V-B registry verified via list_projects: " + listedNames.Count + " rows incl. " + ProjectName + ".");
+            }
+
+            /// <summary>
+            /// Phase F V-C: remove ONLY the SA_Library row from the
+            /// temp MASTER copy by raw single-record filter (all other
+            /// bytes/order preserved; only the record-count field
+            /// patched). Placeholders remain as V2.
+            /// </summary>
+            private void RemoveSaLibraryRecordRaw()
+            {
+                string masterPath = Path.Combine(_userRoot, "MASTER.DBF");
+                byte[] original = File.ReadAllBytes(masterPath);
+                int recordCount = BitConverter.ToInt32(original, 4);
+                int headerLength = BitConverter.ToUInt16(original, 8);
+                int recordLength = BitConverter.ToUInt16(original, 10);
+                int nameOffset, nameWidth;
+                ParseMasterNameField(original, headerLength, out nameOffset, out nameWidth);
+                Assert.True(nameOffset > 0, "MASTER.DBF NAME field not found for SA_Library filter.");
+                List<string> names;
+                List<byte[]> chunks = ReadMasterChunks(original, headerLength, recordLength, recordCount, nameOffset, nameWidth, out names);
+
+                var keptChunks = new List<byte[]>();
+                var removed = new List<string>();
+                for (int i = 0; i < chunks.Count; i++)
+                {
+                    if (string.Equals(names[i], "SA_Library", StringComparison.OrdinalIgnoreCase))
+                    {
+                        removed.Add(names[i]);
+                    }
+                    else
+                    {
+                        keptChunks.Add(chunks[i]);
+                    }
+                }
+
+                var rebuilt = new List<byte>();
+                byte[] header = new byte[headerLength];
+                Array.Copy(original, 0, header, 0, headerLength);
+                Array.Copy(BitConverter.GetBytes(keptChunks.Count), 0, header, 4, 4);
+                rebuilt.AddRange(header);
+                foreach (byte[] chunk in keptChunks)
+                {
+                    rebuilt.AddRange(chunk);
+                }
+
+                int trailerStart = headerLength + recordCount * recordLength;
+                if (trailerStart < original.Length)
+                {
+                    var trailer = new byte[original.Length - trailerStart];
+                    Array.Copy(original, trailerStart, trailer, 0, trailer.Length);
+                    rebuilt.AddRange(trailer);
+                }
+
+                File.WriteAllBytes(masterPath, rebuilt.ToArray());
+                _registryDiffSummary = DescribeMasterDiff(
+                    File.ReadAllBytes(_realMasterSourcePath), rebuilt.ToArray());
+                _output.WriteLine(
+                    "V-C removed SA_Library row(s): [" + string.Join(", ", removed.ToArray())
+                    + "] diff vs real: " + _registryDiffSummary);
+
+                ToolResult listed = Call("list_projects", Args());
+                Dictionary<string, object> data = DataOf(listed);
+                var listedNames = new List<string>();
+                foreach (object item in Assert.IsType<List<object>>(data["projects"]))
+                {
+                    listedNames.Add(Convert.ToString(((Dictionary<string, object>)item)["name"]));
+                }
+
+                Assert.Contains(ProjectName, listedNames);
+                Assert.DoesNotContain(listedNames, n => string.Equals(n, "SA_Library", StringComparison.OrdinalIgnoreCase));
+                _output.WriteLine(
+                    "V-C registry verified via list_projects: " + listedNames.Count
+                    + " rows, Live17Proj present, SA_Library absent.");
             }
 
             private void PruneTempRegistryRawBytes()
