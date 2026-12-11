@@ -272,6 +272,7 @@ namespace CitechMcp.Core.Build
             PackSnapshot snapshot = SnapshotAllDbfFiles(projectName, projectDirectory, dbfFiles);
 
             // Rewrite only tables that actually contained logically deleted rows.
+            var rewrittenStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (Tuple<string, string, DbfTableFile, int> item in parsedTables)
             {
                 if (item.Item4 <= 0)
@@ -282,11 +283,19 @@ namespace CitechMcp.Core.Build
                 item.Item3.Records.RemoveAll(r => r != null && r.IsDeleted);
                 WriteTableAtomically(item.Item3, item.Item1, projectDirectory, item.Item2);
                 snapshot.RemovedRecords += item.Item4;
+                rewrittenStems.Add(Path.GetFileNameWithoutExtension(item.Item2));
             }
 
-            // Remove all stale .ndx index files so Citect rebuilds clean indexes.
+            // Remove ONLY the stale .ndx indexes of rewritten tables
+            // (ticket #17 Phase M live evidence): deleting every .ndx in
+            // the Project directory also destroyed Builder form indexes
+            // (pg*.NDX) that no table rewrite touched, leaving a
+            // relaunched Builder stuck on "Get Fields Info / Cannot open
+            // file" modals. Unrewritten tables keep their indexes; the
+            // vendor rebuilds rewritten tables' indexes on next use.
             foreach (string ndxFile in Directory.GetFiles(projectDirectory)
-                .Where(file => string.Equals(Path.GetExtension(file), ".ndx", StringComparison.OrdinalIgnoreCase)))
+                .Where(file => string.Equals(Path.GetExtension(file), ".ndx", StringComparison.OrdinalIgnoreCase))
+                .Where(file => rewrittenStems.Contains(Path.GetFileNameWithoutExtension(file))))
             {
                 File.Delete(ndxFile);
                 snapshot.RemovedIndexes++;

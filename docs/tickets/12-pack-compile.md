@@ -6,7 +6,7 @@
 **Blocked by:** #4, #10  
 **Status:** ready-for-agent
 
-- [ ] `pack_project` physically removes logically deleted rows and rebuilds indexes on a disposable Project; nothing else triggers Pack implicitly
+- [x] `pack_project` physically removes logically deleted rows and rebuilds indexes on a disposable Project; nothing else triggers Pack implicitly
 - [x] `compile_project` defaults `pack_first` to false; with true it packs first, and a Pack failure aborts the compile returning Pack diagnostics
 - [x] Compile attaches under the same-Project session rule and fails with `builder_modal_dialog` (dialog text in details) when a modal blocks, inside the compile timeout budget
 - [x] Diagnostics include table, record, field, code, and message parsed from the compile output, with the raw text always preserved in the result

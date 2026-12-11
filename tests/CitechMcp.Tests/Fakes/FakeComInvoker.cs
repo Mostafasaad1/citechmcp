@@ -140,6 +140,31 @@ namespace CitechMcp.Tests.Fakes
             return handler(new object[] { value });
         }
 
+        public ComInvocationResult InvokePropertyGet(object application, string member)
+        {
+            Record(member);
+            Func<object[], ComInvocationResult> handler;
+            lock (_gate)
+            {
+                Queue<Func<object[], ComInvocationResult>> sequence;
+                if (_sequences.TryGetValue(member, out sequence) && sequence.Count > 0)
+                {
+                    handler = sequence.Dequeue();
+                }
+                else if (!_handlers.TryGetValue(member, out handler))
+                {
+                    handler = null;
+                }
+            }
+
+            if (handler == null)
+            {
+                return new ComInvocationResult(null, null);
+            }
+
+            return handler(null);
+        }
+
         public ComInvocationResult Invoke(object application, string member, object[] args)
         {
             Record(member);

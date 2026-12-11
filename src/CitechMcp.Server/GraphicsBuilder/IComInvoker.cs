@@ -49,6 +49,17 @@ namespace CitechMcp.Server.GraphicsBuilder
         /// <see cref="ComInvocationException"/> on a failed HRESULT.
         /// </summary>
         ComInvocationResult InvokePropertyPut(object application, string member, object value);
+
+        /// <summary>
+        /// Read a single-value dispatch property by name
+        /// (<c>DISPATCH_PROPERTYGET</c>), for members the TLB models as
+        /// true properties (invkind get) rather than methods —
+        /// <c>OptionDisplayPropertiesOnNew</c> proved live to reject
+        /// <c>DISPATCH_METHOD</c> reads with <c>0x80020003</c>
+        /// (DISP_E_MEMBERNOTFOUND, ticket #17 Phase M). Throws
+        /// <see cref="ComInvocationException"/> on a failed HRESULT.
+        /// </summary>
+        ComInvocationResult InvokePropertyGet(object application, string member);
     }
 
     /// <summary>

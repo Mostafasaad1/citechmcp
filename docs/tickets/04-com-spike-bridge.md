@@ -9,6 +9,6 @@
 - [x] Attach verifies the open Project; a mismatched Project fails fast with `builder_project_mismatch`
 - [ ] Scratch-page probing leaves no persisted page file in the Project (directory listing before/after identical)
 - [x] Page objects are enumerable with stable **AN** handles suitable for stateless edits
-- [ ] Tiny Project compile returns pass/fail and identifies the raw text source that structured **Compile Diagnostics** will parse
+- [x] Tiny Project compile returns pass/fail and identifies the raw text source that structured **Compile Diagnostics** will parse
 - [x] `.ctm` file class is determined and the Super Genie placement verdict (in or out of V1) is recorded, with a **Super Genie** glossary draft if the class is proven
 - [x] Late-bound IDispatch is proven sufficient, or the early-bound fallback is triggered and recorded; all bridge calls run on a single STA thread

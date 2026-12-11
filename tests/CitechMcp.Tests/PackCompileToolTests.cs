@@ -56,6 +56,7 @@ namespace CitechMcp.Tests
                 new[] { "NAME" }, new[] { 'C' }, new[] { 20 },
                 new object[] { false, "Eq1" });
             File.WriteAllBytes(Path.Combine(_projectDirectory, "PAGE.NDX"), new byte[] { 9 });
+            File.WriteAllBytes(Path.Combine(_projectDirectory, "VARIABLE.NDX"), new byte[] { 9 });
             File.WriteAllText(Path.Combine(_projectDirectory, "notes.txt"), "not a table");
 
             _host = new FakeCitectHostEnvironment
@@ -139,7 +140,11 @@ namespace CitechMcp.Tests
             // Native pack: the deleted row is physically gone, live row intact.
             DbfTableFile packed = DbfTableFile.ReadFromFile(variablePath);
             Assert.Equal("PumpRun", Assert.Single(packed.Records).Values["NAME"]);
-            Assert.False(File.Exists(Path.Combine(_projectDirectory, "PAGE.NDX")));
+            // Phase M live fix: only the rewritten table's stale index is
+            // removed; unrelated indexes (PAGE.NDX has no table here, pg*
+            // form indexes in real projects) must survive pack.
+            Assert.False(File.Exists(Path.Combine(_projectDirectory, "VARIABLE.NDX")));
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "PAGE.NDX")));
 
             // Pack no longer touches the COM bridge at all (ADR 0010).
             Assert.Empty(_graphics.CallLog);

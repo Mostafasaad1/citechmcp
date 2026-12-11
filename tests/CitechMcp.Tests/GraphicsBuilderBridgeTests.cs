@@ -56,6 +56,27 @@ namespace CitechMcp.Tests
             }
         }
 
+        /// <summary>
+        /// ADR 0010 / ticket #17 Phase M: a successful attach writes
+        /// <c>OptionDisplayPropertiesOnNew=false</c> exactly once per
+        /// bound session (property-put), so new-object property-sheet
+        /// modals stay suppressed; a second attach in the same session
+        /// must not re-put.
+        /// </summary>
+        [Fact]
+        public void AttachSuppressesPropertyDialogsOncePerSession()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.AttachOrLaunch("qq");
+                bridge.AttachOrLaunch("qq");
+
+                Assert.Single(_invoker.PropertyPuts.FindAll(
+                    put => (string)put[0] == "OptionDisplayPropertiesOnNew" && (bool)put[1] == false));
+            }
+        }
+
         [Fact]
         public void AttachMismatchThrowsBuilderProjectMismatch()
         {

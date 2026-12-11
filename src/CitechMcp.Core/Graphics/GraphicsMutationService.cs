@@ -507,7 +507,12 @@ namespace CitechMcp.Core.Graphics
             parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
             parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
             parsed.Width = OptionalCoordinate(parsed, raw, issues, "width", defaults.Width, allowZero: false);
-            parsed.Height = OptionalCoordinate(parsed, raw, issues, "height", defaults.Height, allowZero: false);
+            // Ticket #17 Phase M: a horizontal line_pipe legitimately has
+            // height 0 (its PrimitiveDefaults height is 0, valid when the
+            // field is omitted); explicit height=0 must validate too.
+            bool allowZeroHeight = knownType
+                && string.Equals(parsed.PrimitiveType, "line_pipe", StringComparison.Ordinal);
+            parsed.Height = OptionalCoordinate(parsed, raw, issues, "height", defaults.Height, allowZeroHeight);
 
             string text = null;
             object textValue;

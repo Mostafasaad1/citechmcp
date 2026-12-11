@@ -631,6 +631,24 @@ namespace CitechMcp.Tests
             Assert.Equal(1, _bridge.PageSaveCallCount);
         }
 
+        /// <summary>
+        /// Ticket #17 Phase M (live-exposed): a horizontal line_pipe has
+        /// height 0 (the production default); an explicit height=0 must
+        /// pass pre-validation exactly like the omitted form.
+        /// </summary>
+        [Fact]
+        public void LinePipeExplicitZeroHeightAccepted()
+        {
+            ToolResult result = Call(MutateArgs(
+                Op("kind", "place_primitive", "primitive_type", "line_pipe", "x", 420, "y", 120, "width", 100, "height", 0),
+                Op("kind", "place_primitive", "primitive_type", "ellipse", "x", 420, "y", 260, "width", 120, "height", 60)));
+
+            Dictionary<string, object> data = Data(result);
+            List<Dictionary<string, object>> applied = Rows(data["applied"]);
+            Assert.Equal(2, applied.Count);
+            Assert.Equal(0, _bridge.AppliedMutations[0].Height);
+        }
+
         [Fact]
         public void SetPropertiesAndDeleteSucceed()
         {
