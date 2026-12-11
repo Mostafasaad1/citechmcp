@@ -55,7 +55,22 @@ namespace CitechMcp.Tests
         VerbatimFirstV2B,
 
         /// <summary>Phase F V-C: V2 verbatim minus only the SA_Library row (raw single-record filter).</summary>
-        VerbatimMinusSaLibraryV2C
+        VerbatimMinusSaLibraryV2C,
+
+        /// <summary>Phase G G1: raw-filtered registry keeping ONLY System, Include, Live17Proj.</summary>
+        MinimalSystemIncludeG1,
+
+        /// <summary>Phase G G2: raw-filtered chain-complete subset (System, Include, Tab_Style_Include, Library_Controls, Live17Proj).</summary>
+        ChainSubsetG2,
+
+        /// <summary>
+        /// Phase G G3 (evidence-driven): G1 keep-set PLUS aligning the
+        /// temp project's PROJECT.CIT internal name to the registry
+        /// name (Builder reports ProjectSelected by the internal
+        /// PROJECT.CIT name — 'Tab_Style_1_HD1080_titlebar' for the
+        /// verbatim starter clone — not by registry NAME).
+        /// </summary>
+        MinimalAlignedG3
     }
 
     /// <summary>
@@ -390,20 +405,20 @@ namespace CitechMcp.Tests
         {
             LiveGuard.EnsureLive();
 
-            // Phase F selection variants (V-A ruled out by the
-            // Step 1 negative search — no persisted selection value
-            // exists to set/restore): V-B Live17Proj record first,
-            // then V-C minus SA_Library. A variant wins only if
-            // Studio accepts it AND its bind-only poll verifies
-            // ProjectSelected == Live17Proj. Rejected fixtures are
-            // disposed between variants (closes only their launched,
-            // ini-verified PIDs).
+            // Phase G minimal-registry variants: G1 keeps only
+            // System/Include/Live17Proj rows; G2 is the
+            // chain-complete subset. A variant wins only if Studio
+            // accepts it (no corruption modal) AND its bind-only
+            // poll verifies ProjectSelected == Live17Proj.
+            // Rejected fixtures are disposed between variants
+            // (closes only their launched, ini-verified PIDs).
             string matrix = string.Empty;
             LiveFixture acceptedFixture = null;
             foreach (RegistryVariant variant in new[]
             {
-                RegistryVariant.VerbatimFirstV2B,
-                RegistryVariant.VerbatimMinusSaLibraryV2C
+                RegistryVariant.MinimalSystemIncludeG1,
+                RegistryVariant.ChainSubsetG2,
+                RegistryVariant.MinimalAlignedG3
             })
             {
                 var attempt = new LiveFixture(_output, variant);
@@ -424,7 +439,7 @@ namespace CitechMcp.Tests
 
             Assert.True(
                 acceptedFixture != null,
-                "No Phase F selection variant yielded ProjectSelected == '" + ProjectName + "'. Matrix:\n" + matrix);
+                "No Phase G minimal-registry variant yielded ProjectSelected == '" + ProjectName + "'. Matrix:\n" + matrix);
             _fixture = acceptedFixture;
 
             // Experiment 2: paired Builder launch on the accepted
@@ -444,7 +459,7 @@ namespace CitechMcp.Tests
             // be identical before the first bridge-attached tool call
             // and after it (bridge binds the verified instance).
             List<int> builderPidsBeforeFirstTool = _fixture.CurrentBuilderPids();
-            GenieChoice genie = _fixture.DiscoverGenie(genieLibraryHint);
+            GenieChoice genie = _fixture.DiscoverGenie(genieLibraryHint, _fixture.AllGenieLibraryStems(library));
             Assert.Equal(
                 builderPidsBeforeFirstTool,
                 _fixture.CurrentBuilderPids());
@@ -666,6 +681,9 @@ namespace CitechMcp.Tests
 
             /// <summary>Phase F: whether the attempt's bind-only poll verified ProjectSelected == Live17Proj.</summary>
             public bool LastAttemptVerified { get; private set; }
+
+            /// <summary>Phase G: last ProjectSelected value observed in the attempt poll timeline, if any.</summary>
+            public string LastSelectedProject { get; private set; }
 
             /// <summary>Phase E paired-launch diagnostic bundle text (set by LaunchPairedBuilderAndPoll).</summary>
             public string PairedDiagnostic { get; private set; }
@@ -933,7 +951,10 @@ namespace CitechMcp.Tests
 
                 if (_variant == RegistryVariant.VerbatimPlaceholderV2
                     || _variant == RegistryVariant.VerbatimFirstV2B
-                    || _variant == RegistryVariant.VerbatimMinusSaLibraryV2C)
+                    || _variant == RegistryVariant.VerbatimMinusSaLibraryV2C
+                    || _variant == RegistryVariant.MinimalSystemIncludeG1
+                    || _variant == RegistryVariant.ChainSubsetG2
+                    || _variant == RegistryVariant.MinimalAlignedG3)
                 {
                     // V2: verbatim byte copy (no engine rewrite, no
                     // PATH remap) + empty placeholder folders for
@@ -1018,6 +1039,75 @@ namespace CitechMcp.Tests
                 CopyDirectoryRecursive(
                     Path.Combine(realUserRoot, "Library_Controls"),
                     Path.Combine(_userRoot, "Library_Controls"));
+
+                // Phase G variants keep System/Include rows registered,
+                // so populate those folders too (otherwise acceptance
+                // failures would conflate empty-folder with registry
+                // content): System full copy (small); Include tables/
+                // indexes/config only (its graphics payloads are not
+                // needed by the Live17Proj chain and total ~180MB).
+                if (_variant == RegistryVariant.MinimalSystemIncludeG1
+                    || _variant == RegistryVariant.ChainSubsetG2
+                    || _variant == RegistryVariant.MinimalAlignedG3)
+                {
+                    CopyDirectoryRecursive(
+                        Path.Combine(realUserRoot, "System"),
+                        Path.Combine(_userRoot, "System"));
+                    CopyIncludeProjectTables(
+                        Path.Combine(realUserRoot, "Include"),
+                        Path.Combine(_userRoot, "Include"));
+                }
+            }
+
+            private static void CopyIncludeProjectTables(string sourceDirectory, string destinationDirectory)
+            {
+                Directory.CreateDirectory(destinationDirectory);
+                if (!Directory.Exists(sourceDirectory))
+                {
+                    return;
+                }
+
+                foreach (string file in Directory.GetFiles(sourceDirectory))
+                {
+                    string extension = Path.GetExtension(file);
+                    if (string.Equals(extension, ".DBF", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(extension, ".NDX", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(extension, ".CIT", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(extension, ".ini", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(extension, ".pal", StringComparison.OrdinalIgnoreCase))
+                    {
+                        CopyFileWithRetry(file, Path.Combine(destinationDirectory, Path.GetFileName(file)));
+                    }
+                }
+            }
+
+            /// <summary>
+            /// Bounded-retry file copy for fixture setup: a transient
+            /// `IOException: The specified network resource or device
+            /// is no longer available` was observed copying the large
+            /// Include trees (all sources verified readable, no links);
+            /// retrying the single file rides over the transient.
+            /// </summary>
+            private static void CopyFileWithRetry(string source, string destination)
+            {
+                Exception lastError = null;
+                for (int attempt = 1; attempt <= 4; attempt++)
+                {
+                    try
+                    {
+                        File.Copy(source, destination, true);
+                        return;
+                    }
+                    catch (IOException ex)
+                    {
+                        lastError = ex;
+                        Thread.Sleep(500 * attempt);
+                    }
+                }
+
+                throw new IOException(
+                    "Fixture copy failed after retries: " + source + " -> " + destination
+                    + " (" + (lastError != null ? lastError.Message : "?") + ")", lastError);
             }
 
             private static void CopyDirectoryRecursive(string sourceDirectory, string destinationDirectory)
@@ -1030,7 +1120,7 @@ namespace CitechMcp.Tests
                 Directory.CreateDirectory(destinationDirectory);
                 foreach (string file in Directory.GetFiles(sourceDirectory))
                 {
-                    File.Copy(file, Path.Combine(destinationDirectory, Path.GetFileName(file)), true);
+                    CopyFileWithRetry(file, Path.Combine(destinationDirectory, Path.GetFileName(file)));
                 }
 
                 foreach (string directory in Directory.GetDirectories(sourceDirectory))
@@ -1338,6 +1428,7 @@ namespace CitechMcp.Tests
 
                 bool verified = PollBindOnly(45, out string timeline, out string lastError);
                 LastAttemptVerified = verified;
+                LastSelectedProject = ExtractLastSelectedProject(timeline);
                 bool corruption = !string.IsNullOrEmpty(timeline)
                     && timeline.IndexOf("Corrupted or Empty", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool studioAlive = _studioProcess != null && !_studioProcess.HasExited;
@@ -1354,6 +1445,7 @@ namespace CitechMcp.Tests
                     "variant=" + _variant + " accepted=" + accepted
                     + " corruptionModal=" + corruption
                     + " verifiedSelected=" + verified
+                    + " lastSelected='" + (LastSelectedProject ?? "(none)") + "'"
                     + " studioAlive=" + studioAlive
                     + " title='" + title + "'"
                     + " timeline=" + timeline
@@ -1580,6 +1672,30 @@ namespace CitechMcp.Tests
                         RemoveSaLibraryRecordRaw();
                         break;
 
+                    case RegistryVariant.MinimalSystemIncludeG1:
+                        FilterMasterRowsRaw(
+                            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                                { "System", "Include", ProjectName },
+                            "G1");
+                        break;
+
+                    case RegistryVariant.ChainSubsetG2:
+                        FilterMasterRowsRaw(
+                            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                                { "System", "Include", "Tab_Style_Include", "Library_Controls", ProjectName },
+                            "G2");
+                        break;
+
+                    case RegistryVariant.MinimalAlignedG3:
+                        FilterMasterRowsRaw(
+                            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                                { "System", "Include", ProjectName },
+                            "G3");
+                        AlignProjectCitInternalName();
+                        CopyLibrariesIntoOwnProject();
+                        RemoveTabIncludeRowFromOwnProject();
+                        break;
+
                     default:
                         PruneTempRegistryEngine();
                         break;
@@ -1767,6 +1883,227 @@ namespace CitechMcp.Tests
                 _output.WriteLine(
                     "V-C registry verified via list_projects: " + listedNames.Count
                     + " rows, Live17Proj present, SA_Library absent.");
+            }
+
+            /// <summary>
+            /// Phase G minimal-registry construction: raw byte filter
+            /// keeping only records whose NAME is in
+            /// <paramref name="keepNames"/> (all other bytes/order and
+            /// the trailer preserved; only the record-count header
+            /// field patched). Verifies `list_projects` returns
+            /// exactly the kept live names.
+            /// </summary>
+            private void FilterMasterRowsRaw(HashSet<string> keepNames, string label)
+            {
+                string masterPath = Path.Combine(_userRoot, "MASTER.DBF");
+                byte[] original = File.ReadAllBytes(masterPath);
+                int recordCount = BitConverter.ToInt32(original, 4);
+                int headerLength = BitConverter.ToUInt16(original, 8);
+                int recordLength = BitConverter.ToUInt16(original, 10);
+                int nameOffset, nameWidth;
+                ParseMasterNameField(original, headerLength, out nameOffset, out nameWidth);
+                Assert.True(nameOffset > 0, "MASTER.DBF NAME field not found for " + label + " filter.");
+                List<string> names;
+                List<byte[]> chunks = ReadMasterChunks(original, headerLength, recordLength, recordCount, nameOffset, nameWidth, out names);
+
+                var keptNames = new List<string>();
+                var prunedNames = new List<string>();
+                var keptChunks = new List<byte[]>();
+                for (int i = 0; i < chunks.Count; i++)
+                {
+                    if (keepNames.Contains(names[i]))
+                    {
+                        keptChunks.Add(chunks[i]);
+                        if (!keptNames.Contains(names[i]))
+                        {
+                            keptNames.Add(names[i]);
+                        }
+                    }
+                    else
+                    {
+                        prunedNames.Add(names[i]);
+                    }
+                }
+
+                var rebuilt = new List<byte>();
+                byte[] header = new byte[headerLength];
+                Array.Copy(original, 0, header, 0, headerLength);
+                Array.Copy(BitConverter.GetBytes(keptChunks.Count), 0, header, 4, 4);
+                rebuilt.AddRange(header);
+                foreach (byte[] chunk in keptChunks)
+                {
+                    rebuilt.AddRange(chunk);
+                }
+
+                int trailerStart = headerLength + recordCount * recordLength;
+                if (trailerStart < original.Length)
+                {
+                    var trailer = new byte[original.Length - trailerStart];
+                    Array.Copy(original, trailerStart, trailer, 0, trailer.Length);
+                    rebuilt.AddRange(trailer);
+                }
+
+                File.WriteAllBytes(masterPath, rebuilt.ToArray());
+                _registryDiffSummary = DescribeMasterDiff(
+                    File.ReadAllBytes(_realMasterSourcePath), rebuilt.ToArray());
+                _output.WriteLine(
+                    label + " minimal registry: kept=[" + string.Join(", ", keptNames.ToArray())
+                    + "] pruned=[" + string.Join(", ", prunedNames.ToArray()) + "] diff vs real: "
+                    + _registryDiffSummary);
+
+                ToolResult listed = Call("list_projects", Args());
+                Dictionary<string, object> data = DataOf(listed);
+                var listedNames = new List<string>();
+                foreach (object item in Assert.IsType<List<object>>(data["projects"]))
+                {
+                    listedNames.Add(Convert.ToString(((Dictionary<string, object>)item)["name"]));
+                }
+
+                Assert.Equal(
+                    keptNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
+                    listedNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList());
+                _output.WriteLine(label + " registry verified via list_projects: exactly the kept rows.");
+            }
+
+            /// <summary>
+            /// Phase G G3 alignment (temp copy only): in the temp
+            /// project's PROJECT.CIT (OLE compound file; the starter
+            /// clone's internal name occurs once as ASCII in a fixed
+            /// 128-byte zero-padded slot at offset 8064 of the 8192-byte
+            /// starter file), replace the internal name bytes with the
+            /// registry name, zero-padding the remainder of the slot.
+            /// Byte-length preserving; CFB structure untouched. This
+            /// mirrors what Studio's own project creation does when it
+            /// stamps a chosen name into a fresh project.
+            /// </summary>
+            private void AlignProjectCitInternalName()
+            {
+                string citPath = Directory.GetFiles(_projectDirectory)
+                    .FirstOrDefault(f => string.Equals(
+                        Path.GetFileName(f), "PROJECT.CIT", StringComparison.OrdinalIgnoreCase));
+                Assert.True(citPath != null, "PROJECT.CIT not found in temp project directory: " + _projectDirectory);
+                byte[] bytes = File.ReadAllBytes(citPath);
+                byte[] starterName = Encoding.ASCII.GetBytes("Tab_Style_1_HD1080_titlebar");
+                byte[] targetName = Encoding.ASCII.GetBytes(ProjectName);
+                int found = 0;
+                int foundAt = -1;
+                for (int i = 0; i + starterName.Length <= bytes.Length; i++)
+                {
+                    bool match = true;
+                    for (int j = 0; j < starterName.Length; j++)
+                    {
+                        if (bytes[i + j] != starterName[j])
+                        {
+                            match = false;
+                            break;
+                        }
+                    }
+
+                    if (match)
+                    {
+                        found++;
+                        foundAt = i;
+                    }
+                }
+
+                Assert.Equal(1, found);
+                for (int j = 0; j < starterName.Length; j++)
+                {
+                    bytes[foundAt + j] = j < targetName.Length ? targetName[j] : (byte)0;
+                }
+
+                File.WriteAllBytes(citPath, bytes);
+                _output.WriteLine(
+                    "G3 aligned PROJECT.CIT internal name at offset " + foundAt + ": 'Tab_Style_1_HD1080_titlebar' -> '"
+                    + ProjectName + "' (temp copy only, slot zero-padded).");
+            }
+
+            /// <summary>
+            /// Phase G G3 library reachability (temp copies only):
+            /// the minimal registry deliberately leaves
+            /// Tab_Style_Include unregistered (registering it flips
+            /// Builder's default selection to LIBRARY_CONTROLS), so
+            /// copy the chain libraries the sequence needs
+            /// (`tab_base.ctl`, `tab_style_1.ctt`) from the copied
+            /// Tab_Style_Include folder into the temp project's own
+            /// folder, where both the Core resolvers and Builder
+            /// library resolution find own-project libraries.
+            /// </summary>
+            private void CopyLibrariesIntoOwnProject()
+            {
+                string sourceDirectory = Path.Combine(_userRoot, "Tab_Style_Include");
+                foreach (string fileName in new[] { "tab_base.ctl", "tab_style_1.ctt" })
+                {
+                    string source = Path.Combine(sourceDirectory, fileName);
+                    Assert.True(File.Exists(source), "Chain library missing from copied Tab_Style_Include: " + source);
+                    string destination = Path.Combine(_projectDirectory, fileName);
+                    CopyFileWithRetry(source, destination);
+                    _output.WriteLine(
+                        "G3 copied chain library into own project: " + fileName + " -> " + destination + ".");
+                }
+
+                // Phase G evidence: tab_base.ctl enumerates zero type-1
+                // Genies (its objects are type-0 Symbols), so also copy
+                // Library_Controls' Progress.ctl (the chain tail's genie
+                // library) into the own project for discovery.
+                string progressSource = Path.Combine(_userRoot, "Library_Controls", "Progress.ctl");
+                Assert.True(File.Exists(progressSource), "Progress.ctl missing from copied Library_Controls: " + progressSource);
+                CopyFileWithRetry(progressSource, Path.Combine(_projectDirectory, "Progress.ctl"));
+                _output.WriteLine("G3 copied chain library into own project: Progress.ctl (from Library_Controls).");
+
+                // Phase G evidence: tab_base/global/Progress enumerate
+                // zero type-1 Genies (tab_base objects are Symbols).
+                // Also copy all SA_Library .ctl libraries (read-only
+                // real source -> temp own project) so discovery can
+                // enumerate/probe actual type-1 Genies.
+                string saDirectory = Path.Combine(_realUserRoot, "SA_Library");
+                Assert.True(Directory.Exists(saDirectory), "Real SA_Library folder missing: " + saDirectory);
+                foreach (string source in Directory.GetFiles(saDirectory, "*.ctl"))
+                {
+                    string fileName = Path.GetFileName(source);
+                    CopyFileWithRetry(source, Path.Combine(_projectDirectory, fileName));
+                    _output.WriteLine("G3 copied SA library into own project: " + fileName + " (from SA_Library).");
+                }
+
+                // Phase G evidence: tab_base/global/Progress/SA .ctl
+                // libraries enumerate zero type-1 Genies. The product
+                // help's own probe example uses library "motors" /
+                // object "Motor_2_east" in project "Include" — copy
+                // MOTORS.CTL (real Include folder, read-only source)
+                // into the own project for enumeration/probe.
+                string motorsSource = Directory.GetFiles(
+                    Path.Combine(_realUserRoot, "Include"), "*.ctl")
+                    .FirstOrDefault(f => string.Equals(
+                        Path.GetFileName(f), "MOTORS.CTL", StringComparison.OrdinalIgnoreCase));
+                Assert.True(motorsSource != null, "MOTORS.CTL not found in real Include folder.");
+                CopyFileWithRetry(motorsSource, Path.Combine(_projectDirectory, "MOTORS.CTL"));
+                _output.WriteLine("G3 copied Include library into own project: MOTORS.CTL (from Include).");
+            }
+
+            /// <summary>
+            /// Phase G G3: remove the now-unresolvable Tab_Style_Include
+            /// row from the temp project's own INCLUDE.DBF (Core engine,
+            /// temp copy only), so Builder compile does not chase an
+            /// unregistered include. The copied libraries above make
+            /// the row unnecessary for probe/template/mutate lanes.
+            /// </summary>
+            private void RemoveTabIncludeRowFromOwnProject()
+            {
+                string includePath = Directory.GetFiles(_projectDirectory)
+                    .FirstOrDefault(f => string.Equals(
+                        Path.GetFileName(f), "INCLUDE.DBF", StringComparison.OrdinalIgnoreCase));
+                Assert.True(includePath != null, "INCLUDE.DBF not found in temp project: " + _projectDirectory);
+                DbfTableFile table = DbfTableFile.ReadFromFile(includePath);
+                int before = table.Records.Count;
+                table.Records.RemoveAll(record =>
+                    string.Equals(
+                        Convert.ToString(record.Values["NAME"]).Trim(),
+                        "Tab_Style_Include",
+                        StringComparison.OrdinalIgnoreCase));
+                File.WriteAllBytes(includePath, table.ToBytes());
+                _output.WriteLine(
+                    "G3 removed Tab_Style_Include row from own INCLUDE.DBF (temp copy): records "
+                    + before + " -> " + table.Records.Count + ".");
             }
 
             private void PruneTempRegistryRawBytes()
@@ -2570,6 +2907,25 @@ namespace CitechMcp.Tests
                 }
             }
 
+            private static string ExtractLastSelectedProject(string timeline)
+            {
+                if (string.IsNullOrEmpty(timeline))
+                {
+                    return null;
+                }
+
+                const string marker = "ProjectSelected='";
+                int last = timeline.LastIndexOf(marker, StringComparison.Ordinal);
+                if (last < 0)
+                {
+                    return null;
+                }
+
+                int start = last + marker.Length;
+                int end = timeline.IndexOf('\'', start);
+                return end > start ? timeline.Substring(start, end - start) : null;
+            }
+
             private static string DescribeDetails(object details)
             {
                 var dictionary = details as Dictionary<string, object>;
@@ -2743,62 +3099,218 @@ namespace CitechMcp.Tests
                     : Convert.ToString(chosen["name"]);
             }
 
-            public GenieChoice DiscoverGenie(string libraryHint)
+            public List<string> AllGenieLibraryStems(Dictionary<string, object> libraryData)
+            {
+                var stems = new List<string>();
+                foreach (Dictionary<string, object> entry in Rows(libraryData["entries"]))
+                {
+                    if (string.Equals(Convert.ToString(entry["kind"]), "genie_library", StringComparison.Ordinal))
+                    {
+                        string stem = Convert.ToString(entry["name"]);
+                        if (!string.IsNullOrEmpty(stem) && !stems.Contains(stem))
+                        {
+                            stems.Add(stem);
+                        }
+                    }
+                }
+
+                return stems;
+            }
+
+            public GenieChoice DiscoverGenie(string libraryHint, List<string> allLibraryStems = null)
             {
                 var failures = new List<string>();
                 foreach (string candidate in GenieCandidates)
                 {
-                    Dictionary<string, object> args = Args(
-                        "project_name", ProjectName, "genie_name", candidate);
-                    if (!string.IsNullOrEmpty(libraryHint))
+                    GenieChoice choice = TryProbeGenie(candidate, libraryHint, failures);
+                    if (choice != null)
                     {
-                        args["library_name"] = libraryHint;
-                    }
-
-                    ToolResult result = Call("inspect_genie", args);
-                    if (result.Ok)
-                    {
-                        Dictionary<string, object> data = DataOf(result);
-                        var choice = new GenieChoice
-                        {
-                            Name = Convert.ToString(data["genie_name"]),
-                            Library = Convert.ToString(data["library_name"]),
-                            SourceProject = Convert.ToString(data["source_project"]),
-                            ParameterNames = new List<string>(),
-                            Substitutions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                        };
-                        foreach (Dictionary<string, object> row in Rows(data["parameters"]))
-                        {
-                            string parameterName = Convert.ToString(row["name"]);
-                            choice.ParameterNames.Add(parameterName);
-                            bool standard = row.ContainsKey("is_likely_standard") && (bool)row["is_likely_standard"];
-                            if (!standard)
-                            {
-                                string defaultValue = row.ContainsKey("default_value")
-                                    ? Convert.ToString(row["default_value"]) : null;
-                                choice.Substitutions[parameterName] = string.IsNullOrWhiteSpace(defaultValue)
-                                    ? KeptTag
-                                    : defaultValue;
-                            }
-                        }
-
-                        Assert.True(choice.ParameterNames.Count > 0, "Probed Genie '" + candidate + "' reported no parameters.");
                         return choice;
                     }
-
-                    string wireCode = result.Error != null ? result.Error.WireCode : "(none)";
-                    if (wireCode == "builder_project_mismatch")
-                    {
-                        throw LiveSkip.Because(
-                            LiveGuard.OpenByPathBlocker(ProjectName, "inspect_genie")
-                            + " Builder error: " + result.Error.Message);
-                    }
-
-                    failures.Add(candidate + " -> " + wireCode + ": " + result.Error.Message);
                 }
 
-                Assert.Fail("No candidate Genie probed successfully. Failures: " + string.Join(" | ", failures.ToArray()));
+                // Phase G enumeration fallback (read-only STA diagnostic):
+                // statically-guessed names may be Symbols, not Genies
+                // (tab_base enumerates zero type-1 objects). Enumerate
+                // actual type-1 objects per discovered genie library via
+                // LibraryFirstObject/NextObject and probe those.
+                var stems = new List<string>();
+                if (!string.IsNullOrEmpty(libraryHint))
+                {
+                    stems.Add(libraryHint);
+                }
+
+                if (allLibraryStems != null)
+                {
+                    foreach (string stem in allLibraryStems)
+                    {
+                        if (!stems.Contains(stem))
+                        {
+                            stems.Add(stem);
+                        }
+                    }
+                }
+
+                var enumerationNotes = new List<string>();
+                foreach (string stem in stems)
+                {
+                    List<string> enumerated = EnumerateLibraryObjectsViaSta(stem, 1);
+                    enumerationNotes.Add("LibraryFirstObject(type=1, '" + stem + "') -> ["
+                        + string.Join(", ", enumerated.Take(10).ToArray()) + "]"
+                        + (enumerated.Count > 10 ? " (+" + (enumerated.Count - 10) + " more)" : string.Empty));
+                    foreach (string candidate in enumerated.Take(3))
+                    {
+                        GenieChoice choice = TryProbeGenie(candidate, stem, failures);
+                        if (choice != null)
+                        {
+                            return choice;
+                        }
+                    }
+                }
+
+                // Report-only type-2 (Super Genie) enumeration: Super
+                // Genie placement is out of V1 (ADR 0007), so names are
+                // recorded as evidence but never probed/placed.
+                foreach (string stem in stems)
+                {
+                    List<string> superGenies = EnumerateLibraryObjectsViaSta(stem, 2);
+                    if (superGenies.Count > 0)
+                    {
+                        enumerationNotes.Add("LibraryFirstObject(type=2 SuperGenie, '" + stem + "') -> ["
+                            + string.Join(", ", superGenies.Take(10).ToArray()) + "]"
+                            + (superGenies.Count > 10 ? " (+" + (superGenies.Count - 10) + " more)" : string.Empty));
+                    }
+                }
+
+                string enumerationNote = string.Join(" ", enumerationNotes.ToArray());
+                if (!string.IsNullOrEmpty(libraryHint))
+                {
+                    List<string> symbols = EnumerateLibraryObjectsViaSta(libraryHint, 0);
+                    enumerationNote += " LibraryFirstObject(type=0 symbols in '" + libraryHint + "') -> ["
+                        + string.Join(", ", symbols.Take(10).ToArray()) + "]"
+                        + (symbols.Count > 10 ? " (+" + (symbols.Count - 10) + " more)" : string.Empty);
+                }
+
+                _output.WriteLine("Genie enumeration fallback: " + enumerationNote);
+                Assert.Fail(
+                    "No candidate Genie probed successfully. Failures: " + string.Join(" | ", failures.ToArray())
+                    + " Enumeration: " + enumerationNote);
                 return null;
+            }
+
+            private GenieChoice TryProbeGenie(string candidate, string libraryHint, List<string> failures)
+            {
+                Dictionary<string, object> args = Args(
+                    "project_name", ProjectName, "genie_name", candidate);
+                if (!string.IsNullOrEmpty(libraryHint))
+                {
+                    args["library_name"] = libraryHint;
+                }
+
+                ToolResult result = Call("inspect_genie", args);
+                if (result.Ok)
+                {
+                    Dictionary<string, object> data = DataOf(result);
+                    var choice = new GenieChoice
+                    {
+                        Name = Convert.ToString(data["genie_name"]),
+                        Library = Convert.ToString(data["library_name"]),
+                        SourceProject = Convert.ToString(data["source_project"]),
+                        ParameterNames = new List<string>(),
+                        Substitutions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    };
+                    foreach (Dictionary<string, object> row in Rows(data["parameters"]))
+                    {
+                        string parameterName = Convert.ToString(row["name"]);
+                        choice.ParameterNames.Add(parameterName);
+                        bool standard = row.ContainsKey("is_likely_standard") && (bool)row["is_likely_standard"];
+                        if (!standard)
+                        {
+                            string defaultValue = row.ContainsKey("default_value")
+                                ? Convert.ToString(row["default_value"]) : null;
+                            choice.Substitutions[parameterName] = string.IsNullOrWhiteSpace(defaultValue)
+                                ? KeptTag
+                                : defaultValue;
+                        }
+                    }
+
+                    Assert.True(choice.ParameterNames.Count > 0, "Probed Genie '" + candidate + "' reported no parameters.");
+                    return choice;
+                }
+
+                string wireCode = result.Error != null ? result.Error.WireCode : "(none)";
+                if (wireCode == "builder_project_mismatch")
+                {
+                    throw LiveSkip.Because(
+                        LiveGuard.OpenByPathBlocker(ProjectName, "inspect_genie")
+                        + " Builder error: " + result.Error.Message);
+                }
+
+                failures.Add(candidate + " -> " + wireCode + ": " + result.Error.Message);
+                return null;
+            }
+
+            /// <summary>
+            /// Read-only library-object enumeration on a dedicated STA
+            /// thread (`LibraryFirstObject(project, library, type)` +
+            /// `LibraryNextObject` — the same member shapes the bridge
+            /// uses for template picking). Returns enumerated object
+            /// names (empty on any failure; the caller records that).
+            /// </summary>
+            private List<string> EnumerateLibraryObjectsViaSta(string libraryHint, short typeCode)
+            {
+                var names = new List<string>();
+                var thread = new Thread(delegate ()
+                {
+                    object application = null;
+                    try
+                    {
+                        var invoker = new RawComDispatchInvoker();
+                        application = invoker.BindActiveApplication();
+                        ComInvocationResult first = invoker.Invoke(
+                            application, "LibraryFirstObject",
+                            new object[] { ProjectName, libraryHint, typeCode, ComOut.Str() });
+                        string current = first.OutString(3);
+                        while (!string.IsNullOrEmpty(current) && names.Count < 50)
+                        {
+                            names.Add(current);
+                            ComInvocationResult next;
+                            try
+                            {
+                                next = invoker.Invoke(
+                                    application, "LibraryNextObject", new object[] { ComOut.Str() });
+                            }
+                            catch (ComInvocationException)
+                            {
+                                break;
+                            }
+
+                            string nextName = next.OutString(0);
+                            if (string.IsNullOrEmpty(nextName) || string.Equals(nextName, current, StringComparison.Ordinal))
+                            {
+                                break;
+                            }
+
+                            current = nextName;
+                        }
+                    }
+                    catch
+                    {
+                        // Enumeration is diagnostic-only; empty result recorded by caller.
+                    }
+                    finally
+                    {
+                        if (application != null)
+                        {
+                            try { Marshal.ReleaseComObject(application); } catch { }
+                        }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                thread.Join(TimeSpan.FromSeconds(60));
+                return names;
             }
 
             /// <summary>
