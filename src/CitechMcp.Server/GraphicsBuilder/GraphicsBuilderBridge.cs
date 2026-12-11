@@ -73,8 +73,13 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberProjectNextInclude = "ProjectNextInclude";
         private const string MemberPageName = "PageName";
         private const string MemberPageOpen = "PageOpen";
-        private const string MemberPageAllGetFirstAN = "PageAllGetFirstAN";
-        private const string MemberPageAllGetNextAN = "PageAllGetNextAN";
+        // Phase K: enumeration uses the help-documented selection lane
+        // (PageSelectFirstObjectEx/PageSelectNextObjectEx select each
+        // top-level object so AttributeAN/AttributeClass read it).
+        // The Phase A PageAllGetFirstAN lane returned DISP_E_EXCEPTION
+        // from AttributeAN live (cursor never focused) — see ADR 0009.
+        private const string MemberPageSelectFirstObjectEx = "PageSelectFirstObjectEx";
+        private const string MemberPageSelectNextObjectEx = "PageSelectNextObjectEx";
         private const string MemberAttributeAN = "AttributeAN";
         private const string MemberAttributeClass = "AttributeClass";
         private const string MemberLibraryFirstPropertyEx = "LibraryObjectFirstPropertyEx";
@@ -318,7 +323,7 @@ namespace CitechMcp.Server.GraphicsBuilder
             bool hasObject;
             try
             {
-                InvokeOnSta(MemberPageAllGetFirstAN);
+                InvokeOnSta(MemberPageSelectFirstObjectEx);
                 hasObject = true;
             }
             catch (ComInvocationException)
@@ -340,7 +345,7 @@ namespace CitechMcp.Server.GraphicsBuilder
 
                 try
                 {
-                    InvokeOnSta(MemberPageAllGetNextAN);
+                    InvokeOnSta(MemberPageSelectNextObjectEx);
                 }
                 catch (ComInvocationException)
                 {
@@ -620,6 +625,14 @@ namespace CitechMcp.Server.GraphicsBuilder
         {
             RequireProjectName(projectName);
             RequirePageName(pageName);
+            // Phase K: rollback-reload path dismisses allow-listed
+            // property-sheet modals (e.g. Rectangle Properties opened
+            // by a drawing primitive in embedded mode) via Cancel
+            // BEFORE the modal fail-fast below, so rollback can
+            // proceed. Mid-batch detection is unchanged (the batch
+            // still fails with builder_modal_dialog first); dismissal
+            // never touches Pack/Compile/Progress dialogs.
+            _watchdog.TryDismissAllowListedDialogs();
             ThrowIfModalDialog();
             RunSta<bool>("ReloadGraphicsPage", _pageTimeout, delegate
             {

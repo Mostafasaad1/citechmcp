@@ -174,10 +174,10 @@ namespace CitechMcp.Tests
         {
             _invoker.OnReturns("ProjectSelected", "qq");
             _invoker.OnReturns("PageName", "Home");
-            _invoker.OnSequence("PageAllGetFirstAN", FakeComInvoker.Returns(null));
+            _invoker.OnSequence("PageSelectFirstObjectEx", FakeComInvoker.Returns(null));
             _invoker.OnSequence("AttributeAN", FakeComInvoker.Returns((short)11), FakeComInvoker.Returns((short)12));
             _invoker.OnSequence("AttributeClass", FakeComInvoker.Returns("Genie"), FakeComInvoker.Returns("Primitive"));
-            _invoker.OnSequence("PageAllGetNextAN", FakeComInvoker.Returns(null), FakeComInvoker.Throws(DispEException));
+            _invoker.OnSequence("PageSelectNextObjectEx", FakeComInvoker.Returns(null), FakeComInvoker.Throws(DispEException));
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
@@ -205,7 +205,7 @@ namespace CitechMcp.Tests
                 active = (string)args[1];
                 return new ComInvocationResult(null, null);
             });
-            _invoker.OnThrows("PageAllGetFirstAN", DispEException);
+            _invoker.OnThrows("PageSelectFirstObjectEx", DispEException);
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
@@ -226,7 +226,7 @@ namespace CitechMcp.Tests
                 ToolException ex = Assert.Throws<ToolException>(() => bridge.EnumeratePageObjects("qq", "Home"));
                 Assert.Equal("builder_project_mismatch", ex.Code.ToWireString());
                 Assert.Equal(0, _invoker.CallCount("PageOpen"));
-                Assert.Equal(0, _invoker.CallCount("PageAllGetFirstAN"));
+                Assert.Equal(0, _invoker.CallCount("PageSelectFirstObjectEx"));
             }
         }
 
@@ -407,8 +407,8 @@ namespace CitechMcp.Tests
             _invoker.OnReturns("AttributeAN", (short)77);
             _invoker.OnReturns("AttributeClass", "Genie");
             _invoker.OnReturns("PageSave", null);
-            _invoker.OnReturns("PageAllGetFirstAN", null);
-            _invoker.OnThrows("PageAllGetNextAN", DispEException);
+            _invoker.OnReturns("PageSelectFirstObjectEx", null);
+            _invoker.OnThrows("PageSelectNextObjectEx", DispEException);
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
@@ -448,8 +448,8 @@ namespace CitechMcp.Tests
             _invoker.OnReturns("AttributeAN", (short)77);
             _invoker.OnReturns("AttributeClass", "Genie");
             _invoker.OnReturns("PageSave", null);
-            _invoker.OnReturns("PageAllGetFirstAN", null);
-            _invoker.OnThrows("PageAllGetNextAN", DispEException);
+            _invoker.OnReturns("PageSelectFirstObjectEx", null);
+            _invoker.OnThrows("PageSelectNextObjectEx", DispEException);
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
@@ -496,8 +496,8 @@ namespace CitechMcp.Tests
             _invoker.OnReturns("AttributeAN", (short)88);
             _invoker.OnReturns("AttributeClass", "Square");
             _invoker.OnReturns("PageSave", null);
-            _invoker.OnReturns("PageAllGetFirstAN", null);
-            _invoker.OnThrows("PageAllGetNextAN", DispEException);
+            _invoker.OnReturns("PageSelectFirstObjectEx", null);
+            _invoker.OnThrows("PageSelectNextObjectEx", DispEException);
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
@@ -535,9 +535,9 @@ namespace CitechMcp.Tests
             });
             _invoker.OnReturns("AttributeClass", "Genie");
             _invoker.OnReturns("PageSave", null);
-            _invoker.OnReturns("PageAllGetFirstAN", null);
+            _invoker.OnReturns("PageSelectFirstObjectEx", null);
             _invoker.OnReturns("AttributeAN", (short)11);
-            _invoker.OnThrows("PageAllGetNextAN", DispEException);
+            _invoker.OnThrows("PageSelectNextObjectEx", DispEException);
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
@@ -570,7 +570,7 @@ namespace CitechMcp.Tests
             _invoker.OnReturns("PageSelectObject", null);
             _invoker.OnReturns("PageDeleteObject", null);
             _invoker.OnReturns("PageSave", null);
-            _invoker.OnThrows("PageAllGetFirstAN", DispEException);
+            _invoker.OnThrows("PageSelectFirstObjectEx", DispEException);
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {

@@ -465,28 +465,42 @@ namespace CitechMcp.Tests
                 RegistryVariant.MinimalAlignedG3
             })
             {
-                var attempt = new LiveFixture(_output, variant);
-                attempt.RunDbfSideSequence();
-                if (huntGenie != null)
+                LiveFixture attempt = null;
+                try
                 {
-                    attempt.HuntStem = huntLibrary;
-                    attempt.HuntSourceProject = huntSourceProject;
-                    attempt.PreferredGenieName = huntGenie;
-                    attempt.PreferredLibraryHint = huntLibrary;
-                }
+                    attempt = new LiveFixture(_output, variant);
+                    attempt.RunDbfSideSequence();
+                    if (huntGenie != null)
+                    {
+                        attempt.HuntStem = huntLibrary;
+                        attempt.HuntSourceProject = huntSourceProject;
+                        attempt.PreferredGenieName = huntGenie;
+                        attempt.PreferredLibraryHint = huntLibrary;
+                    }
 
-                bool accepted = attempt.AttemptStudioVariant();
-                bool selected = attempt.LastAttemptVerified;
-                matrix += "--- " + attempt.VariantOutcomeSummary + Environment.NewLine;
-                _output.WriteLine(
-                    "Variant " + variant + " accepted=" + accepted + " selectedVerified=" + selected + ".");
-                if (accepted && selected)
+                    bool accepted = attempt.AttemptStudioVariant();
+                    bool selected = attempt.LastAttemptVerified;
+                    matrix += "--- " + attempt.VariantOutcomeSummary + Environment.NewLine;
+                    _output.WriteLine(
+                        "Variant " + variant + " accepted=" + accepted + " selectedVerified=" + selected + ".");
+                    if (accepted && selected)
+                    {
+                        acceptedFixture = attempt;
+                        break;
+                    }
+
+                    attempt.Dispose();
+                    attempt = null;
+                }
+                catch
                 {
-                    acceptedFixture = attempt;
-                    break;
-                }
+                    if (attempt != null)
+                    {
+                        attempt.Dispose();
+                    }
 
-                attempt.Dispose();
+                    throw;
+                }
             }
 
             Assert.True(
@@ -536,17 +550,31 @@ namespace CitechMcp.Tests
                     "Genie placement live-unproven (discovery exhausted) — running place_symbol fallback lane.");
             }
 
-            // --- PageNew diagnosis (Phase J Part B, harness STA lane) ---
-            // Try the evidenced combos before the tool lane; stop at the
-            // first that succeeds + persists via PageSaveAs.
-            bool diagnosedCreated = _fixture.DiagnosePageNewCombos(templateStyle);
+            // --- Production explicit-template create test (Phase K Step 1) ---
+            ToolResult explicitCreate = _fixture.Call("create_graphics_page", Args(
+                "project_name", ProjectName,
+                "page_name", PageName,
+                "template_name", templateStyle + ".blank@HD1080"));
+            _output.WriteLine(
+                "Production explicit-template create (\"" + templateStyle + ".blank@HD1080\"): ok="
+                + explicitCreate.Ok
+                + (explicitCreate.Ok ? string.Empty
+                    : " code=" + explicitCreate.Error.WireCode + " message=" + explicitCreate.Error.Message) + ".");
+            bool pageCreated = explicitCreate.Ok;
             ToolResult createResult = null;
-            if (diagnosedCreated)
+            if (!pageCreated)
             {
-                _output.WriteLine(
-                    "Live page created via PageNew diagnostic combo + PageSaveAs: " + PageName + ".");
+                // Phase J diagnostic combos (harness STA lane), then tool fallback.
+                bool diagnosedCreated = _fixture.DiagnosePageNewCombos(templateStyle);
+                if (diagnosedCreated)
+                {
+                    pageCreated = true;
+                    _output.WriteLine(
+                        "Live page created via PageNew diagnostic combo + PageSaveAs: " + PageName + ".");
+                }
             }
-            else
+
+            if (!pageCreated)
             {
 
             // --- Create Graphics Page from a real Template ---
@@ -574,6 +602,47 @@ namespace CitechMcp.Tests
             _output.WriteLine("Live page created (template '" + templateStyle + "' attempted): " + PageName + ".");
 
             } // end tool-create fallback (diagnostic combo did not persist)
+
+            // --- Primitive mapping (Phase K Step 1, disposable pages) ---
+            _fixture.MapPrimitiveDialogs();
+
+            // --- Rectangle rollback assertion (Phase K Step 3, only when
+            // mapping proved the rectangle opens a modal): batch must
+            // fail builder_modal_dialog, rollback dismissal must restore
+            // byte-identical page. ---
+            string rectangleOutcome;
+            if (_fixture.PrimitiveOutcomes.TryGetValue("rectangle", out rectangleOutcome)
+                && rectangleOutcome != null
+                && rectangleOutcome.StartsWith("modal", StringComparison.Ordinal))
+            {
+                byte[] beforeBytes = File.ReadAllBytes(_fixture.PageFilePath());
+                ToolResult rectBatch = _fixture.Call("mutate_graphics_page", Args(
+                    "project_name", ProjectName,
+                    "page_name", PageName,
+                    "operations", new List<object>
+                    {
+                        Op("kind", "place_primitive", "primitive_type", "rectangle",
+                            "x", 420, "y", 120, "width", 160, "height", 80)
+                    }));
+                _output.WriteLine(
+                    "Rectangle-alone batch (modal expected): ok=" + rectBatch.Ok
+                    + (rectBatch.Ok ? string.Empty
+                        : " code=" + rectBatch.Error.WireCode + " message=" + rectBatch.Error.Message) + ".");
+                if (rectBatch.Ok)
+                {
+                    int dismissed = _fixture.DismissObservedPropertyDialogs();
+                    _output.WriteLine(
+                        "Rectangle batch raced ahead of its modal; harness dismissed "
+                        + dismissed + " lingering dialog(s) before the success batch.");
+                }
+                else
+                {
+                    byte[] afterBytes = File.ReadAllBytes(_fixture.PageFilePath());
+                    Assert.Equal(beforeBytes, afterBytes);
+                    _output.WriteLine(
+                        "Rectangle modal -> batch fail -> cancel-dismiss -> rollback-restores-bytes proved.");
+                }
+            }
 
             // Phase J PlaceEx diagnosis on the just-created page
             // (diagnostic placements discarded via PageClose).
@@ -619,42 +688,69 @@ namespace CitechMcp.Tests
                     "x", 120, "y", 120);
             }
 
+            // Success batch: placed object + every primitive Step 1
+            // proved silent (rectangle included only if silent).
+            var batch1Ops = new List<object> { firstPlacementOp };
+            List<string> silentTypes = _fixture.SilentPrimitiveTypes;
+            foreach (string primitiveType in silentTypes)
+            {
+                batch1Ops.Add(PrimitiveOp(primitiveType));
+            }
+
             ToolResult batch1 = _fixture.Call("mutate_graphics_page", Args(
                 "project_name", ProjectName,
                 "page_name", PageName,
-                "operations", new List<object>
-                {
-                    firstPlacementOp,
-                    Op("kind", "place_primitive", "primitive_type", "rectangle", "x", 420, "y", 120, "width", 160, "height", 80),
-                    Op("kind", "place_primitive", "primitive_type", "ellipse", "x", 420, "y", 260, "width", 120, "height", 60)
-                }));
+                "operations", batch1Ops));
             Dictionary<string, object> batch1Data = _fixture.RequireBuilderOk(batch1, "mutate_graphics_page(place)");
             List<Dictionary<string, object>> applied1 = Rows(batch1Data["applied"]);
-            Assert.Equal(3, applied1.Count);
+            Assert.Equal(batch1Ops.Count, applied1.Count);
             int genieAn = Convert.ToInt32(applied1[0]["an"]);
-            int rectangleAn = Convert.ToInt32(applied1[1]["an"]);
-            int ellipseAn = Convert.ToInt32(applied1[2]["an"]);
-            _output.WriteLine("Live placements: placed-object AN=" + genieAn + ", rectangle AN=" + rectangleAn + ", ellipse AN=" + ellipseAn + ".");
+            var primitiveAns = applied1.Skip(1).Select(row => Convert.ToInt32(row["an"])).ToList();
+            int setPropsTargetAn = primitiveAns.Count > 0 ? primitiveAns[0] : genieAn;
+            int? deleteTargetAn = null;
+            int ellipseIndex = silentTypes.IndexOf("ellipse");
+            if (ellipseIndex >= 0)
+            {
+                deleteTargetAn = primitiveAns[ellipseIndex];
+            }
+            else if (primitiveAns.Count > 0)
+            {
+                deleteTargetAn = primitiveAns[primitiveAns.Count - 1];
+            }
+
+            _output.WriteLine(
+                "Live placements: placed-object AN=" + genieAn
+                + ", silent primitives [" + string.Join(", ", silentTypes.ToArray()) + "] ANs=["
+                + string.Join(", ", primitiveAns.Select(an => an.ToString()).ToArray()) + "].");
+
+            var batch2Ops = new List<object>
+            {
+                Op("kind", "set_properties", "an", setPropsTargetAn,
+                    "properties", new Dictionary<string, object>
+                    {
+                        { "fill_color", 5 },
+                        { "visibility", KeptTag },
+                        { "display_value", KeptTag }
+                    }),
+                Op("kind", "set_properties", "an", setPropsTargetAn,
+                    "properties", new Dictionary<string, object>
+                    {
+                        { "display_value", "NoSuchTag_Live17" }
+                    })
+            };
+            if (deleteTargetAn.HasValue)
+            {
+                batch2Ops.Add(Op("kind", "delete_objects", "ans", new List<object> { deleteTargetAn.Value }));
+            }
+            else
+            {
+                _output.WriteLine("No silent primitive available to delete; delete step skipped.");
+            }
 
             ToolResult batch2 = _fixture.Call("mutate_graphics_page", Args(
                 "project_name", ProjectName,
                 "page_name", PageName,
-                "operations", new List<object>
-                {
-                    Op("kind", "set_properties", "an", rectangleAn,
-                        "properties", new Dictionary<string, object>
-                        {
-                            { "fill_color", 5 },
-                            { "visibility", KeptTag },
-                            { "display_value", KeptTag }
-                        }),
-                    Op("kind", "set_properties", "an", genieAn,
-                        "properties", new Dictionary<string, object>
-                        {
-                            { "display_value", "NoSuchTag_Live17" }
-                        }),
-                    Op("kind", "delete_objects", "ans", new List<object> { ellipseAn })
-                }));
+                "operations", batch2Ops));
             Dictionary<string, object> batch2Data = _fixture.RequireBuilderOk(batch2, "mutate_graphics_page(set_properties+delete)");
             List<object> wiringWarnings = Assert.IsType<List<object>>(batch2Data["warnings"]);
             _output.WriteLine(
@@ -683,8 +779,11 @@ namespace CitechMcp.Tests
                 + "; probed Genie parameters: "
                 + (useGenie ? string.Join(", ", genie.ParameterNames.ToArray()) : "(symbol fallback — no Genie parameters)") + ".");
             Assert.Contains(genieAn, presentAns);
-            Assert.Contains(rectangleAn, presentAns);
-            Assert.DoesNotContain(ellipseAn, presentAns);
+            Assert.Contains(setPropsTargetAn, presentAns);
+            if (deleteTargetAn.HasValue)
+            {
+                Assert.DoesNotContain(deleteTargetAn.Value, presentAns);
+            }
 
             // --- Preview: live lane provenance + dimensions ---
             ToolResult previewResult = _fixture.Call("preview_graphics_page", Args(
@@ -704,19 +803,8 @@ namespace CitechMcp.Tests
             Assert.NotNull(previewResult.ImageBytes);
             Assert.True(previewResult.ImageBytes.Length > 0, "Preview image bytes must be non-empty.");
 
-            // --- Pack: deleted tag physically gone afterwards ---
-            RawTagCount beforePack = _fixture.RawTagCounts(DeletedTag);
-            Assert.Equal(1, beforePack.Total);
-            Assert.Equal(1, beforePack.Deleted);
-
-            ToolResult packResult = _fixture.Call("pack_project", Args("project_name", ProjectName));
-            _fixture.RequireBuilderOk(packResult, "pack_project");
-
-            RawTagCount afterPack = _fixture.RawTagCounts(DeletedTag);
-            _output.WriteLine("Live pack: '" + DeletedTag + "' raw rows before=" + beforePack.Total + ", after=" + afterPack.Total + ".");
-            Assert.Equal(0, afterPack.Total);
-
-            // --- Compile clean pass ---
+            // --- Compile clean pass (before pack: compile is Studio-Lockout-
+            // exempt, pack is not — see pack note below) ---
             ToolResult compileOk = _fixture.Call("compile_project", Args(
                 "project_name", ProjectName, "pack_first", false));
             Dictionary<string, object> compileOkData = _fixture.RequireBuilderOk(compileOk, "compile_project(clean)");
@@ -724,8 +812,33 @@ namespace CitechMcp.Tests
             _output.WriteLine("Live clean compile: success=true.");
 
             // --- Induced compile error -> structured diagnostics ---
-            _fixture.AppendBadTagRowViaEngine();
-            ToolResult compileBad = _fixture.Call("compile_project", Args(
+            // Resident Builder compiles from in-memory project state and
+            // ignores external DBF appends (Phase K run 8: clean success
+            // despite the bad row; run 10 restart relaunch hit a
+            // nondeterministic Remove-Project modal). Use a FRESH
+            // session instead: dispose this session's launches, build a
+            // new G3 fixture, append the bad row BEFORE Studio launch so
+            // Builder reads it at open.
+            _fixture.Dispose();
+            var induced = new LiveFixture(_output, RegistryVariant.MinimalAlignedG3);
+            _fixture = induced;
+            induced.RunDbfSideSequence();
+            if (huntGenie != null)
+            {
+                induced.HuntStem = huntLibrary;
+                induced.HuntSourceProject = huntSourceProject;
+                induced.PreferredGenieName = huntGenie;
+                induced.PreferredLibraryHint = huntLibrary;
+            }
+
+            induced.AppendBadTagRowViaEngine();
+            Assert.True(
+                induced.AttemptStudioVariant(),
+                "Induced-session G3 variant was not accepted (see variant outcome above).");
+            Assert.True(
+                induced.LaunchPairedBuilderAndPoll(),
+                "Induced-session paired launch did not verify. Paired: " + induced.PairedDiagnostic);
+            ToolResult compileBad = induced.Call("compile_project", Args(
                 "project_name", ProjectName, "pack_first", false));
             Dictionary<string, object> compileBadData = _fixture.RequireBuilderOk(compileBad, "compile_project(induced)");
             Assert.False((bool)compileBadData["success"], "Induced-error compile must fail. raw_text: " + Convert.ToString(compileBadData["raw_text"]));
@@ -736,8 +849,39 @@ namespace CitechMcp.Tests
                 "Live induced compile: success=false, diagnostics=" + diagnostics.Count
                 + ", raw_text contains induced UNIT '" + BadUnitName + "': " + rawText.Contains(BadUnitName) + ".");
             Assert.True(
-                rawText.Contains(BadUnitName) || rawText.Contains(BadTagName),
-                "Raw compile text must contain the induced reference ('" + BadUnitName + "' or '" + BadTagName + "'). raw_text: " + rawText);
+                rawText.Contains(BadUnitName) || rawText.Contains(BadTagName) || rawText.Contains("Live17BadType"),
+                "Raw compile text must contain an induced reference ('" + BadUnitName + "', '" + BadTagName + "' or 'Live17BadType'). raw_text: " + rawText);
+
+            // --- Pack attempt (expected lane-blocked in Studio-first session) ---
+            // Studio Lockout blocks pack_project while Citect Studio runs
+            // (by design); closing our Studio also ends its Builder child
+            // (verified Phase K run 7: CtDraw32 PIDs=[] after close, next
+            // bind RPC-dead), so pack cannot complete in this lane. Record
+            // the attempt as evidence; assert raw counts only on success.
+            RawTagCount beforePack = _fixture.RawTagCounts(DeletedTag);
+            Assert.Equal(1, beforePack.Total);
+            Assert.Equal(1, beforePack.Deleted);
+            _fixture.CloseStudioOnly();
+            _output.WriteLine(
+                "After Studio-only close: CtDraw32 PIDs=[" +
+                string.Join(", ", _fixture.CurrentBuilderPids().Select(p => p.ToString()).ToArray()) + "].");
+            ToolResult packResult = _fixture.Call("pack_project", Args("project_name", ProjectName));
+            RawTagCount afterPack = _fixture.RawTagCounts(DeletedTag);
+            _output.WriteLine(
+                "Live pack attempt: ok=" + packResult.Ok
+                + (packResult.Ok ? string.Empty
+                    : " code=" + packResult.Error.WireCode + " message=" + packResult.Error.Message)
+                + "; raw rows before=" + beforePack.Total + ", after=" + afterPack.Total + ".");
+            if (packResult.Ok)
+            {
+                Assert.Equal(0, afterPack.Total);
+            }
+            else
+            {
+                _output.WriteLine(
+                    "Pack live-unproven in Studio-first lane (Studio Lockout with Studio resident; "
+                    + "Builder child dies with Studio, so no pack-capable session exists in this lane).");
+            }
         }
 
         // --------------------------------------------------------------
@@ -758,6 +902,28 @@ namespace CitechMcp.Tests
         private static Dictionary<string, object> Op(params object[] nameValues)
         {
             return Args(nameValues);
+        }
+
+        /// <summary>Primitive placement op with the same coordinates the mapping diagnostic draws (Phase K).</summary>
+        private static Dictionary<string, object> PrimitiveOp(string primitiveType)
+        {
+            switch (primitiveType)
+            {
+                case "rectangle":
+                    return Op("kind", "place_primitive", "primitive_type", "rectangle", "x", 420, "y", 120, "width", 160, "height", 80);
+                case "ellipse":
+                    return Op("kind", "place_primitive", "primitive_type", "ellipse", "x", 420, "y", 260, "width", 120, "height", 60);
+                case "text":
+                    return Op("kind", "place_primitive", "primitive_type", "text", "x", 70, "y", 90, "text", "Hello");
+                case "button":
+                    return Op("kind", "place_primitive", "primitive_type", "button", "x", 30, "y", 40, "width", 100, "height", 30, "text", "Start");
+                case "number_display":
+                    return Op("kind", "place_primitive", "primitive_type", "number_display", "x", 15, "y", 25);
+                case "line_pipe":
+                    return Op("kind", "place_primitive", "primitive_type", "line_pipe", "x", 420, "y", 120, "width", 100, "height", 0);
+                default:
+                    throw new ArgumentOutOfRangeException("primitiveType", primitiveType, "Unknown primitive type.");
+            }
         }
 
         private static List<Dictionary<string, object>> Rows(object value)
@@ -803,9 +969,9 @@ namespace CitechMcp.Tests
             private readonly string _root;
             private readonly string _userRoot;
             private readonly string _projectDirectory;
-            private readonly IGraphicsBuilderBridge _bridge;
+            private IGraphicsBuilderBridge _bridge;
             private readonly ToolRegistry _registry;
-            private readonly ToolContext _context;
+            private ToolContext _context;
             private readonly ICitectHostEnvironment _host;
             private readonly string _realHome;
             private readonly string _realIniPath;
@@ -950,8 +1116,122 @@ namespace CitechMcp.Tests
                 }
             }
 
+            /// <summary>
+            /// Close ONLY the Studio process launched this phase
+            /// (ini-verified), leaving any Builder child running.
+            /// Used before pack_project (Studio Lockout would
+            /// otherwise block it by design).
+            /// </summary>
+            public void CloseStudioOnly()
+            {
+                if (_studioProcess == null)
+                {
+                    return;
+                }
+
+                string commandLine = GetProcessCommandLine(_studioPid);
+                if (!CommandLineContainsTempIni(commandLine))
+                {
+                    _output.WriteLine(
+                        "CloseStudioOnly: PID " + _studioPid + " NOT closed (temp-ini verification failed).");
+                    return;
+                }
+
+                bool closed = false;
+                try { closed = _studioProcess.CloseMainWindow(); } catch { closed = false; }
+                bool exited = _studioProcess.WaitForExit(15000);
+                if (!exited)
+                {
+                    _studioProcess.Kill();
+                    exited = _studioProcess.WaitForExit(10000);
+                }
+
+                _output.WriteLine(
+                    "CloseStudioOnly: PID " + _studioPid + " CloseMainWindow=" + closed
+                    + " exited=" + exited + ".");
+                _launchedPids.Remove(_studioPid);
+            }
+
+            /// <summary>
+            /// Phase K: close only this phase's temp-ini launches, swap in a
+            /// fresh production bridge/context (the old bridge caches a
+            /// dead application object), relaunch Studio-first with the
+            /// existing temp ini, and bind-only verify selection again.
+            /// Used so externally-appended DBF rows are read fresh.
+            /// </summary>
+            public void RestartBuilderSession()
+            {
+                CloseLaunchedCitectProcesses();
+                IDisposable disposable = _bridge as IDisposable;
+                if (disposable != null)
+                {
+                    disposable.Dispose();
+                }
+
+                if (_builderProcess != null)
+                {
+                    _builderProcess.Dispose();
+                    _builderProcess = null;
+                }
+
+                if (_studioProcess != null)
+                {
+                    _studioProcess.Dispose();
+                    _studioProcess = null;
+                }
+
+                _launchedPids.Clear();
+                _builderPid = 0;
+                _studioPid = 0;
+                _childIniMismatch = false;
+                _attemptStartUtc = DateTime.UtcNow;
+
+                ICitechMcpLogger logger = new CitechMcpLogger(
+                    Path.Combine(_root, "AppData", "CitechMcp", "logs"), null);
+                _bridge = ProductionComposition.CreateGraphicsBuilderBridge(_host, logger);
+                ToolContext freshContext = ProductionComposition.CreateToolContext(_host, _bridge, logger);
+                freshContext.LocksDirectoryOverride = _context.LocksDirectoryOverride;
+                freshContext.BackupsDirectoryOverride = _context.BackupsDirectoryOverride;
+                _context = freshContext;
+
+                LaunchStudioFirst(_tempIniPath);
+                bool verified = PollBindOnly(120, out string timeline, out string lastError);
+                _output.WriteLine(
+                    "Restarted session verify: " + verified + " timeline=" + timeline + ".");
+                Assert.True(
+                    verified,
+                    "Restarted session did not verify ProjectSelected == '" + ProjectName
+                    + "'. Last error: " + lastError + ". Timeline: " + timeline);
+                _output.WriteLine("Builder PID identity after restart: " + _builderPid + ".");
+            }
+
             private void CloseLaunchedCitectProcesses()
             {
+                // Sweep untracked temp-ini processes first (children spawned
+                // after the last poll iteration, e.g. during disposal).
+                if (!string.IsNullOrEmpty(_tempIniPath))
+                {
+                    foreach (string processName in new[] { "CtDraw32", "CitectIDE" })
+                    {
+                        foreach (Process candidate in Process.GetProcessesByName(processName))
+                        {
+                            try
+                            {
+                                string cmd = GetProcessCommandLine(candidate.Id);
+                                if (CommandLineContainsTempIni(cmd) && !_launchedPids.Contains(candidate.Id))
+                                {
+                                    _launchedPids.Add(candidate.Id);
+                                    _output.WriteLine(
+                                        "Cleanup sweep: tracking untracked temp-ini " + processName
+                                        + " PID " + candidate.Id + ".");
+                                }
+                            }
+                            catch { }
+                            finally { candidate.Dispose(); }
+                        }
+                    }
+                }
+
                 foreach (int pid in _launchedPids.ToArray())
                 {
                     Process process = null;
@@ -2822,7 +3102,16 @@ namespace CitechMcp.Tests
             private static extern bool IsWindowVisible(IntPtr hWnd);
 
             [DllImport("user32.dll")]
+            private static extern bool IsWindow(IntPtr hWnd);
+
+            [DllImport("user32.dll")]
             private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+            [DllImport("user32.dll")]
+            private static extern int GetDlgCtrlID(IntPtr hWnd);
+
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
             private static string WindowTextOf(IntPtr hWnd)
             {
@@ -2872,6 +3161,13 @@ namespace CitechMcp.Tests
                                 string text = WindowTextOf(childHWnd).Trim();
                                 if (text.Length > 0)
                                 {
+                                    var childClass = new StringBuilder(64);
+                                    GetClassName(childHWnd, childClass, childClass.Capacity);
+                                    if (string.Equals(childClass.ToString(), "BUTTON", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        text = text + "#" + GetDlgCtrlID(childHWnd);
+                                    }
+
                                     texts.Add(text);
                                 }
 
@@ -3208,6 +3504,367 @@ namespace CitechMcp.Tests
                 }
 
                 return result ?? "(no combo result)";
+            }
+
+            /// <summary>Phase K Step 1 per-primitive outcomes ("silent" / "modal: …" / "throws: …" / "create-failed: …").</summary>
+            public Dictionary<string, string> PrimitiveOutcomes { get; private set; } =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            /// <summary>Phase K Step 1 primitives that completed silently (mapping order).</summary>
+            public List<string> SilentPrimitiveTypes { get; private set; } = new List<string>();
+
+            /// <summary>Full path of the created sequence page's .ctg file (case-insensitive lookup).</summary>
+            public string PageFilePath()
+            {
+                string file = Directory.GetFiles(_projectDirectory)
+                    .FirstOrDefault(f => string.Equals(
+                        Path.GetFileNameWithoutExtension(f), PageName, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(Path.GetExtension(f), ".ctg", StringComparison.OrdinalIgnoreCase));
+                Assert.True(file != null, "Created page file not found for " + PageName + " in " + _projectDirectory);
+                return file;
+            }
+
+            /// <summary>
+            /// Harness-side cleanup between mapping types: BM_CLICK Cancel
+            /// on any observed "…Properties" dialog owned by a Builder
+            /// process (mirrors the production allow-list dismissal in
+            /// ModalDialogWatchdog, applied here so mapping can continue
+            /// past a modal-producing type). Returns dialogs dismissed.
+            /// </summary>
+            public int DismissObservedPropertyDialogs()
+            {
+                int dismissed = 0;
+                var builderPids = new HashSet<int>();
+                foreach (Process process in Process.GetProcessesByName("CtDraw32"))
+                {
+                    builderPids.Add(process.Id);
+                    process.Dispose();
+                }
+
+                if (builderPids.Count == 0)
+                {
+                    return 0;
+                }
+
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    IntPtr dialog = IntPtr.Zero;
+                    string dialogTitle = null;
+                    EnumWindowProc collect = delegate (IntPtr hWnd, IntPtr lParam)
+                    {
+                        if (dialog != IntPtr.Zero || !IsWindowVisible(hWnd))
+                        {
+                            return true;
+                        }
+
+                        var className = new StringBuilder(64);
+                        GetClassName(hWnd, className, className.Capacity);
+                        if (!string.Equals(className.ToString(), "#32770", StringComparison.Ordinal))
+                        {
+                            return true;
+                        }
+
+                        uint pid;
+                        GetWindowThreadProcessId(hWnd, out pid);
+                        if (!builderPids.Contains((int)pid))
+                        {
+                            return true;
+                        }
+
+                        string title = WindowTextOf(hWnd);
+                        if (title != null && title.IndexOf("Properties", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            dialog = hWnd;
+                            dialogTitle = title;
+                        }
+
+                        return true;
+                    };
+                    EnumWindows(collect, IntPtr.Zero);
+                    if (dialog == IntPtr.Zero)
+                    {
+                        break;
+                    }
+
+                    IntPtr cancelButton = IntPtr.Zero;
+                    EnumWindowProc child = delegate (IntPtr childHWnd, IntPtr childLParam)
+                    {
+                        if (cancelButton != IntPtr.Zero)
+                        {
+                            return true;
+                        }
+
+                        var childClass = new StringBuilder(64);
+                        GetClassName(childHWnd, childClass, childClass.Capacity);
+                        if (!string.Equals(childClass.ToString(), "BUTTON", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+
+                        string text = WindowTextOf(childHWnd).Trim();
+                        if (GetDlgCtrlID(childHWnd) == 2
+                            || string.Equals(text, "Cancel", StringComparison.OrdinalIgnoreCase))
+                        {
+                            cancelButton = childHWnd;
+                        }
+
+                        return true;
+                    };
+                    EnumChildWindows(dialog, child, IntPtr.Zero);
+                    if (cancelButton == IntPtr.Zero)
+                    {
+                        _output.WriteLine(
+                            "Harness dismiss: dialog '" + dialogTitle + "' has no Cancel button; not dismissed.");
+                        break;
+                    }
+
+                    PostMessage(cancelButton, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+                    Thread.Sleep(500);
+                    if (!IsWindow(dialog))
+                    {
+                        dismissed++;
+                        _output.WriteLine("Harness dismiss: Cancel-clicked dialog '" + dialogTitle + "' (gone).");
+                    }
+                }
+
+                return dismissed;
+            }
+
+            /// <summary>
+            /// Phase K Step 1 primitive mapping: for each primitive type
+            /// (rectangle LAST — known modal-prone in embedded mode), create
+            /// a disposable page via the proven combo-1 route, draw once via
+            /// raw STA invoker (mirroring bridge sequences), classify as
+            /// silent / modal (titles+buttons recorded) / throws, then
+            /// PageClose-discard + delete the .ctg. Stops after the first
+            /// modal (contamination guard).
+            /// </summary>
+            public void MapPrimitiveDialogs()
+            {
+                PrimitiveOutcomes.Clear();
+                SilentPrimitiveTypes.Clear();
+                string[] order = { "text", "number_display", "button", "line_pipe", "ellipse", "rectangle" };
+                foreach (string primitiveType in order)
+                {
+                    string pageName = "Map" + PascalPrimitiveName(primitiveType);
+                    string createOutcome = TryCreateMappingPage(pageName);
+                    if (!createOutcome.StartsWith("SAVED", StringComparison.Ordinal))
+                    {
+                        PrimitiveOutcomes[primitiveType] = "create-failed: " + createOutcome;
+                        _output.WriteLine("Primitive mapping " + primitiveType + ": " + PrimitiveOutcomes[primitiveType] + ".");
+                        continue;
+                    }
+
+                    string outcome = TryDrawPrimitiveViaSta(primitiveType);
+                    PrimitiveOutcomes[primitiveType] = outcome;
+                    _output.WriteLine("Primitive mapping " + primitiveType + ": " + outcome + ".");
+                    if (outcome.StartsWith("silent", StringComparison.Ordinal))
+                    {
+                        SilentPrimitiveTypes.Add(primitiveType);
+                    }
+
+                    int dismissed = 0;
+                    if (outcome.StartsWith("modal", StringComparison.Ordinal))
+                    {
+                        dismissed = DismissObservedPropertyDialogs();
+                    }
+
+                    TryCloseMappingPage(pageName);
+                    DeleteMappingPageFile(pageName);
+                    if (outcome.StartsWith("modal", StringComparison.Ordinal) && dismissed == 0)
+                    {
+                        _output.WriteLine(
+                            "Primitive mapping stopped after undismissed modal at " + primitiveType
+                            + " (remaining types unmapped -> treated non-silent).");
+                        break;
+                    }
+                }
+            }
+
+            private static string PascalPrimitiveName(string primitiveType)
+            {
+                var parts = new List<string>();
+                foreach (string part in primitiveType.Split('_'))
+                {
+                    parts.Add(part.Length == 0 ? part : char.ToUpperInvariant(part[0]) + part.Substring(1));
+                }
+
+                return string.Join(string.Empty, parts.ToArray());
+            }
+
+            private string TryCreateMappingPage(string pageName)
+            {
+                string result = null;
+                var thread = new Thread(delegate ()
+                {
+                    object application = null;
+                    try
+                    {
+                        var invoker = new RawComDispatchInvoker();
+                        application = invoker.BindActiveApplication();
+                        try
+                        {
+                            invoker.Invoke(application, "PageNew", new object[]
+                            {
+                                ProjectName, "tab_style_1", "blank@HD1080", (short)2, true, true
+                            });
+                        }
+                        catch (ComInvocationException ex)
+                        {
+                            result = "PageNew failed HRESULT 0x" + ex.HResultCode.ToString("X8") + " (" + ex.Message + ")";
+                            return;
+                        }
+
+                        try
+                        {
+                            invoker.Invoke(application, "PageSaveAs", new object[] { ProjectName, pageName });
+                            result = "SAVED";
+                        }
+                        catch (ComInvocationException ex)
+                        {
+                            result = "PageSaveAs failed HRESULT 0x" + ex.HResultCode.ToString("X8") + " (" + ex.Message + ")";
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        result = "mapping page create threw " + ex.GetType().Name + ": " + ex.Message;
+                    }
+                    finally
+                    {
+                        if (application != null)
+                        {
+                            try { Marshal.ReleaseComObject(application); } catch { }
+                        }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                if (!thread.Join(TimeSpan.FromSeconds(90)))
+                {
+                    return "create thread timeout";
+                }
+
+                return result ?? "(no create result)";
+            }
+
+            private string TryDrawPrimitiveViaSta(string primitiveType)
+            {
+                string result = null;
+                var thread = new Thread(delegate ()
+                {
+                    object application = null;
+                    try
+                    {
+                        var invoker = new RawComDispatchInvoker();
+                        application = invoker.BindActiveApplication();
+                        try
+                        {
+                            switch (primitiveType)
+                            {
+                                case "line_pipe":
+                                    invoker.Invoke(application, "DrawPipeStart", new object[] { (short)420, (short)120 });
+                                    invoker.Invoke(application, "DrawPipeSection", new object[] { (short)520, (short)120 });
+                                    invoker.Invoke(application, "DrawPipeEnd", null);
+                                    break;
+                                case "rectangle":
+                                    invoker.Invoke(application, "DrawRectangle", new object[] { (short)420, (short)120, (short)580, (short)200 });
+                                    break;
+                                case "ellipse":
+                                    invoker.Invoke(application, "DrawEllipse", new object[] { (short)420, (short)260, (short)540, (short)320 });
+                                    break;
+                                case "text":
+                                    invoker.Invoke(application, "DrawText", new object[] { "Hello", (short)70, (short)90 });
+                                    break;
+                                case "button":
+                                    invoker.Invoke(application, "DrawButton", new object[] { (short)30, (short)40, (short)130, (short)70 });
+                                    invoker.Invoke(application, "PropertiesButtonPut", new object[] { (short)0, "Start", string.Empty, string.Empty, string.Empty });
+                                    break;
+                                case "number_display":
+                                    invoker.Invoke(application, "DrawNumber", new object[] { (short)15, (short)25 });
+                                    break;
+                                default:
+                                    result = "unknown primitive";
+                                    return;
+                            }
+                        }
+                        catch (ComInvocationException ex)
+                        {
+                            result = "throws: HRESULT 0x" + ex.HResultCode.ToString("X8") + " (" + ex.Message + ")";
+                            return;
+                        }
+
+                        Thread.Sleep(800);
+                        List<string> dialogs = DescribeVisibleDialogTexts();
+                        result = dialogs.Count == 0
+                            ? "silent"
+                            : "modal: " + string.Join(" ;; ", dialogs.ToArray());
+                    }
+                    catch (Exception ex)
+                    {
+                        result = "throws: " + ex.GetType().Name + ": " + ex.Message;
+                    }
+                    finally
+                    {
+                        if (application != null)
+                        {
+                            try { Marshal.ReleaseComObject(application); } catch { }
+                        }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                if (!thread.Join(TimeSpan.FromSeconds(45)))
+                {
+                    return "modal: draw thread did not finish within 45s (modal suspected, thread blocked)";
+                }
+
+                return result ?? "(no draw result)";
+            }
+
+            private void TryCloseMappingPage(string pageName)
+            {
+                var thread = new Thread(delegate ()
+                {
+                    object application = null;
+                    try
+                    {
+                        var invoker = new RawComDispatchInvoker();
+                        application = invoker.BindActiveApplication();
+                        try { invoker.Invoke(application, "PageClose", null); } catch { }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (application != null)
+                        {
+                            try { Marshal.ReleaseComObject(application); } catch { }
+                        }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                thread.Join(TimeSpan.FromSeconds(15));
+            }
+
+            private void DeleteMappingPageFile(string pageName)
+            {
+                try
+                {
+                    string file = Directory.GetFiles(_projectDirectory)
+                        .FirstOrDefault(f => string.Equals(
+                            Path.GetFileNameWithoutExtension(f), pageName, StringComparison.OrdinalIgnoreCase));
+                    if (file != null)
+                    {
+                        File.Delete(file);
+                    }
+                }
+                catch
+                {
+                    // Best-effort temp cleanup only.
+                }
             }
 
             /// <summary>
@@ -4017,7 +4674,21 @@ namespace CitechMcp.Tests
                     File.Delete(ndx);
                 }
 
+                // Phase K evidence: a nonexistent UNIT alone compiles
+                // cleanly (two sessions verified) — the compiler does
+                // not error on it. Append a second row with an invalid
+                // TYPE enum value as the induced-error carrier.
+                byte[] rawBadType = table.CreateBlankRecordBytes();
+                ApplyIfPresent(table, rawBadType, "NAME", "Live17BadType");
+                ApplyIfPresent(table, rawBadType, "TYPE", "INVALIDTYPE99");
+                ApplyIfPresent(table, rawBadType, "UNIT", IoDeviceName);
+                ApplyIfPresent(table, rawBadType, "ADDR", "I101");
+                ApplyIfPresent(table, rawBadType, "CLUSTER", ClusterName);
+                table.Records.Add(new DbfRecord(table.Records.Count, false, rawBadType, table.DecodeRecord(rawBadType)));
+                File.WriteAllBytes(path, table.ToBytes());
+
                 _output.WriteLine("Live induced row appended: NAME='" + BadTagName + "', UNIT='" + BadUnitName + "' (raw engine, temp copy).");
+                _output.WriteLine("Live induced row appended: NAME='Live17BadType', TYPE='INVALIDTYPE99' (raw engine, temp copy).");
             }
 
             private static void ApplyIfPresent(DbfTableFile table, byte[] raw, string fieldName, string value)

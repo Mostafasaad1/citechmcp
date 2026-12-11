@@ -36,6 +36,155 @@ namespace CitechMcp.Server.GraphicsBuilder
             "SysShadow", "ComboLBox", "DDEML_TRANSITION_WINDOW"
         };
 
+        /// <summary>
+        /// Phase K dismiss allow-list: only property-sheet dialogs that
+        /// drawing primitives open as a side effect in the embedded
+        /// Builder (observed live: "Rectangle Properties"). Dismissal
+        /// is Cancel-only and only on the rollback/reload path — never
+        /// mid-batch (detection there still fails fast). Title-fragment
+        /// match (case-insensitive); deny fragments always win.
+        /// </summary>
+        private static readonly string[] AllowListedTitleFragments = { "Rectangle Properties", "Button Properties" };
+
+        /// <summary>Dialogs that must NEVER be dismissed by this path (Pack shows a cancel dialog; Compile/Progress are operation UI).</summary>
+        private static readonly string[] NeverDismissTitleFragments = { "pack", "compile", "progress", "cancel" };
+
+        private const int IdCancel = 2;
+        private const uint BmClick = 0x00F5;
+
+        internal static bool IsAllowListedDialogTitle(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                return false;
+            }
+
+            foreach (string deny in NeverDismissTitleFragments)
+            {
+                if (title.IndexOf(deny, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return false;
+                }
+            }
+
+            foreach (string allow in AllowListedTitleFragments)
+            {
+                if (title.IndexOf(allow, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal struct DialogControlInfo
+        {
+            public IntPtr Hwnd;
+            public string ClassName;
+            public string Text;
+            public int ControlId;
+        }
+
+        /// <summary>First Button control whose text is "Cancel" or whose dialog control ID is IDCANCEL (2); null when none.</summary>
+        internal static IntPtr? FindCancelButton(IReadOnlyList<DialogControlInfo> controls)
+        {
+            if (controls == null)
+            {
+                return null;
+            }
+
+            foreach (DialogControlInfo control in controls)
+            {
+                if (!string.Equals(control.ClassName, "BUTTON", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (control.ControlId == IdCancel
+                    || string.Equals(control.Text?.Trim(), "Cancel", StringComparison.OrdinalIgnoreCase))
+                {
+                    return control.Hwnd;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Best-effort dismissal of allow-listed dialogs currently open
+        /// on Builder processes: BM_CLICKs their Cancel button (bounded
+        /// retries) and verifies the dialog window is gone. Returns
+        /// true when a dialog was dismissed. Never touches
+        /// non-allow-listed dialogs. Used on the rollback/reload path
+        /// only (`ReloadGraphicsPage`); mid-batch detection semantics
+        /// are unchanged.
+        /// </summary>
+        public bool TryDismissAllowListedDialogs()
+        {
+            HashSet<int> pids = BuilderProcessIds();
+            if (pids.Count == 0)
+            {
+                return false;
+            }
+
+            bool dismissedAny = false;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                IntPtr dialog = FindAllowListedDialog(pids);
+                if (dialog == IntPtr.Zero)
+                {
+                    break;
+                }
+
+                IntPtr? cancel = FindCancelButton(CollectControls(dialog));
+                if (cancel == null)
+                {
+                    break;
+                }
+
+                NativeMethods.PostMessage(cancel.Value, BmClick, IntPtr.Zero, IntPtr.Zero);
+                Thread.Sleep(500);
+                if (!NativeMethods.IsWindow(dialog))
+                {
+                    dismissedAny = true;
+                    break;
+                }
+            }
+
+            return dismissedAny;
+        }
+
+        private static IntPtr FindAllowListedDialog(HashSet<int> pids)
+        {
+            IntPtr found = IntPtr.Zero;
+            EnumTopWindows(pids, delegate(IntPtr hwnd, string cls, string title)
+            {
+                if (found == IntPtr.Zero && IsAllowListedDialogTitle(title))
+                {
+                    found = hwnd;
+                }
+            });
+            return found;
+        }
+
+        private static List<DialogControlInfo> CollectControls(IntPtr parent)
+        {
+            var controls = new List<DialogControlInfo>();
+            NativeMethods.EnumChildWindows(parent, delegate(IntPtr hwnd, IntPtr lParam)
+            {
+                controls.Add(new DialogControlInfo
+                {
+                    Hwnd = hwnd,
+                    ClassName = NativeMethods.ClassName(hwnd),
+                    Text = NativeMethods.WindowText(hwnd),
+                    ControlId = NativeMethods.GetDlgCtrlID(hwnd)
+                });
+                return true;
+            }, IntPtr.Zero);
+            return controls;
+        }
+
         private readonly object _gate = new object();
         private Thread _pollThread;
         private volatile bool _stop;
@@ -193,6 +342,15 @@ namespace CitechMcp.Server.GraphicsBuilder
 
             [DllImport("user32.dll")]
             public static extern bool IsWindowVisible(IntPtr hwnd);
+
+            [DllImport("user32.dll")]
+            public static extern bool IsWindow(IntPtr hwnd);
+
+            [DllImport("user32.dll")]
+            public static extern int GetDlgCtrlID(IntPtr hwnd);
+
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
             [DllImport("user32.dll", CharSet = CharSet.Unicode)]
             private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);

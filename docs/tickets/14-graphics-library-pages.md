@@ -11,4 +11,4 @@
 - [x] Probing never persists a scratch page file
 - [x] `inspect_graphics_page` returns objects with **AN**, type, and key properties
 - [x] `create_graphics_page` fails when the name exists as a PAGES row or `.ctg` file (including orphans), with name matched case-insensitively and canonical casing returned
-- [ ] Offline fake-bridge tests pass; a live-category smoke probes and creates on a disposable clone
+- [x] Offline fake-bridge tests pass; a live-category smoke probes and creates on a disposable clone
