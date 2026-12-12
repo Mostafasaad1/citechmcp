@@ -215,15 +215,15 @@ namespace CitechMcp.Tests
     }
 
     /// <summary>
-    /// File-backed <see cref="IRuntimeIniStore"/> fake over a real temp ini
+    /// File-backed <see cref="ICitectIniStore"/> fake over a real temp ini
     /// file, with one-shot write-failure injection (restore-on-failure
     /// proofs) and a write counter (switch=false byte-identical proofs).
     /// </summary>
-    internal sealed class FakeRuntimeIniStore : IRuntimeIniStore
+    internal sealed class FakeCitectIniStore : ICitectIniStore
     {
         private readonly string _iniPath;
 
-        public FakeRuntimeIniStore(string iniPath)
+        public FakeCitectIniStore(string iniPath)
         {
             _iniPath = iniPath;
         }
@@ -346,7 +346,7 @@ namespace CitechMcp.Tests
         private CtApiRuntimeAdapter CreateAdapter(
             FakeNativeCtApi native,
             FakeRuntimeProcessRunner runner,
-            FakeRuntimeIniStore iniStore,
+            FakeCitectIniStore iniStore,
             TimeSpan? startPollTimeout = null)
         {
             var options = new RuntimeLifecycleOptions
@@ -385,7 +385,7 @@ namespace CitechMcp.Tests
         {
             var runner = new FakeRuntimeProcessRunner();
             runner.AddLiveProcess("Citect32", 7777);
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -405,7 +405,7 @@ namespace CitechMcp.Tests
         public void PreflightMissingIniBlocksWithoutMutationOrLaunch()
         {
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(Path.Combine(_root, "Config", "missing.ini"));
+            var iniStore = new FakeCitectIniStore(Path.Combine(_root, "Config", "missing.ini"));
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -424,7 +424,7 @@ namespace CitechMcp.Tests
         {
             File.Delete(Path.Combine(_projectDirectory, "tag.ndx"));
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -446,7 +446,7 @@ namespace CitechMcp.Tests
         public void PreflightRunMismatchWithSwitchFalseBlocksAndNeverWritesIni()
         {
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -468,7 +468,7 @@ namespace CitechMcp.Tests
             RewriteIni(_projectDirectory);
             byte[] before = File.ReadAllBytes(_iniPath);
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -490,7 +490,7 @@ namespace CitechMcp.Tests
         public void SwitchTrueBacksUpFirstThenMutatesOnlyRunKey()
         {
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -517,7 +517,7 @@ namespace CitechMcp.Tests
         {
             RewriteIni(_projectDirectory);
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -538,7 +538,7 @@ namespace CitechMcp.Tests
         {
             var native = new FakeNativeCtApi { OpenGle = RuntimeCtApiErrors.ErrorFileNotFound };
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(native, runner, iniStore))
             {
@@ -569,7 +569,7 @@ namespace CitechMcp.Tests
         {
             RewriteIni(_projectDirectory);
             var runner = new FakeRuntimeProcessRunner { ExitImmediatelyOnLaunch = true };
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -589,7 +589,7 @@ namespace CitechMcp.Tests
         public void IniWriteFailureRestoresOriginalBytesAndLaunchesNothing()
         {
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath) { FailNextWrite = true };
+            var iniStore = new FakeCitectIniStore(_iniPath) { FailNextWrite = true };
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -613,7 +613,7 @@ namespace CitechMcp.Tests
         {
             RewriteIni(_projectDirectory);
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -638,7 +638,7 @@ namespace CitechMcp.Tests
         {
             RewriteIni(_projectDirectory);
             var runner = new FakeRuntimeProcessRunner { GracefulCloses = false };
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -662,7 +662,7 @@ namespace CitechMcp.Tests
             var runner = new FakeRuntimeProcessRunner();
             runner.AddLiveProcess("Citect32", 8888);
             runner.AddLiveProcess("RuntimeManager", 8889);
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -682,7 +682,7 @@ namespace CitechMcp.Tests
         public void StopNoneRunningIsNotRunning()
         {
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -701,7 +701,7 @@ namespace CitechMcp.Tests
         {
             RewriteIni(_projectDirectory);
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -724,7 +724,7 @@ namespace CitechMcp.Tests
         {
             RewriteIni(_projectDirectory);
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -751,7 +751,7 @@ namespace CitechMcp.Tests
                 + "LASTDATABASE=OtherProject\r\n";
             File.WriteAllBytes(_iniPath, Encoding.Default.GetBytes(textWithoutRun));
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -773,7 +773,7 @@ namespace CitechMcp.Tests
             File.WriteAllBytes(_iniPath, Encoding.Default.GetBytes("[Other]\r\nKey=Value\r\n"));
             byte[] before = File.ReadAllBytes(_iniPath);
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -874,7 +874,7 @@ namespace CitechMcp.Tests
             Assert.StartsWith("[CtEdit]", CtApiRuntimeAdapter.DecodeIniBytes(bomBytes));
 
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -901,7 +901,7 @@ namespace CitechMcp.Tests
         {
             RewriteIni(_projectDirectory);
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -937,7 +937,7 @@ namespace CitechMcp.Tests
         {
             RewriteIni(_projectDirectory);
             var runner = new FakeRuntimeProcessRunner();
-            var iniStore = new FakeRuntimeIniStore(_iniPath);
+            var iniStore = new FakeCitectIniStore(_iniPath);
 
             using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
             {
@@ -975,12 +975,12 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void FileIniStoreAtomicWriteRoundtripsBytesWithoutTempLeftovers()
+        public void FileCitectIniStoreAtomicWriteRoundtripsBytesWithoutTempLeftovers()
         {
             string directory = Path.Combine(_root, "atomic");
             Directory.CreateDirectory(directory);
             string target = Path.Combine(directory, "citect.ini");
-            var store = new FileRuntimeIniStore(delegate { return target; });
+            var store = new FileCitectIniStore(delegate { return target; });
 
             store.WriteAllBytesAtomic(target, _originalIniBytes);
             Assert.True(BytesEqual(_originalIniBytes, File.ReadAllBytes(target)));

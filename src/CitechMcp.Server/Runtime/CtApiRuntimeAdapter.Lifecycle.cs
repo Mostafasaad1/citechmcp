@@ -5,7 +5,6 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using CitechMcp.Core.Backups;
-using CitechMcp.Core.Environment;
 using CitechMcp.Core.Seams;
 
 namespace CitechMcp.Server.Runtime
@@ -36,7 +35,7 @@ namespace CitechMcp.Server.Runtime
 
         private readonly ICitectHostEnvironment _hostEnvironment;
         private readonly IRuntimeProcessRunner _processRunner;
-        private readonly IRuntimeIniStore _iniStore;
+        private readonly ICitectIniStore _iniStore;
         private readonly Func<string> _backupsRootProvider;
         private readonly Func<string> _citect32ExePathProvider;
         private readonly TimeSpan _startPollTimeout;
@@ -178,7 +177,7 @@ namespace CitechMcp.Server.Runtime
                 return result;
             }
 
-            string originalText = DecodeIniBytes(originalBytes);
+            string originalText = CitectIniCodec.DecodeIniBytes(originalBytes);
             CtedItSnapshot ini = ParseCtEdit(originalText);
             result.IniRunValue = ini.RunValue;
             result.IniLastDatabaseValue = ini.LastDatabaseValue;
@@ -247,8 +246,8 @@ namespace CitechMcp.Server.Runtime
                 try
                 {
                     string newText = ReplaceCtEditRunValue(originalText, request.ProjectDirectory);
-                    _iniStore.WriteAllBytesAtomic(iniPath, EncodeIniBytes(newText, originalBytes));
-                    CtedItSnapshot verify = ParseCtEdit(DecodeIniBytes(_iniStore.ReadAllBytes(iniPath)));
+                    _iniStore.WriteAllBytesAtomic(iniPath, CitectIniCodec.EncodeIniBytes(newText, originalBytes));
+                    CtedItSnapshot verify = ParseCtEdit(CitectIniCodec.DecodeIniBytes(_iniStore.ReadAllBytes(iniPath)));
                     if (!IniPathEquals(verify.RunValue, request.ProjectDirectory))
                     {
                         throw new IOException("citect.ini [CtEdit]RUN verification failed after switch write.");
@@ -846,97 +845,19 @@ namespace CitechMcp.Server.Runtime
         // mirroring VendorReIndexRunner; Bin\Citect32.exe from host home)
         // ------------------------------------------------------------------
 
+        // Ticket #37: the resolver body now lives in Core
+        // (CitectIniPathResolver, shared with configure_computer_setup);
+        // these internal entry points delegate to it verbatim so existing
+        // callers/tests keep compiling with zero behavior change.
         internal static string ResolveDefaultIniPath(ICitectHostEnvironment hostEnvironment)
         {
-            return ResolveDefaultIniPath(hostEnvironment, delegate
-            {
-                var info = new WindowsCitectRegistryReader().GetCitectScadaInfo();
-                return info != null ? info.DefaultIniPath : null;
-            });
+            return CitectIniPathResolver.ResolveDefaultIniPath(hostEnvironment);
         }
 
-        /// <summary>
-        /// Ini discovery with CLI/env user-root isolation: when the
-        /// user root came from <c>--user-root</c> / <c>CITECHMCP_USER_ROOT</c>
-        /// (<see cref="PathResolutionSource.CliOverride"/> /
-        /// <see cref="PathResolutionSource.EnvironmentVariable"/>), only
-        /// the sibling <c>&lt;dataRoot&gt;\Config\citect.ini</c> is
-        /// eligible — never the Windows Registry <c>DefaultIniPath</c>,
-        /// which belongs to the real workstation install and must not
-        /// be mutated by an isolated (<c>--user-root &lt;temp&gt;\User</c>)
-        /// server. Without an override, registry first, then sibling.
-        /// The registry reader is injectable so offline tests can prove
-        /// the isolation on a machine with a real registry ini.
-        /// </summary>
         internal static string ResolveDefaultIniPath(
             ICitectHostEnvironment hostEnvironment, Func<string> registryDefaultIniPathProvider)
         {
-            ResolvedPath resolvedUserRoot = null;
-            try
-            {
-                resolvedUserRoot = hostEnvironment != null ? hostEnvironment.ResolveUserRootPath() : null;
-            }
-            catch (Exception)
-            {
-                resolvedUserRoot = null;
-            }
-
-            bool overrideIsolated = resolvedUserRoot != null
-                && (resolvedUserRoot.Source == PathResolutionSource.CliOverride
-                    || resolvedUserRoot.Source == PathResolutionSource.EnvironmentVariable);
-            if (overrideIsolated)
-            {
-                string overrideSibling = SiblingIniPath(resolvedUserRoot.Path);
-                return overrideSibling != null && File.Exists(overrideSibling) ? overrideSibling : null;
-            }
-
-            try
-            {
-                string fromRegistry = registryDefaultIniPathProvider != null
-                    ? registryDefaultIniPathProvider()
-                    : null;
-                if (!string.IsNullOrWhiteSpace(fromRegistry) && File.Exists(fromRegistry))
-                {
-                    return fromRegistry;
-                }
-            }
-            catch (Exception)
-            {
-                // Fall through to the sibling-config discovery below.
-            }
-
-            try
-            {
-                string userRoot = resolvedUserRoot != null ? resolvedUserRoot.Path : null;
-                if (string.IsNullOrWhiteSpace(userRoot) && hostEnvironment != null)
-                {
-                    userRoot = hostEnvironment.ResolveUserRoot();
-                }
-
-                string sibling = SiblingIniPath(userRoot);
-                if (sibling != null && File.Exists(sibling))
-                {
-                    return sibling;
-                }
-            }
-            catch (Exception)
-            {
-                // No resolvable ini: the caller reports the preflight blocker.
-            }
-
-            return null;
-        }
-
-        private static string SiblingIniPath(string userRoot)
-        {
-            if (string.IsNullOrWhiteSpace(userRoot))
-            {
-                return null;
-            }
-
-            string dataRoot = Path.GetDirectoryName(
-                userRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            return dataRoot == null ? null : Path.Combine(dataRoot, "Config", "citect.ini");
+            return CitectIniPathResolver.ResolveDefaultIniPath(hostEnvironment, registryDefaultIniPathProvider);
         }
 
         private static string ResolveDefaultCitect32ExePath(ICitectHostEnvironment hostEnvironment)
@@ -1189,41 +1110,18 @@ namespace CitechMcp.Server.Runtime
             return trimmed;
         }
 
+        // Ticket #37: the UTF-8 BOM codec now lives in Core
+        // (CitectIniCodec, shared with configure_computer_setup); these
+        // internal entry points delegate to it verbatim so existing
+        // callers/tests keep compiling with zero behavior change.
         internal static string DecodeIniBytes(byte[] bytes)
         {
-            if (bytes == null || bytes.Length == 0)
-            {
-                return string.Empty;
-            }
-
-            // ANSI (Encoding.Default) round-trips the install ini's ASCII
-            // byte layout; a UTF-8 BOM is honoured when present — and
-            // STRIPPED, otherwise U+FEFF at index 0 hides a first-line
-            // "[CtEdit]" header from the section parser.
-            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            {
-                return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
-            }
-
-            return Encoding.Default.GetString(bytes);
+            return CitectIniCodec.DecodeIniBytes(bytes);
         }
 
         internal static byte[] EncodeIniBytes(string text, byte[] originalBytes)
         {
-            if (originalBytes != null && originalBytes.Length >= 3
-                && originalBytes[0] == 0xEF && originalBytes[1] == 0xBB && originalBytes[2] == 0xBF)
-            {
-                // Preserve the UTF-8 BOM byte-for-byte around the text.
-                byte[] textBytes = Encoding.UTF8.GetBytes(text ?? string.Empty);
-                var result = new byte[3 + textBytes.Length];
-                result[0] = 0xEF;
-                result[1] = 0xBB;
-                result[2] = 0xBF;
-                Buffer.BlockCopy(textBytes, 0, result, 3, textBytes.Length);
-                return result;
-            }
-
-            return Encoding.Default.GetBytes(text);
+            return CitectIniCodec.EncodeIniBytes(text, originalBytes);
         }
     }
 }
