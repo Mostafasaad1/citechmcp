@@ -702,12 +702,15 @@ namespace CitechMcp.Tests
 
                 Assert.Equal(1, _invoker.CallCount("PageNew"));
                 Assert.Equal(1, _invoker.CallCount("PageSaveAs"));
-                Assert.Equal("qq", pageNewArgs[0]);
-                Assert.Equal(string.Empty, pageNewArgs[1]);
-                Assert.Equal(string.Empty, pageNewArgs[2]);
-                Assert.Equal((short)0, pageNewArgs[3]);
-                Assert.Equal(false, pageNewArgs[4]);
-                Assert.Equal(false, pageNewArgs[5]);
+                // Phase P live evidence: empty-args blank PageNew throws
+                // DISP_E_EXCEPTION in the embedded Builder; the help-
+                // example Include/Standard/blank shape persists.
+                Assert.Equal("Include", pageNewArgs[0]);
+                Assert.Equal("Standard", pageNewArgs[1]);
+                Assert.Equal("blank", pageNewArgs[2]);
+                Assert.Equal((short)2, pageNewArgs[3]);
+                Assert.Equal(true, pageNewArgs[4]);
+                Assert.Equal(true, pageNewArgs[5]);
                 Assert.True(bridge.VerifyActivePage("qq", "NewPage"));
             }
         }

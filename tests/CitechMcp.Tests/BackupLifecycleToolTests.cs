@@ -111,7 +111,8 @@ namespace CitechMcp.Tests
         public void List_GroupsMultiTableOperationUnderOneToken_AndDistinguishesKinds()
         {
             // Recreate two missing topology rows through the composite tool:
-            // one operation backing up two tables under one operation_id.
+            // one operation backing up three tables (computer, almsrv, and
+            // scanner for the Phase P IO Server ensure) under one operation_id.
             DeleteViaEngine("computer", "LocalComputer");
             DeleteViaEngine("alarm_server", "AlarmServer1");
             Dictionary<string, object> provisioned = DataOf(Call("provision_standalone_topology", Args(
@@ -119,7 +120,7 @@ namespace CitechMcp.Tests
                 "cluster_name", "Cluster1",
                 "computer_name", "LocalComputer")));
             string provisionToken = ((string)provisioned["operation_id"]).Substring(0, 8);
-            Assert.Equal(2, Assert.IsType<List<object>>(provisioned["backups"]).Count);
+            Assert.Equal(3, Assert.IsType<List<object>>(provisioned["backups"]).Count);
 
             // One fabricated page backup (the graphics lane that produces
             // these does not exist yet) plus one collision-suffixed table
@@ -136,9 +137,9 @@ namespace CitechMcp.Tests
             List<Dictionary<string, object>> provisionEntries = entries
                 .Where(e => string.Equals(Convert.ToString(e["operation_id"]), provisionToken, StringComparison.Ordinal))
                 .ToList();
-            Assert.Equal(2, provisionEntries.Count);
+            Assert.Equal(3, provisionEntries.Count);
             Assert.Equal(
-                new[] { "almsrv.DBF", "computer.DBF" },
+                new[] { "almsrv.DBF", "computer.DBF", "scanner.DBF" },
                 provisionEntries.Select(e => (string)e["source_name"]).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray());
             Assert.All(provisionEntries, e =>
             {
@@ -151,8 +152,8 @@ namespace CitechMcp.Tests
             // The grouped operations view carries the same grouping.
             Dictionary<string, object> provisionOperation = Assert.Single(
                 OperationsOf(data), op => string.Equals(Convert.ToString(op["operation_id"]), provisionToken, StringComparison.Ordinal));
-            Assert.Equal(2, provisionOperation["count"]);
-            Assert.Equal(2, Assert.IsType<List<object>>(provisionOperation["entries"]).Count);
+            Assert.Equal(3, provisionOperation["count"]);
+            Assert.Equal(3, Assert.IsType<List<object>>(provisionOperation["entries"]).Count);
 
             // Page kind comes from the pages folder / .ctg source.
             Dictionary<string, object> pageEntry = Assert.Single(

@@ -369,6 +369,7 @@ namespace CitechMcp.Tests
             Assert.Equal("MODNET", unit["PROTOCOL"]);
             Assert.Equal("1495", unit["PROTOCOLID"]);
             Assert.Equal("Primary", unit["MODE"]);
+            Assert.Equal("1", unit["PRIORITY"]);
             Assert.Equal("ModbusPort", unit["PORT"]);
             Assert.Equal(string.Empty, unit["ADDR"]);
             Assert.Equal(string.Empty, unit["DRIVERID"]);
@@ -493,6 +494,7 @@ namespace CitechMcp.Tests
             Assert.Equal("1396", unit["PROTOCOLID"]);
             Assert.Equal("OFS", unit["DRIVERID"]);
             Assert.Equal("Primary", unit["MODE"]);
+            Assert.Equal("1", unit["PRIORITY"]);
             Assert.Equal("OpcPort", unit["PORT"]);
             Assert.Equal(string.Empty, unit["ADDR"]);
             Assert.Equal(string.Empty, unit["CONNSTRING"]);

@@ -23,6 +23,7 @@ units.NDX        2048        -    -                                         Comp
 almsrv.DBF       1103        1    NAME                                      1 row: AlarmServer1, CLUSTER blank.
 trnsrv.DBF        505        1    NAME                                      1 row: TrendServer1, CLUSTER blank.
 repsrv.DBF        505        1    NAME                                      1 row: ReportServer1, CLUSTER blank.
+scanner.DBF       457        1    NAME                                      1 row: IOServer (IO servers table; captured ticket #17 Phase P, SHA-256 D983E5E3C84DEB6708B5A1460FB80C3AB6F211611146FBD10DE7ECCA87C8E39B). Header length 257, record length 199, fields NAME 16, COMMENT 48, CLUSTER 16, NETADDR 70, PORT 16, PEERPORT 16, ALLOW_RPC 16. provision_standalone_topology ensures a SCANNER row named after the Computer (compiler W1037/E2100 live evidence).
 
 Variable Tags / Equipment tables (full verbatim copies, ticket #10)
 --------------------------------------------------------------------

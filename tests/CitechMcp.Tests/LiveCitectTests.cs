@@ -588,6 +588,33 @@ namespace CitechMcp.Tests
 
             Assert.Equal(builderPidsBeforeFirstTool, _fixture.CurrentBuilderPids());
 
+            // Phase P Step 2: PageNew combo matrix on diagnostic pages
+            // (production explicit-template create above already proved
+            // the production lane; these raw combos test the template
+            // "blank" and blank-path shapes production does not use).
+            _fixture.DiagnoseAllPageNewCombos(templateStyle);
+            _fixture.RequireBuilderOk(
+                _fixture.Call("inspect_graphics_page", Args(
+                    "project_name", ProjectName,
+                    "page_name", PageName)),
+                "inspect_graphics_page(after PageNew combos)");
+
+            // Phase P Step 2 production blank lane: combo evidence
+            // (production-blank shape fails DISP_E_EXCEPTION live;
+            // help-include-standard persists) led the bridge to adopt
+            // the help shape for blank creates. Prove the tool lane.
+            ToolResult blankCreate = _fixture.Call("create_graphics_page", Args(
+                "project_name", ProjectName,
+                "page_name", "Live17Blank"));
+            _fixture.RequireBuilderOk(blankCreate, "create_graphics_page(blank)");
+            string blankFile = Directory.GetFiles(_fixture.ProjectDirectoryForHunt())
+                .FirstOrDefault(f => string.Equals(
+                    Path.GetFileNameWithoutExtension(f), "Live17Blank", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(Path.GetExtension(f), ".ctg", StringComparison.OrdinalIgnoreCase));
+            Assert.True(blankFile != null,
+                "Production blank create must persist Live17Blank.ctg (help-shape PageNew).");
+            _output.WriteLine("Live production blank create persisted: " + blankFile + ".");
+
             // --- Primitive mapping (Phase K Step 1, disposable pages) ---
             // Phase M-revised (ADR 0010): Check B above proved the bridge
             // suppressed OptionDisplayPropertiesOnNew at attach, so raw
@@ -700,6 +727,15 @@ namespace CitechMcp.Tests
                 + "; G3 stage: Symbol placement (Smoke Genie probed/placed post-Example).");
             Assert.Contains(placedObjectAn, presentAns);
             Assert.Contains(setPropsTargetAn, presentAns);
+
+            // Phase P Step 3: raw display_value acceptance per placed class.
+            var anToClass = new Dictionary<int, string>();
+            foreach (Dictionary<string, object> obj in objects)
+            {
+                anToClass[Convert.ToInt32(obj["an"])] = Convert.ToString(obj["object_type"]);
+            }
+
+            _fixture.MapDisplayValueAcceptance(anToClass);
             // Every placed primitive except the deleted ellipse must be
             // inspect-visible; the deleted ellipse must be absent.
             foreach (string primitiveType in allPrimitiveTypes)
@@ -824,6 +860,8 @@ namespace CitechMcp.Tests
                 + ", diagnostics=" + cleanDiagnostics.Count
                 + ", verdictSuccess=" + g3CleanSuccess
                 + ", codes=[" + g3CleanCodes + "]: " + DescribeDiagnosticRows(cleanDiagnostics) + ".");
+            _output.WriteLine(
+                "Live G3 clean compile FULL diagnostics: " + DescribeAllDiagnosticRows(cleanDiagnostics) + ".");
 
             // --- Stage c (Phase O): append Example, probe + place
             // Smoke, fresh baseline compile, then induced delta ---
@@ -885,6 +923,10 @@ namespace CitechMcp.Tests
             Dictionary<string, object> inspectStageCData = _fixture.RequireBuilderOk(inspectStageC, "inspect_graphics_page(stage-c)");
             List<int> presentAnsStageC = Rows(inspectStageCData["objects"]).Select(o => Convert.ToInt32(o["an"])).ToList();
             Assert.Contains(smokeAn, presentAnsStageC);
+
+            // Phase P Step 3: Smoke (Genie) display_value acceptance, raw STA.
+            _fixture.MapDisplayValueAcceptance(
+                new Dictionary<int, string> { { smokeAn, "SmokeGenie" } });
 
             DateTime? baselineErrlogBefore = _fixture.ErrlogLastWriteUtc();
             ToolResult baselineCompile = _fixture.Call("compile_project", Args(
@@ -992,6 +1034,33 @@ namespace CitechMcp.Tests
             return "success=" + (bool)compileData["success"]
                 + ", diagnostics=" + DescribeDiagnosticRows(diagnostics)
                 + ", raw_head='" + Head(raw, 400) + "'";
+        }
+
+        private static string DescribeAllDiagnosticRows(List<object> diagnostics)
+        {
+            var parts = new List<string>();
+            foreach (object row in diagnostics)
+            {
+                var dict = row as Dictionary<string, object>;
+                if (dict == null)
+                {
+                    parts.Add(Convert.ToString(row));
+                    continue;
+                }
+
+                parts.Add(string.Join("|", new[]
+                {
+                    "severity=" + Convert.ToString(DictValue(dict, "severity")),
+                    "code=" + Convert.ToString(DictValue(dict, "code")),
+                    "table=" + Convert.ToString(DictValue(dict, "table")),
+                    "record=" + Convert.ToString(DictValue(dict, "record")),
+                    "field=" + Convert.ToString(DictValue(dict, "field")),
+                    "message=" + Convert.ToString(DictValue(dict, "message")),
+                    "context=" + Convert.ToString(DictValue(dict, "context"))
+                }));
+            }
+
+            return parts.Count == 0 ? "(none)" : string.Join(" ;; ", parts.ToArray());
         }
 
         private static string DescribeDiagnosticRows(List<object> diagnostics)
@@ -3009,13 +3078,18 @@ namespace CitechMcp.Tests
                         break;
 
                     case RegistryVariant.MinimalAlignedG3:
+                        // Phase P completeness: restore Tab_Style_Include +
+                        // Library_Controls rows (verbatim) and keep the own
+                        // INCLUDE.DBF Tab row intact (chain-complete for
+                        // compile; Phase G's row removal caused E2031-class
+                        // unresolved-Cicode artifacts). Selection must still
+                        // verify Live17Proj (production stamp).
                         FilterMasterRowsRaw(
                             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                                { "System", "Include", ProjectName },
-                            "G3");
+                                { "System", "Include", "Tab_Style_Include", "Library_Controls", ProjectName },
+                            "G3-complete");
                         VerifyProductionStamp();
                         CopyLibrariesIntoOwnProject();
-                        RemoveTabIncludeRowFromOwnProject();
                         break;
 
                     case RegistryVariant.RegisteredExampleTabG4:
@@ -4324,26 +4398,94 @@ namespace CitechMcp.Tests
             }
 
             /// <summary>
-            /// Phase J Part B PageNew diagnosis (harness STA lane,
-            /// production bridge untouched): try the evidenced combos
-            /// in order — template `blank@HD1080` (present in the
-            /// tab_style_1.ctt strings) with Resolution=2 (help
-            /// example), then Resolution=0 (Default). Combo 3 (blank
-            /// style/template) is skipped: no `blank` template/style
-            /// for the target project is evidenced (the help example's
-            /// `blank` lives in Include/standard). Each combo records
-            /// HRESULT + EXCEPINFO text; success requires PageSaveAs
-            /// plus the `.ctg` file on disk. Stops at first success.
+            /// Phase P Step 3 mapping: raw STA `PageSelectObject` +
+            /// `PropertiesDisplayValuePut(3, KeptTag, ...)` per placed
+            /// object (AN -> observed class label). Records accepts vs
+            /// DISP_E_EXCEPTION per class in test output; in-memory only
+            /// (no PageSave - subsequent tool batches own persistence).
+            /// </summary>
+            public void MapDisplayValueAcceptance(IReadOnlyDictionary<int, string> anToClass)
+            {
+                var outcomes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<int, string> entry in anToClass.OrderBy(e => e.Key))
+                {
+                    string outcome = TryDisplayValuePutViaSta(entry.Key);
+                    outcomes[entry.Value ?? "(unknown)"] = outcome;
+                    _output.WriteLine(
+                        "display_value mapping AN " + entry.Key + " class '" + entry.Value + "': " + outcome + ".");
+                }
+
+                DisplayValueOutcomes = outcomes;
+            }
+
+            public Dictionary<string, string> DisplayValueOutcomes { get; private set; } =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            private string TryDisplayValuePutViaSta(int animationNumber)
+            {
+                string result = null;
+                var thread = new Thread(delegate ()
+                {
+                    object application = null;
+                    try
+                    {
+                        var invoker = new RawComDispatchInvoker();
+                        application = invoker.BindActiveApplication();
+                        try
+                        {
+                            invoker.Invoke(application, "PageSelectObject", new object[] { (short)animationNumber });
+                            invoker.Invoke(
+                                application, "PropertiesDisplayValuePut",
+                                new object[] { (short)3, KeptTag, string.Empty, string.Empty, string.Empty, string.Empty });
+                            result = "accepts";
+                        }
+                        catch (ComInvocationException ex)
+                        {
+                            result = "rejects: HRESULT 0x" + ex.HResultCode.ToString("X8") + " (" + ex.Message + ")";
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        result = "throws: " + ex.GetType().Name + ": " + ex.Message;
+                    }
+                    finally
+                    {
+                        if (application != null)
+                        {
+                            try { Marshal.ReleaseComObject(application); } catch { }
+                        }
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                if (!thread.Join(TimeSpan.FromSeconds(45)))
+                {
+                    return "blocked: STA thread did not finish within 45s";
+                }
+
+                return result ?? "(no result)";
+            }
+
+            /// <summary>
+            /// Phase J/P PageNew diagnosis (harness STA lane, production
+            /// bridge untouched): evidenced combos in order —
+            /// (P-2a) template "blank" + Resolution=2 (help-example shape),
+            /// template `blank@HD1080` (present in the tab_style_1.ctt
+            /// strings) with Resolution=2, then Resolution=0, then
+            /// (P-2b) blank path (style="", template="blank", res=2).
+            /// Each combo records HRESULT + EXCEPINFO text; success
+            /// requires PageSaveAs plus the `.ctg` file on disk. Stops
+            /// at first success.
             /// </summary>
             public bool DiagnosePageNewCombos(string templateStyle)
             {
-                _output.WriteLine(
-                    "PageNew combo3 skipped: no evidenced 'blank' template/style for target Project '"
-                    + ProjectName + "' (help example blank is Include/standard).");
                 var combos = new[]
                 {
+                    Tuple.Create("template-blank-res2", new object[] { ProjectName, templateStyle, "blank", (short)2, true, true }),
                     Tuple.Create("template-res2", new object[] { ProjectName, templateStyle, "blank@HD1080", (short)2, true, true }),
-                    Tuple.Create("template-res0", new object[] { ProjectName, templateStyle, "blank@HD1080", (short)0, true, true })
+                    Tuple.Create("template-res0", new object[] { ProjectName, templateStyle, "blank@HD1080", (short)0, true, true }),
+                    Tuple.Create("blankpath-res2", new object[] { ProjectName, string.Empty, "blank", (short)2, true, true })
                 };
                 foreach (Tuple<string, object[]> combo in combos)
                 {
@@ -4363,16 +4505,64 @@ namespace CitechMcp.Tests
                 return false;
             }
 
+            /// <summary>
+            /// Phase P Step 2: exercise EVERY PageNew combo (no
+            /// stop-at-first-success) in the live Builder session, each
+            /// persisted under its own diagnostic page name
+            /// (Live17Diag1..6) so outcomes are independent evidence:
+            /// template "blank" res2, template blank@HD1080 res2,
+            /// template blank@HD1080 res0, blank path ("", "blank",
+            /// res2), the production blank shape ("", "", 0, false,
+            /// false), and the help-example shape (Include/Standard/
+            /// blank res2). Diagnostic only — sequence page untouched;
+            /// production adoption decisions follow the outcomes.
+            /// </summary>
+            public void DiagnoseAllPageNewCombos(string templateStyle)
+            {
+                var combos = new[]
+                {
+                    Tuple.Create("template-blank-res2", new object[] { ProjectName, templateStyle, "blank", (short)2, true, true }),
+                    Tuple.Create("template-res2", new object[] { ProjectName, templateStyle, "blank@HD1080", (short)2, true, true }),
+                    Tuple.Create("template-res0", new object[] { ProjectName, templateStyle, "blank@HD1080", (short)0, true, true }),
+                    Tuple.Create("blankpath-res2", new object[] { ProjectName, string.Empty, "blank", (short)2, true, true }),
+                    Tuple.Create("production-blank", new object[] { ProjectName, string.Empty, string.Empty, (short)0, false, false }),
+                    Tuple.Create("help-include-standard", new object[] { "Include", "Standard", "blank", (short)2, true, true })
+                };
+                int index = 0;
+                foreach (Tuple<string, object[]> combo in combos)
+                {
+                    index++;
+                    string diagPage = "Live17Diag" + index;
+                    string outcome = TryPageNewCombo(combo.Item2, diagPage);
+                    bool persisted = outcome != null
+                        && outcome.StartsWith("SAVED", StringComparison.Ordinal)
+                        && PageFileExistsOnDisk(diagPage);
+                    _output.WriteLine(
+                        "PageNew all-combos " + combo.Item1 + " (page " + diagPage + "): " + outcome
+                        + (persisted ? " + .ctg exists on disk -> PERSISTED" : string.Empty) + ".");
+                }
+            }
+
             private bool PageFileExistsOnDisk()
+            {
+                return PageFileExistsOnDisk(PageName);
+            }
+
+            private bool PageFileExistsOnDisk(string pageName)
             {
                 return Directory.Exists(_projectDirectory)
                     && Directory.GetFiles(_projectDirectory)
                         .Any(f => string.Equals(
-                            Path.GetFileNameWithoutExtension(f), PageName, StringComparison.OrdinalIgnoreCase)
+                            Path.GetFileNameWithoutExtension(f), pageName, StringComparison.OrdinalIgnoreCase)
                             && string.Equals(Path.GetExtension(f), ".ctg", StringComparison.OrdinalIgnoreCase));
             }
 
             private string TryPageNewCombo(object[] pageNewArgs)
+            {
+                return TryPageNewCombo(pageNewArgs, PageName);
+            }
+
+            private string TryPageNewCombo(object[] pageNewArgs, string pageName)
             {
                 string result = null;
                 var thread = new Thread(delegate ()
@@ -4395,7 +4585,7 @@ namespace CitechMcp.Tests
 
                         try
                         {
-                            invoker.Invoke(application, "PageSaveAs", new object[] { ProjectName, PageName });
+                            invoker.Invoke(application, "PageSaveAs", new object[] { ProjectName, pageName });
                             result = "SAVED (PageNew+PageSaveAs returned)";
                         }
                         catch (ComInvocationException ex)

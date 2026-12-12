@@ -6,11 +6,13 @@ namespace CitechMcp.Core.Topology
     /// <summary>
     /// Domain tables addressable by the generic table tools. The eight
     /// <b>Topology</b> tables (Cluster, Computer, Board, Port, IO Device,
-    /// Alarm/Trend/Report Server) are writable; Variable Tags and Equipment
-    /// are schema-only here (describe_table) and get specialized bulk tools in
-    /// later tickets. Identity keys are the frozen per-table contracts
-    /// researched from the Citect Example fixture (see
-    /// tests\CitechMcp.Tests\Fixtures\minimal-project\MANIFEST.txt).
+    /// Alarm/Trend/Report Server) are writable; Variable Tags, Equipment,
+    /// and IO Server (SCANNER — the compiler's IO-servers table, ensured by
+    /// <c>provision_standalone_topology</c> since ticket #17 Phase P live
+    /// W1037/E2100 evidence) are schema-only here (describe_table) and get
+    /// specialized handling in their provisioning tools. Identity keys are
+    /// the frozen per-table contracts researched from the Citect Example
+    /// fixture (see tests\CitechMcp.Tests\Fixtures\minimal-project\MANIFEST.txt).
     /// </summary>
     public enum DomainTable
     {
@@ -23,7 +25,8 @@ namespace CitechMcp.Core.Topology
         TrendServer,
         ReportServer,
         VariableTags,
-        Equipment
+        Equipment,
+        Scanner
     }
 
     /// <summary>Static catalog entry for one <see cref="DomainTable"/>.</summary>
@@ -75,7 +78,8 @@ namespace CitechMcp.Core.Topology
             new DomainTableDefinition(DomainTable.TrendServer, "trend_server", "trnsrv", new[] { "NAME" }, true),
             new DomainTableDefinition(DomainTable.ReportServer, "report_server", "repsrv", new[] { "NAME" }, true),
             new DomainTableDefinition(DomainTable.VariableTags, "variable_tags", "variable", new[] { "NAME" }, false),
-            new DomainTableDefinition(DomainTable.Equipment, "equipment", "equip", new[] { "NAME" }, false)
+            new DomainTableDefinition(DomainTable.Equipment, "equipment", "equip", new[] { "NAME" }, false),
+            new DomainTableDefinition(DomainTable.Scanner, "io_server", "scanner", new[] { "NAME" }, false)
         };
 
         private static readonly Dictionary<string, DomainTable> Aliases = BuildAliases();
@@ -151,6 +155,7 @@ namespace CitechMcp.Core.Topology
             Add(aliases, DomainTable.ReportServer, "report_server", "reportserver", "report server", "repsrv");
             Add(aliases, DomainTable.VariableTags, "variable_tags", "variabletag", "variable_tag", "variable", "variabletags", "tags", "tag");
             Add(aliases, DomainTable.Equipment, "equipment", "equip");
+            Add(aliases, DomainTable.Scanner, "io_server", "ioserver", "io server", "scanner");
             foreach (DomainTableDefinition definition in Definitions)
             {
                 aliases[definition.DbfFileStem] = definition.Table;

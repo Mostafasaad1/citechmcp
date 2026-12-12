@@ -498,8 +498,10 @@ namespace CitechMcp.Server.GraphicsBuilder
         /// Extensibility surface (ticket #14 research: `CtDraw32.TLB`
         /// members + `Bin\Help\Citect SCADA\Content\PageNew.html` /
         /// `PageSaveAs.html`): `PageNew(Project, Style, Template,
-        /// Resolution, Titlebar, Linked)` creates the page — blank when
-        /// the style/template are empty, template-based otherwise —
+        /// Resolution, Titlebar, Linked)` creates the page — for a blank
+        /// page (no style) via the live-proven help-example shape
+        /// `PageNew("Include", "Standard", "blank", 2, true, true)`
+        /// (Phase P: empty-args shapes throw DISP_E_EXCEPTION live) —
         /// and `PageSaveAs(Project, Page)` persists it under its name
         /// (writing the `.ctg` file and PAGES row). Resolution 0 =
         /// Default; Titlebar/Linked are set for template-based pages so
@@ -521,7 +523,15 @@ namespace CitechMcp.Server.GraphicsBuilder
                 EnsureAttachedOnSta(projectName);
                 if (style == null)
                 {
-                    InvokeOnSta(MemberPageNew, projectName, string.Empty, string.Empty, (short)0, false, false);
+                    // Live Phase P (ticket #17): the empty-args blank
+                    // shape PageNew(project, "", "", 0, false, false)
+                    // throws DISP_E_EXCEPTION (0x80020009) in the
+                    // embedded Builder, as does ("", "blank", 2, true,
+                    // true). The installed PageNew help-example shape
+                    // PageNew("Include", "Standard", "blank", 2, true,
+                    // true) persists the .ctg in the same live session;
+                    // PageSaveAs below still saves into projectName.
+                    InvokeOnSta(MemberPageNew, "Include", "Standard", "blank", (short)2, true, true);
                 }
                 else
                 {

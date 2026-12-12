@@ -106,6 +106,14 @@ namespace CitechMcp.Core.Topology
                             { "PROTOCOL", "GENERIC" },
                             { "PROTOCOLID", "GENERIC" },
                             { "MODE", "Primary" },
+                            // Phase P live evidence (ticket #17): a Primary
+                            // device without PRIORITY fails compile with
+                            // E2100 "Primary IO device not found for the
+                            // cluster" (and E2103 requires priority 1 for
+                            // Primary devices). Starter "Internal"/"Cicode"
+                            // and Example "Internal" all carry PRIORITY=1
+                            // alongside MODE=Primary.
+                            { "PRIORITY", "1" },
                             { "PORT", string.Empty },
                             { "ADDR", string.Empty },
                             { "MEMORY", "TRUE" },
@@ -187,6 +195,7 @@ namespace CitechMcp.Core.Topology
                             { "PROTOCOL", "MODNET" },
                             { "PROTOCOLID", "1495" },
                             { "MODE", "Primary" },
+                            { "PRIORITY", "1" },
                             { "ADDR", string.Empty }
                         })
                 },
@@ -262,6 +271,7 @@ namespace CitechMcp.Core.Topology
                             { "PROTOCOLID", "1396" },
                             { "DRIVERID", "OFS" },
                             { "MODE", "Primary" },
+                            { "PRIORITY", "1" },
                             { "ADDR", string.Empty }
                         })
                 }

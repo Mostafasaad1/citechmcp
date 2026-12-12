@@ -519,9 +519,11 @@ namespace CitechMcp.Core.Topology
         // provision_standalone_topology (ticket #7)
         //
         // Ensure-semantics batch over the five standalone Topology tables
-        // under ONE lock acquisition and ONE operation_id. Ensured
+        // plus the IO Server (SCANNER) table under ONE lock acquisition
+        // and ONE operation_id. Ensured
         // (conflict-checked) fields: Cluster NAME; Computer NAME+DNSNAME;
-        // role NAME+MODE("Primary")+NETADDR(dns). A live
+        // role NAME+MODE("Primary")+NETADDR(dns); IO Server
+        // NAME(=computer_name)+NETADDR(dns). A live
         // row with the same identity key and matching ensured fields is
         // reused with no write to its table; a missing row is created; a
         // same-key row differing in an ensured field fails the whole batch
@@ -534,6 +536,13 @@ namespace CitechMcp.Core.Topology
         // (creation-only: Tab-starter rows ship ALLOW_RPC=FALSE and must
         // reuse, not conflict — see method body). No Board/Port/
         // IO Device rows and no alarm/trend tag configuration are created.
+        // The IO Server row is named after the Computer because
+        // provision_io_device writes that name into UNITS.SERVER, and the
+        // compiler requires every UNITS.SERVER value to exist in the
+        // SCANNER (IO servers) table — live ticket #17 Phase P evidence:
+        // W1037 "IO server ... is not defined" plus E2100 on the
+        // provisioned memory device. Projects without a SCANNER.DBF file
+        // skip the ensure (no plan) rather than failing the batch.
         // ------------------------------------------------------------------
 
         private sealed class StandaloneRecordPlan
@@ -576,6 +585,8 @@ namespace CitechMcp.Core.Topology
                 LoadedTable alarmTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.AlarmServer));
                 LoadedTable trendTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.TrendServer));
                 LoadedTable reportTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.ReportServer));
+                LoadedTable scannerTable;
+                bool scannerPresent = TryLoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.Scanner), out scannerTable);
 
                 List<StandaloneRecordPlan> plans = new List<StandaloneRecordPlan>();
                 plans.Add(MakePlan(
@@ -604,6 +615,12 @@ namespace CitechMcp.Core.Topology
                 plans.Add(RoleServerPlan(DomainTableCatalog.Get(DomainTable.AlarmServer), alarmTable, alarmServerName, clusterName, dnsName, "Primary Alarm Server"));
                 plans.Add(RoleServerPlan(DomainTableCatalog.Get(DomainTable.TrendServer), trendTable, trendServerName, clusterName, dnsName, "Primary Trend Server"));
                 plans.Add(RoleServerPlan(DomainTableCatalog.Get(DomainTable.ReportServer), reportTable, reportServerName, clusterName, dnsName, "Primary Report Server"));
+                StandaloneRecordPlan scannerPlan = null;
+                if (scannerPresent)
+                {
+                    scannerPlan = ScannerPlan(scannerTable, computerName, clusterName, dnsName);
+                    plans.Add(scannerPlan);
+                }
 
                 // Full in-memory validation of every planned row (widths /
                 // ANSI encoding / types) plus references against current
@@ -738,6 +755,7 @@ namespace CitechMcp.Core.Topology
                     { "alarm_server_name", alarmServerName },
                     { "trend_server_name", trendServerName },
                     { "report_server_name", reportServerName },
+                    { "io_server_name", computerName },
                     {
                         "cluster", new Dictionary<string, object>
                         {
@@ -751,6 +769,13 @@ namespace CitechMcp.Core.Topology
                             { "name", computerName },
                             { "dns_name", dnsName },
                             { "action", plans[1].Existing == null ? "created" : "reused" }
+                        }
+                    },
+                    {
+                        "io_server", new Dictionary<string, object>
+                        {
+                            { "name", computerName },
+                            { "action", scannerPlan == null ? "absent" : (scannerPlan.Existing == null ? "created" : "reused") }
                         }
                     },
                     { "created", created },
@@ -788,6 +813,89 @@ namespace CitechMcp.Core.Topology
                     { "NETADDR", dnsName }
                 },
                 isRoleServer: true);
+        }
+
+        private static StandaloneRecordPlan ScannerPlan(
+            LoadedTable loaded,
+            string serverName,
+            string clusterName,
+            string dnsName)
+        {
+            // IO Server (SCANNER) row named after the Computer: every
+            // UNITS.SERVER value provision_io_device writes is the
+            // computer_name, and the compiler requires that name in the
+            // IO servers table (SCANNER) — live Phase P W1037/E2100.
+            // SCANNER has no MODE field, so the ensured set is
+            // NAME+NETADDR; CLUSTER rides the role-server classification
+            // (creation assigns it, blank existing reuses, a different
+            // non-blank Cluster conflicts). PORT is creation-only and
+            // chosen distinct per NETADDR (see ChooseScannerPort):
+            // blank (compiler default 2082) unless that address+port is
+            // already taken, e.g. by a starter project's IOServer1 row —
+            // live Phase P E2092 "A server with this network address and
+            // port already exists {localhost:2082}". PEERPORT stays blank.
+            return MakePlan(
+                DomainTableCatalog.Get(DomainTable.Scanner), loaded,
+                new Dictionary<string, object>
+                {
+                    { "NAME", serverName },
+                    { "CLUSTER", clusterName },
+                    { "NETADDR", dnsName },
+                    { "PORT", ChooseScannerPort(loaded, dnsName) },
+                    { "COMMENT", "Primary IO Server" },
+                    { "ALLOW_RPC", "TRUE" }
+                },
+                new Dictionary<string, object>
+                {
+                    { "NAME", serverName },
+                    { "NETADDR", dnsName }
+                },
+                isRoleServer: true);
+        }
+
+        // Creation-only PORT for a new SCANNER row on dnsName. A blank
+        // PORT compiles to the default 2082 (live Phase P E2092 context
+        // "localhost:2082" for a blank-port row), so blank is chosen only
+        // when (dnsName, 2082) is unused — the starter precedent
+        // (IOServer1 blank). Otherwise the Example project's IO Server
+        // port 2279, then the next free port from 2083 upward. Existing
+        // rows are never patched (creation-only, like ALLOW_RPC).
+        private static string ChooseScannerPort(LoadedTable loaded, string dnsName)
+        {
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DbfRecord record in loaded.Table.Records)
+            {
+                if (record.IsDeleted)
+                {
+                    continue;
+                }
+
+                string port = FieldString(record.Values, "PORT");
+                used.Add(FieldString(record.Values, "NETADDR") + "" + (port.Length == 0 ? "2082" : port));
+            }
+
+            Func<string, bool> isFree = candidate =>
+                !used.Contains(dnsName + "" + (candidate.Length == 0 ? "2082" : candidate));
+            if (isFree(string.Empty))
+            {
+                return string.Empty;
+            }
+
+            if (isFree("2279"))
+            {
+                return "2279";
+            }
+
+            for (int portNumber = 2083; portNumber < 10000; portNumber++)
+            {
+                string candidate = portNumber.ToString(CultureInfo.InvariantCulture);
+                if (isFree(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return "2279";
         }
 
         private static StandaloneRecordPlan MakePlan(

@@ -281,6 +281,7 @@ namespace CitechMcp.Tests
             Assert.Equal("GENERIC", row["PROTOCOL"]);
             Assert.Equal("GENERIC", row["PROTOCOLID"]);
             Assert.Equal("Primary", row["MODE"]);
+            Assert.Equal("1", row["PRIORITY"]);
             Assert.Equal(string.Empty, row["PORT"]);
             Assert.Equal(string.Empty, row["ADDR"]);
             Assert.Equal("TRUE", row["MEMORY"]);
@@ -330,6 +331,7 @@ namespace CitechMcp.Tests
                 {
                     { "SERVER", "LocalComputer" }, { "NAME", "AdoptedDev" }, { "NUMBER", "77" },
                     { "PROTOCOL", "GENERIC" }, { "PROTOCOLID", "GENERIC" }, { "MODE", "Primary" },
+                    { "PRIORITY", "1" },
                     { "PORT", string.Empty }, { "ADDR", string.Empty },
                     { "MEMORY", "TRUE" }, { "PERSIST", "TRUE" }
                 })));
@@ -437,6 +439,7 @@ namespace CitechMcp.Tests
             Assert.Equal("TRUE", row["MEMORY"]);
             Assert.Equal("TRUE", row["PERSIST"]);
             Assert.Equal("Primary", row["MODE"]);
+            Assert.Equal("1", row["PRIORITY"]);
             Assert.Equal(string.Empty, row["PORT"]);
 
             // Repeating the same overrides reuses; dropping them now conflicts.

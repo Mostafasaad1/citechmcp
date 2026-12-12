@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Tools;
 using CitechMcp.Tests.Fakes;
 using Xunit;
@@ -24,7 +25,7 @@ namespace CitechMcp.Tests
 
         private static readonly string[] TopologyFiles =
         {
-            "cluster.DBF", "computer.DBF", "almsrv.DBF", "trnsrv.DBF", "repsrv.DBF"
+            "cluster.DBF", "computer.DBF", "almsrv.DBF", "trnsrv.DBF", "repsrv.DBF", "scanner.DBF"
         };
 
         private readonly string _root;
@@ -248,8 +249,11 @@ namespace CitechMcp.Tests
         // --------------------------------------------------------------
 
         [Fact]
-        public void StarterClone_FixtureDefaults_AllReusedAndBytesUnchanged()
+        public void StarterClone_FixtureDefaults_FiveReusedIoServerCreated()
         {
+            // Phase P: the fixture SCANNER row is "IOServer" (Example), so
+            // the computer-named IO Server ensure creates one row; the
+            // other five plans reuse the fixture rows untouched.
             Dictionary<string, string> before = HashesOf(TopologyFiles.Concat(new[] { "BOARDS.DBF", "ports.DBF", "units.DBF" }).ToArray());
             int backupsBefore = BackupFileCount();
 
@@ -259,18 +263,102 @@ namespace CitechMcp.Tests
             Assert.Equal("Cluster1", data["cluster_name"]);
             Assert.Equal("LocalComputer", data["computer_name"]);
             Assert.Equal("localhost", data["dns_name"]);
-            Assert.Empty(EntriesOf(data, "created"));
+            Assert.Equal(new[] { "io_server" }, TablesOf(EntriesOf(data, "created")));
             Assert.Equal(
                 new[] { "alarm_server", "cluster", "computer", "report_server", "trend_server" },
                 TablesOf(EntriesOf(data, "reused")));
-            Assert.Null(data["operation_id"]);
-            Assert.Empty(ListOf(data, "backups"));
+            Assert.False(string.IsNullOrEmpty((string)data["operation_id"]));
+            Assert.Single(ListOf(data, "backups"));
             Assert.Equal("reused", ((Dictionary<string, object>)data["cluster"])["action"]);
             Assert.Equal("reused", ((Dictionary<string, object>)data["computer"])["action"]);
+            Assert.Equal("LocalComputer", data["io_server_name"]);
+            Assert.Equal("created", ((Dictionary<string, object>)data["io_server"])["action"]);
 
-            AssertHashesUnchanged(before);
-            Assert.Equal(backupsBefore, BackupFileCount());
-            Assert.True(File.Exists(ProjectFile("computer.NDX"))); // no written table => no .ndx invalidation
+            // Every pre-existing file except scanner.DBF is byte-identical;
+            // scanner.DBF only gained the LocalComputer row.
+            foreach (KeyValuePair<string, string> pair in before)
+            {
+                if (!string.Equals(pair.Key, "scanner.DBF", StringComparison.OrdinalIgnoreCase))
+                {
+                    Assert.Equal(pair.Value, HashOf(ProjectFile(pair.Key)));
+                }
+            }
+
+            Assert.Equal(backupsBefore + 1, BackupFileCount());
+            Assert.True(File.Exists(ProjectFile("computer.NDX"))); // computer table not written => no .ndx invalidation
+
+            Dictionary<string, object> scannerRow = FindScannerRow("LocalComputer");
+            Assert.Equal("Cluster1", scannerRow["CLUSTER"]);
+            Assert.Equal("localhost", scannerRow["NETADDR"]);
+            Assert.Equal("TRUE", scannerRow["ALLOW_RPC"]);
+            // (localhost, default 2082) is free here (fixture IOServer
+            // uses 2279), so the created row keeps the blank starter port.
+            Assert.Equal(string.Empty, Convert.ToString(scannerRow["PORT"]).Trim());
+
+            // Second identical call reuses all six plans and writes nothing.
+            Dictionary<string, string> afterFirst = HashesOf(TopologyFiles);
+            Dictionary<string, object> second = DataOf(Provision());
+            Assert.Empty(EntriesOf(second, "created"));
+            Assert.Equal(6, EntriesOf(second, "reused").Count);
+            Assert.Equal("reused", ((Dictionary<string, object>)second["io_server"])["action"]);
+            AssertHashesUnchanged(afterFirst);
+        }
+
+        private Dictionary<string, object> FindScannerRow(string name)
+        {
+            DbfTableFile table = DbfTableFile.ReadFromFile(ProjectFile("scanner.DBF"));
+            foreach (DbfRecord record in table.Records)
+            {
+                if (!record.IsDeleted
+                    && string.Equals(Convert.ToString(record.Values["NAME"]).Trim(), name, StringComparison.OrdinalIgnoreCase))
+                {
+                    Dictionary<string, object> row = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                    foreach (KeyValuePair<string, object> pair in record.Values)
+                    {
+                        row[pair.Key] = pair.Value;
+                    }
+
+                    return row;
+                }
+            }
+
+            return null;
+        }
+
+        [Fact]
+        public void IoServerCreation_PortCollisionWithBlankPortRow_PicksExamplePort()
+        {
+            // Live Phase P E2092: a blank PORT compiles to default 2082;
+            // when (localhost, 2082) is already taken (starter IOServer1
+            // shape), creation must pick a distinct port (Example: 2279).
+            BlankScannerPortViaEngine("IOServer");
+
+            Dictionary<string, object> data = DataOf(Provision());
+
+            Assert.Contains("io_server", TablesOf(EntriesOf(data, "created")));
+            Dictionary<string, object> scannerRow = FindScannerRow("LocalComputer");
+            Assert.Equal("2279", Convert.ToString(scannerRow["PORT"]).Trim());
+        }
+
+        private void BlankScannerPortViaEngine(string name)
+        {
+            string path = ProjectFile("scanner.DBF");
+            DbfTableFile table = DbfTableFile.ReadFromFile(path);
+            DbfFieldDefinition portField = table.FindField("PORT");
+            Assert.NotNull(portField);
+            for (int i = 0; i < table.Records.Count; i++)
+            {
+                DbfRecord record = table.Records[i];
+                if (!record.IsDeleted
+                    && string.Equals(Convert.ToString(record.Values["NAME"]).Trim(), name, StringComparison.OrdinalIgnoreCase))
+                {
+                    byte[] raw = (byte[])record.RawBytes.Clone();
+                    table.ApplyFieldValue(raw, portField, string.Empty);
+                    table.Records[i] = new DbfRecord(i, false, raw, table.DecodeRecord(raw));
+                }
+            }
+
+            File.WriteAllBytes(path, table.ToBytes());
         }
 
         // --------------------------------------------------------------
@@ -289,13 +377,13 @@ namespace CitechMcp.Tests
 
             Dictionary<string, object> data = DataOf(Provision());
 
-            Assert.Equal(new[] { "alarm_server", "computer" }, TablesOf(EntriesOf(data, "created")));
+            Assert.Equal(new[] { "alarm_server", "computer", "io_server" }, TablesOf(EntriesOf(data, "created")));
             Assert.Equal(new[] { "cluster", "report_server", "trend_server" }, TablesOf(EntriesOf(data, "reused")));
 
             string operationId = (string)data["operation_id"];
             Assert.False(string.IsNullOrEmpty(operationId));
             List<string> backups = ListOf(data, "backups").Select(b => (string)b).ToList();
-            Assert.Equal(2, backups.Count);
+            Assert.Equal(3, backups.Count);
             Assert.All(backups, b =>
             {
                 Assert.True(File.Exists(b));
@@ -325,7 +413,7 @@ namespace CitechMcp.Tests
         // --------------------------------------------------------------
 
         [Fact]
-        public void Fresh_AllRowsStripped_CreatesAllFiveWithAssertedFieldsAndIsIdempotent()
+        public void Fresh_AllRowsStripped_CreatesAllSixWithAssertedFieldsAndIsIdempotent()
         {
             DeleteViaEngine("cluster", "Cluster1");
             DeleteViaEngine("computer", "LocalComputer");
@@ -340,13 +428,13 @@ namespace CitechMcp.Tests
             Dictionary<string, object> data = DataOf(Provision(args));
 
             Assert.Equal(
-                new[] { "alarm_server", "cluster", "computer", "report_server", "trend_server" },
+                new[] { "alarm_server", "cluster", "computer", "io_server", "report_server", "trend_server" },
                 TablesOf(EntriesOf(data, "created")));
             Assert.Empty(EntriesOf(data, "reused"));
             string operationId = (string)data["operation_id"];
             Assert.False(string.IsNullOrEmpty(operationId));
             List<string> backups = ListOf(data, "backups").Select(b => (string)b).ToList();
-            Assert.Equal(5, backups.Count);
+            Assert.Equal(6, backups.Count);
             Assert.All(backups, b => Assert.Contains(operationId.Substring(0, 8), Path.GetFileName(b)));
 
             Dictionary<string, object> cluster = FindRow("cluster", "MyCluster");
@@ -384,6 +472,13 @@ namespace CitechMcp.Tests
             Assert.Equal("Primary Report Server", report["COMMENT"]);
             Assert.Equal(string.Empty, report["PFPORT"]);
 
+            Dictionary<string, object> scanner = FindScannerRow("MyComputer");
+            Assert.NotNull(scanner);
+            Assert.Equal("MyCluster", Convert.ToString(scanner["CLUSTER"]).Trim());
+            Assert.Equal("myhost.example", Convert.ToString(scanner["NETADDR"]).Trim());
+            Assert.Equal("TRUE", Convert.ToString(scanner["ALLOW_RPC"]).Trim());
+            Assert.Equal("Primary IO Server", Convert.ToString(scanner["COMMENT"]).Trim());
+
             // No Board/Port/IO Device provisioning in this ticket.
             Assert.Empty(ListRows("board"));
             Assert.Empty(ListRows("port"));
@@ -393,7 +488,7 @@ namespace CitechMcp.Tests
             Dictionary<string, string> before = HashesOf(TopologyFiles);
             Dictionary<string, object> second = DataOf(Provision(args));
             Assert.Empty(EntriesOf(second, "created"));
-            Assert.Equal(5, EntriesOf(second, "reused").Count);
+            Assert.Equal(6, EntriesOf(second, "reused").Count);
             Assert.Null(second["operation_id"]);
             AssertHashesUnchanged(before);
         }

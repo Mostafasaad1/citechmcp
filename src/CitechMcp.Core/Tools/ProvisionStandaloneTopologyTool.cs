@@ -5,8 +5,11 @@ namespace CitechMcp.Core.Tools
 {
     /// <summary>
     /// <c>provision_standalone_topology</c>: ensures one <b>Cluster</b>, one
-    /// <b>Computer</b>, and one each Alarm/Trend/Report <b>Server</b> record
-    /// (<c>&lt;Role&gt;Server1</c>, Primary) in a single all-or-nothing batch
+    /// <b>Computer</b>, one each Alarm/Trend/Report <b>Server</b> record
+    /// (<c>&lt;Role&gt;Server1</c>, Primary), and the <b>IO Server</b>
+    /// (SCANNER) record named after the Computer — the compiler requires
+    /// every <c>UNITS.SERVER</c> value in the IO-servers table (live
+    /// ticket #17 Phase P: W1037/E2100) — in a single all-or-nothing batch
     /// behind the standard write guards (one lock, one Snapshot Backup set
     /// with a shared operation_id, atomic swaps, stale .ndx removal).
     /// Identical existing rows are reused with no write to their table,
@@ -22,7 +25,7 @@ namespace CitechMcp.Core.Tools
         {
             return new ToolDefinition(
                 ToolName,
-                "Ensure standalone Topology in one Project: exactly one Cluster, one Computer, and one each Alarm/Trend/Report Server record (Primary), reusing identical existing rows and creating missing rows. "
+                "Ensure standalone Topology in one Project: exactly one Cluster, one Computer, one each Alarm/Trend/Report Server record (Primary), and the IO Server (SCANNER) record named after the Computer, reusing identical existing rows and creating missing rows. "
                 + "Arguments: project_name, cluster_name, computer_name, optional dns_name (default \"localhost\"), optional alarm_server_name/trend_server_name/report_server_name (defaults AlarmServer1/TrendServer1/ReportServer1). "
                 + "A same-key record with conflicting values fails the whole batch before any write, listing conflicts per record. Creates no Board, Port, or IO Device. "
                 + "Enforces System Project block, Studio Lockout, per-Project write lock, Snapshot Backup, atomic swap, and stale .ndx removal.",
