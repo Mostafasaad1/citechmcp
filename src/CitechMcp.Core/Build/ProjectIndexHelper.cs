@@ -54,6 +54,16 @@ namespace CitechMcp.Core.Build
             // (exit 0, index created) — the vendor DbaIndexManager key
             // for EQUIP is CLUSTER, not our NAME identity contract.
             map["equip"] = "CLUSTER";
+            // Ticket #36 evidence (2026-12-12): no installed project
+            // (17 User projects scanned, compiled projects included)
+            // ships a param.NDX companion: param.dbf is not
+            // vendor-indexed (it is read sequentially as project
+            // parameters), so no rebuild is ever requested for it. The
+            // catalog loop above would otherwise map param -> NAME
+            // (identity contains NAME); remove it so post-write stale
+            // .ndx cleanup stays a plain deletion with no spurious
+            // ReIndex.exe invocation.
+            map.Remove("param");
             return map;
         }
 
