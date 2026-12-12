@@ -1,0 +1,597 @@
+{
+  "steps": [
+    {
+      "step": "diagnose_environment",
+      "ok": true,
+      "citect_home": {
+        "path": "D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2",
+        "source": "registry",
+        "source_detail": "registry Uninstall InstallLocation (Citect SCADA 2018 R2)"
+      },
+      "user_root": {
+        "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User",
+        "source": "registry",
+        "source_detail": "citect.ini [CTEDIT] USER via registry DefaultINIPath"
+      },
+      "citect_version": "8.20.0000",
+      "studio_running": false,
+      "graphics_builder_running": false,
+      "studio_lockout_active": false,
+      "starter_projects": [
+        {
+          "name": "SA_Style_1_MultiRes",
+          "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\Starter\\SA_Style_1_MultiRes.ctz"
+        },
+        {
+          "name": "SxW_Style_1_HD1080_titlebar",
+          "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\Starter\\SxW_Style_1_HD1080_titlebar.ctz"
+        },
+        {
+          "name": "SxW_Style_1_HD768_titlebar",
+          "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\Starter\\SxW_Style_1_HD768_titlebar.ctz"
+        },
+        {
+          "name": "Tab_Style_1_HD1080_titlebar",
+          "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\Starter\\Tab_Style_1_HD1080_titlebar.ctz"
+        },
+        {
+          "name": "Tab_Style_1_SXGA_titlebar",
+          "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\Starter\\Tab_Style_1_SXGA_titlebar.ctz"
+        },
+        {
+          "name": "Tab_Style_1_WUXGA_titlebar",
+          "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\Starter\\Tab_Style_1_WUXGA_titlebar.ctz"
+        },
+        {
+          "name": "Tab_Style_1_XGA_titlebar",
+          "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\Starter\\Tab_Style_1_XGA_titlebar.ctz"
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "step": "list_projects",
+      "ok": true,
+      "project_count": 14,
+      "chosen_project_name": "ValveDemoLive"
+    },
+    {
+      "step": "create_project",
+      "ok": true,
+      "data_keys": [
+        "backups",
+        "directory",
+        "includes",
+        "operation_id",
+        "path",
+        "project_name",
+        "registry_file",
+        "registry_row",
+        "starter_kind",
+        "starter_name",
+        "starter_path"
+      ]
+    },
+    {
+      "step": "provision_standalone_topology",
+      "ok": true,
+      "summary": "{\"project_name\": \"ValveDemoLive\", \"cluster_name\": \"Cluster1\", \"computer_name\": \"ValveComputer\", \"dns_name\": \"localhost\", \"alarm_server_name\": \"AlarmServer1\", \"trend_server_name\": \"TrendServer1\", \"report_server_name\": \"ReportServer1\", \"io_server_name\": \"ValveComputer\", \"cluster\": {\"name\": \"Cluster1\", \"action\": \"reused\"}, \"computer\": {\"name\": \"ValveComputer\", \"dns_name\": \"localhost\", \"action\": \"created\"}, \"io_server\": {\"name\": \"ValveComputer\", \"action\": \"created\"}, \"created\": [{\"table\": \"computer\", \"dbf_file\": \"computer.DBF\", \"key\": {\"NAME\": \"ValveComputer\"}}, {\"table\": \"io_server\", \"dbf_file\": \"scanner.DBF\", \"key\": {\"NAME\": \"ValveComputer\"}}], \"reused\": [{\"table\": \"cluster\", \"dbf_file\": \"cluster.DBF\", \"key\": {\"NAME\": \"Cluster1\"}}, {\"table\": \"alarm_server\", \"dbf_file\": \"almsrv.DBF\", \"key\": {\"NAME\": \"AlarmServer1\"}}, {\"table\": \"trend_server\", \"dbf_file\": \"trnsrv.DBF\", \"key\": {\"NAME\": \"Trend...<truncated>"
+    },
+    {
+      "step": "provision_io_device",
+      "ok": true,
+      "summary": "{\"project_name\": \"ValveDemoLive\", \"preset\": \"modbus_tcp\", \"io_device_name\": \"ValvePlc\", \"computer_name\": \"ValveComputer\", \"server\": \"ValveComputer\", \"board\": \"ValveBoard\", \"board_name\": \"ValveBoard\", \"port\": \"ValvePort\", \"port_name\": \"ValvePort\", \"number\": \"3\", \"io_device\": {\"name\": \"ValvePlc\", \"number\": \"3\", \"server\": \"ValveComputer\", \"computer\": \"ValveComputer\", \"port\": \"ValvePort\", \"board\": \"ValveBoard\", \"key\": {\"SERVER\": \"ValveComputer\", \"NAME\": \"ValvePlc\"}}, \"created\": [{\"table\": \"board\", \"dbf_file\": \"boards.DBF\", \"key\": {\"SERVER\": \"ValveComputer\", \"NAME\": \"ValveBoard\"}}, {\"table\": \"port\", \"dbf_file\": \"ports.DBF\", \"key\": {\"SERVER\": \"ValveComputer\", \"NAME\": \"ValvePort\"}}, {\"table\": \"io_device\", \"dbf_file\": \"units.DBF\", \"key\": {\"SERVER\": \"ValveComputer\", \"NAME\": \"ValvePlc\"}}], \"reused\": [], \"operation_id\": \"34f8df63afbc469d9ddc2b12ee739699\", \"backups\": [\"C:\\\\Users\\\\DELL\\\\AppData\\\\Loca...<truncated>"
+    },
+    {
+      "step": "bulk_upsert_equipment",
+      "ok": true,
+      "summary": "{\"project_name\": \"ValveDemoLive\", \"table\": \"equipment\", \"dbf_file\": \"equip.DBF\", \"operation_id\": \"d271ee1b1a6145b38b64be750eeec1aa\", \"created\": [\"Plant\", \"Plant.Line1\", \"Plant.Line1.Valve01\"], \"updated\": [], \"created_count\": 3, \"updated_count\": 0, \"backups\": [\"C:\\\\Users\\\\DELL\\\\AppData\\\\Local\\\\CitechMcp\\\\backups\\\\ValveDemoLive\\\\equip.DBF.20261212-101007237.d271ee1b.bak\"]}"
+    },
+    {
+      "step": "bulk_upsert_variable_tags",
+      "ok": true,
+      "summary": "{\"project_name\": \"ValveDemoLive\", \"table\": \"variable_tags\", \"dbf_file\": \"variable.DBF\", \"operation_id\": \"a9ee26ed4f134a8a8e5deb3879100390\", \"created\": [\"Bool_ValveOpen\", \"Real_TempC\", \"Real_FlowRate\"], \"updated\": [], \"created_count\": 3, \"updated_count\": 0, \"backups\": [\"C:\\\\Users\\\\DELL\\\\AppData\\\\Local\\\\CitechMcp\\\\backups\\\\ValveDemoLive\\\\variable.DBF.20261212-101007517.a9ee26ed.bak\"]}"
+    },
+    {
+      "step": "bulk_upsert_variable_tags(trash)",
+      "ok": true,
+      "summary": "{\"project_name\": \"ValveDemoLive\", \"table\": \"variable_tags\", \"dbf_file\": \"variable.DBF\", \"operation_id\": \"68a483444fc74967a3bc6d7863ad17fc\", \"created\": [\"Trash_TmpTag\"], \"updated\": [], \"created_count\": 1, \"updated_count\": 0, \"backups\": [\"C:\\\\Users\\\\DELL\\\\AppData\\\\Local\\\\CitechMcp\\\\backups\\\\ValveDemoLive\\\\variable.DBF.20261212-101007704.68a48344.bak\"]}"
+    },
+    {
+      "step": "delete_variable_tags",
+      "ok": true,
+      "summary": "{\"project_name\": \"ValveDemoLive\", \"table\": \"variable_tags\", \"dbf_file\": \"variable.DBF\", \"operation_id\": \"6e667254079f4bfa98a07345aaa98ead\", \"deleted\": [\"Trash_TmpTag\"], \"deleted_count\": 1, \"backups\": [\"C:\\\\Users\\\\DELL\\\\AppData\\\\Local\\\\CitechMcp\\\\backups\\\\ValveDemoLive\\\\variable.DBF.20261212-101008008.6e667254.bak\"]}"
+    },
+    {
+      "step": "pack_project",
+      "ok": true,
+      "removed_records": 1,
+      "removed_indexes": 1,
+      "indexes_rebuilt": [
+        "almsrv.NDX",
+        "cluster.NDX",
+        "pages.NDX",
+        "repsrv.NDX",
+        "trnsrv.NDX",
+        "variable.NDX"
+      ],
+      "packed_files": [
+        "accums.DBF",
+        "activex.DBF",
+        "advalm.DBF",
+        "almmodes.DBF",
+        "almprior.DBF",
+        "almresp.DBF",
+        "almsrv.DBF",
+        "anaalm.DBF",
+        "argana.DBF",
+        "argdig.DBF",
+        "boards.DBF",
+        "category.DBF",
+        "changes.DBF",
+        "cluster.DBF",
+        "computer.DBF",
+        "contype.DBF",
+        "custfile.DBF",
+        "devices.DBF",
+        "digalm.DBF",
+        "drvtype.DBF",
+        "English.DBF",
+        "eqcache.DBF",
+        "eqparam.DBF",
+        "eqref.DBF",
+        "eqstate.DBF",
+        "eqtype.DBF",
+        "equip.DBF",
+        "errlog.DBF",
+        "events.DBF",
+        "EWSSrv.DBF",
+        "fcgpage.DBF",
+        "fonts.DBF",
+        "groups.DBF",
+        "hardalm.DBF",
+        "hresalm.DBF",
+        "include.DBF",
+        "keyboard.DBF",
+        "keys.DBF",
+        "labels.DBF",
+        "lang.DBF",
+        "library.DBF",
+        "locvar.DBF",
+        "modems.DBF",
+        "netaddr.DBF",
+        "oid.DBF",
+        "OPCSrv.DBF",
+        "pagemenu.DBF",
+        "pages.DBF",
+        "param.DBF",
+        "pgadv.DBF",
+        "pgalmind.DBF",
+        "pgansym.DBF",
+        "pgbar.DBF",
+        "pgbutton.DBF",
+        "pgcol.DBF",
+        "pgdynobj.DBF",
+        "pgkey.DBF",
+        "pglang.DBF",
+        "pglibobj.DBF",
+        "pgnum.DBF",
+        "pgsizmve.DBF",
+        "pgslider.DBF",
+        "pgstr.DBF",
+        "pgsym.DBF",
+        "pgtext.DBF",
+        "pgtouch.DBF",
+        "pgtrend.DBF",
+        "pgVertex.DBF",
+        "ports.DBF",
+        "profile.DBF",
+        "protdir.DBF",
+        "remap.DBF",
+        "reports.DBF",
+        "repsrv.DBF",
+        "roles.DBF",
+        "scanner.DBF",
+        "scrprfl.DBF",
+        "spc.DBF",
+        "SYMBOL.DBF",
+        "trend.DBF",
+        "trnsrv.DBF",
+        "tsana.DBF",
+        "tsdig.DBF",
+        "units.DBF",
+        "users.DBF",
+        "variable.DBF"
+      ],
+      "warnings": []
+    },
+    {
+      "step": "query_variable_tags(trash,include_deleted)",
+      "ok": true,
+      "total_count": 0,
+      "rows": []
+    },
+    {
+      "step": "query_variable_tags(all)",
+      "ok": true,
+      "total_count": 3
+    },
+    {
+      "step": "create_graphics_page(tab_style_1)",
+      "ok": true,
+      "summary": "{\"project_name\": \"ValveDemoLive\", \"page_name\": \"ValveDemo\", \"name\": \"ValveDemo\", \"source_project\": \"ValveDemoLive\", \"template_name\": \"tab_style_1\", \"template\": {\"name\": \"tab_style_1\", \"style\": \"tab_style_1\", \"template\": null, \"source_project\": \"Tab_Style_Include\"}, \"operation_id\": \"e689b3a2e56e48ebbdf96a9acea5864f\", \"backups\": [\"C:\\\\Users\\\\DELL\\\\AppData\\\\Local\\\\CitechMcp\\\\backups\\\\ValveDemoLive\\\\pages.DBF.20261212-101012805.e689b3a2.bak\"], \"has_file\": true, \"has_pages_row\": true, \"verified_via\": \"filesystem\"}"
+    },
+    {
+      "step": "mutate_graphics_page(placements)",
+      "ok": true,
+      "applied": [
+        {
+          "operation_index": 0,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 4,
+          "animation_number": 4,
+          "ans": [
+            4
+          ],
+          "object_type": "SquareV3"
+        },
+        {
+          "operation_index": 1,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 5,
+          "animation_number": 5,
+          "ans": [
+            5
+          ],
+          "object_type": "CircleV2"
+        },
+        {
+          "operation_index": 2,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 6,
+          "animation_number": 6,
+          "ans": [
+            6
+          ],
+          "object_type": "Text"
+        },
+        {
+          "operation_index": 3,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 7,
+          "animation_number": 7,
+          "ans": [
+            7
+          ],
+          "object_type": "Text"
+        },
+        {
+          "operation_index": 4,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 8,
+          "animation_number": 8,
+          "ans": [
+            8
+          ],
+          "object_type": "Text"
+        },
+        {
+          "operation_index": 5,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 9,
+          "animation_number": 9,
+          "ans": [
+            9
+          ],
+          "object_type": "Text"
+        },
+        {
+          "operation_index": 6,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 10,
+          "animation_number": 10,
+          "ans": [
+            10
+          ],
+          "object_type": "Text"
+        },
+        {
+          "operation_index": 7,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 11,
+          "animation_number": 11,
+          "ans": [
+            11
+          ],
+          "object_type": "Text"
+        }
+      ],
+      "saved": true,
+      "warnings": []
+    },
+    {
+      "step": "mutate_graphics_page(set_properties)",
+      "ok": true,
+      "applied": [
+        {
+          "operation_index": 0,
+          "kind": "set_properties",
+          "operation": "set_properties",
+          "an": 4,
+          "animation_number": 4,
+          "ans": [
+            4
+          ],
+          "object_type": "SquareV3"
+        },
+        {
+          "operation_index": 1,
+          "kind": "set_properties",
+          "operation": "set_properties",
+          "an": 5,
+          "animation_number": 5,
+          "ans": [
+            5
+          ],
+          "object_type": "CircleV2"
+        },
+        {
+          "operation_index": 2,
+          "kind": "set_properties",
+          "operation": "set_properties",
+          "an": 9,
+          "animation_number": 9,
+          "ans": [
+            9
+          ],
+          "object_type": "Text"
+        },
+        {
+          "operation_index": 3,
+          "kind": "set_properties",
+          "operation": "set_properties",
+          "an": 10,
+          "animation_number": 10,
+          "ans": [
+            10
+          ],
+          "object_type": "Text"
+        },
+        {
+          "operation_index": 4,
+          "kind": "set_properties",
+          "operation": "set_properties",
+          "an": 11,
+          "animation_number": 11,
+          "ans": [
+            11
+          ],
+          "object_type": "Text"
+        }
+      ],
+      "saved": true,
+      "warnings": []
+    },
+    {
+      "step": "inspect_graphics_page",
+      "ok": true,
+      "object_count": 8,
+      "objects": [
+        {
+          "an": 4,
+          "animation_number": 4,
+          "object_type": "SquareV3",
+          "class": "SquareV3"
+        },
+        {
+          "an": 5,
+          "animation_number": 5,
+          "object_type": "CircleV2",
+          "class": "CircleV2"
+        },
+        {
+          "an": 6,
+          "animation_number": 6,
+          "object_type": "Text",
+          "class": "Text"
+        },
+        {
+          "an": 7,
+          "animation_number": 7,
+          "object_type": "Text",
+          "class": "Text"
+        },
+        {
+          "an": 8,
+          "animation_number": 8,
+          "object_type": "Text",
+          "class": "Text"
+        },
+        {
+          "an": 9,
+          "animation_number": 9,
+          "object_type": "Text",
+          "class": "Text"
+        },
+        {
+          "an": 10,
+          "animation_number": 10,
+          "object_type": "Text",
+          "class": "Text"
+        },
+        {
+          "an": 11,
+          "animation_number": 11,
+          "object_type": "Text",
+          "class": "Text"
+        }
+      ],
+      "page": {
+        "page_name": "ValveDemo",
+        "source_project": null,
+        "has_file": null,
+        "has_pages_row": null,
+        "template": null,
+        "title": null
+      }
+    },
+    {
+      "step": "preview_graphics_page",
+      "ok": true,
+      "capture_source": "com_thumbnail",
+      "mime_type": "image/bmp",
+      "width": 200,
+      "height": 110,
+      "source_project": "ValveDemoLive",
+      "page_name": "ValveDemo",
+      "image_block_present": true
+    },
+    {
+      "step": "compile_project(attempt1)",
+      "ok": true,
+      "success": true,
+      "diagnostic_count": 0,
+      "diagnostics": [],
+      "warnings": []
+    }
+  ],
+  "project_name": "ValveDemoLive",
+  "tags_readback": [
+    {
+      "name": "Bool_ValveOpen",
+      "type": "DIGITAL",
+      "io_device": "ValvePlc",
+      "address": "00002",
+      "cluster": "Cluster1",
+      "equipment": "Plant.Line1.Valve01",
+      "item": "ValveOpen",
+      "comment": "Valve state coil 00002 (simulator coil offset 1)",
+      "raw_zero": "",
+      "raw_full": "",
+      "eng_zero": "",
+      "eng_full": "",
+      "eng_units": "",
+      "source_project": "ValveDemoLive",
+      "duplicate_in_chain": false
+    },
+    {
+      "name": "Real_FlowRate",
+      "type": "REAL",
+      "io_device": "ValvePlc",
+      "address": "40013",
+      "cluster": "Cluster1",
+      "equipment": "Plant.Line1.Valve01",
+      "item": "FlowRate",
+      "comment": "Flow float32 ABCD at 40013, follows valve",
+      "raw_zero": "",
+      "raw_full": "",
+      "eng_zero": "",
+      "eng_full": "",
+      "eng_units": "",
+      "source_project": "ValveDemoLive",
+      "duplicate_in_chain": false
+    },
+    {
+      "name": "Real_TempC",
+      "type": "REAL",
+      "io_device": "ValvePlc",
+      "address": "40011",
+      "cluster": "Cluster1",
+      "equipment": "Plant.Line1.Valve01",
+      "item": "TempC",
+      "comment": "Temperature float32 ABCD at 40011",
+      "raw_zero": "",
+      "raw_full": "",
+      "eng_zero": "",
+      "eng_full": "",
+      "eng_units": "degC",
+      "source_project": "ValveDemoLive",
+      "duplicate_in_chain": false
+    }
+  ],
+  "graphics_objects": [
+    {
+      "an": 4,
+      "animation_number": 4,
+      "object_type": "SquareV3",
+      "class": "SquareV3"
+    },
+    {
+      "an": 5,
+      "animation_number": 5,
+      "object_type": "CircleV2",
+      "class": "CircleV2"
+    },
+    {
+      "an": 6,
+      "animation_number": 6,
+      "object_type": "Text",
+      "class": "Text"
+    },
+    {
+      "an": 7,
+      "animation_number": 7,
+      "object_type": "Text",
+      "class": "Text"
+    },
+    {
+      "an": 8,
+      "animation_number": 8,
+      "object_type": "Text",
+      "class": "Text"
+    },
+    {
+      "an": 9,
+      "animation_number": 9,
+      "object_type": "Text",
+      "class": "Text"
+    },
+    {
+      "an": 10,
+      "animation_number": 10,
+      "object_type": "Text",
+      "class": "Text"
+    },
+    {
+      "an": 11,
+      "animation_number": 11,
+      "object_type": "Text",
+      "class": "Text"
+    }
+  ],
+  "preview": {
+    "capture_source": "com_thumbnail",
+    "mime_type": "image/bmp",
+    "width": 200,
+    "height": 110,
+    "source_project": "ValveDemoLive",
+    "page_name": "ValveDemo",
+    "image_block_present": true,
+    "mimeType_block": "image/bmp",
+    "data_len": 117408,
+    "status": "saved_standard_base64",
+    "bytes": 88054,
+    "magic": "424d0e00",
+    "path": "D:\\CitechMcp_project_\\examples\\valve-demo\\preview.bmp"
+  },
+  "compile_attempts": [
+    {
+      "attempt": 1,
+      "success": true,
+      "diagnostic_count": 0,
+      "diagnostics": [],
+      "raw_text": "",
+      "warnings": []
+    }
+  ],
+  "server_exit_code": 0,
+  "exit_code": 0
+}

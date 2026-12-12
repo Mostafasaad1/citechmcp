@@ -5,3 +5,5 @@ TestResults/
 *.user
 
 examples/bool-demo/*.log
+
+examples/valve-demo/*.log
