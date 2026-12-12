@@ -152,6 +152,99 @@ namespace CitechMcp.Tests
             Assert.Equal(0, _graphics.CompileCallCount);
         }
 
+        /// <summary>
+        /// ADR 0011 fake-runner integration: pack recreates the rewritten
+        /// table's deleted index AND indexes missing for known-key tables
+        /// (UNITS/EQUIP ship here without any .ndx), reporting them in
+        /// `indexes_rebuilt`; unrelated PAGE.NDX is left alone.
+        /// </summary>
+        [Fact]
+        public void Pack_WithIndexRebuilder_RebuildsRewrittenAndMissingIndexes()
+        {
+            var rebuilder = new FakeProjectIndexRebuilder();
+            _context.IndexRebuilder = rebuilder;
+
+            ToolResult result = Dispatch("pack_project", Args(Project));
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            List<object> rebuilt = Assert.IsType<List<object>>(data["indexes_rebuilt"]);
+            Assert.Contains("VARIABLE.NDX", rebuilt.Select(Convert.ToString).ToList());
+            Assert.Contains("UNITS.NDX", rebuilt.Select(Convert.ToString).ToList());
+            Assert.Equal(rebuilt.Count, Convert.ToInt32(data["indexes_rebuilt_count"]));
+            Assert.Empty(result.Warnings);
+
+            // Requests cover rewritten VARIABLE plus missing-index UNITS
+            // and equip, each on its NAME key column.
+            Assert.Equal(3, rebuilder.Requests.Count);
+            Assert.Contains(rebuilder.Requests, r => r.DbfFileName == "VARIABLE.DBF" && r.KeyColumn == "NAME");
+            Assert.Contains(rebuilder.Requests, r => r.DbfFileName == "UNITS.DBF" && r.KeyColumn == "NAME");
+            // EQUIP vendor key is CLUSTER (Phase N probe: NAME exits 9).
+            Assert.Contains(rebuilder.Requests, r => r.DbfFileName == "equip.dbf" && r.KeyColumn == "CLUSTER");
+
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "VARIABLE.NDX")));
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "UNITS.NDX")));
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "PAGE.NDX")));
+        }
+
+        /// <summary>
+        /// ADR 0011 failure path: a per-table rebuild failure keeps pack
+        /// successful (ok:true), reports indexes_rebuilt without the
+        /// failed table, and carries a warning (compile will surface any
+        /// still-missing index structurally as F4019).
+        /// </summary>
+        [Fact]
+        public void Pack_RebuilderTableFailure_StillSucceedsWithWarning()
+        {
+            var rebuilder = new FakeProjectIndexRebuilder();
+            rebuilder.FailForDbfFiles.Add("VARIABLE.DBF");
+            _context.IndexRebuilder = rebuilder;
+
+            ToolResult result = Dispatch("pack_project", Args(Project));
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            List<object> rebuilt = Assert.IsType<List<object>>(data["indexes_rebuilt"]);
+            Assert.DoesNotContain("VARIABLE.NDX", rebuilt.Select(Convert.ToString).ToList());
+            Assert.Contains(result.Warnings, w => w.Contains("Index rebuild failed for 'VARIABLE.DBF'"));
+            Assert.False(File.Exists(Path.Combine(_projectDirectory, "VARIABLE.NDX")));
+        }
+
+        /// <summary>
+        /// ADR 0011 missing-exe path: every rebuild fails, pack still
+        /// returns ok:true with indexes_rebuilt empty and warnings.
+        /// </summary>
+        [Fact]
+        public void Pack_RebuilderMissingExe_StillSucceedsWithWarnings()
+        {
+            var rebuilder = new FakeProjectIndexRebuilder { SimulateMissingExe = true };
+            _context.IndexRebuilder = rebuilder;
+
+            ToolResult result = Dispatch("pack_project", Args(Project));
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(0, Convert.ToInt32(data["indexes_rebuilt_count"]));
+            Assert.NotEmpty(result.Warnings);
+            Assert.Contains(result.Warnings, w => w.Contains("ReIndex.exe not found"));
+            Assert.False(File.Exists(Path.Combine(_projectDirectory, "UNITS.NDX")));
+        }
+
+        [Fact]
+        public void Compile_PackFirstTrue_ManifestIncludesIndexesRebuilt()
+        {
+            var rebuilder = new FakeProjectIndexRebuilder();
+            _context.IndexRebuilder = rebuilder;
+
+            ToolResult result = Dispatch("compile_project", Args(Project, packFirst: true));
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            Assert.True(Convert.ToInt32(data["indexes_rebuilt_count"]) >= 1);
+            Assert.Contains("VARIABLE.NDX",
+                Assert.IsType<List<object>>(data["indexes_rebuilt"]).Select(Convert.ToString).ToList());
+        }
+
         [Fact]
         public void Pack_SystemProject_BlockedBeforeAnyBridgeCall()
         {

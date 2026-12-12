@@ -418,8 +418,20 @@ namespace CitechMcp.Tests
                 "Live native pack (DBF lane): operation_id=" + Convert.ToString(packData["operation_id"])
                 + ", removed_records=" + removedRecords
                 + ", removed_indexes=" + Convert.ToInt32(packData["removed_indexes"])
+                + ", indexes_rebuilt=[" + string.Join(", ",
+                    ((List<object>)packData["indexes_rebuilt"]).Select(Convert.ToString).ToArray()) + "]"
+                + ", warnings=[" + string.Join(" ;; ", pack.Warnings.ToArray()) + "]"
                 + ", backups=" + ((List<object>)packData["backups"]).Count + ".");
             Assert.True(removedRecords >= 1, "Native pack must remove at least the deleted tag row.");
+
+            // Phase N (ADR 0011): vendor ReIndex rebuilds VARIABLE.NDX
+            // (deleted by the tag upsert) as part of pack.
+            Assert.True(_fixture.HasVariableNdx(),
+                "VARIABLE.NDX must exist again after pack (ReIndex rebuild). Inventory: "
+                + _fixture.DescribeProjectNdxInventory());
+            _output.WriteLine(
+                "Live native pack (DBF lane): VARIABLE.NDX rebuilt; inventory: "
+                + _fixture.DescribeProjectNdxInventory() + ".");
 
             RawTagCount afterPack = _fixture.RawTagCounts(DeletedTag);
             Assert.Equal(0, afterPack.Total);
@@ -890,222 +902,88 @@ namespace CitechMcp.Tests
             bool variableNdxPresent = _fixture.HasVariableNdx();
             _output.WriteLine(
                 "Clean compile precondition: VARIABLE.NDX present=" + variableNdxPresent + ".");
+
+            // Phase N (ADR 0011): pack above rebuilt missing indexes via
+            // vendor ReIndex, so the compiler must no longer stop at
+            // F4019 (missing index) or F4002 (missing chain file).
+            // Phase M runs proved those were the only blockers in the G3
+            // chain (W1037 warning only => success=true); the G4 chain
+            // additionally reports pre-existing fixture-chain artifacts
+            // (E2021 duplicates, E2078 Example cluster) unrelated to
+            // indexes. Assertions: VARIABLE.NDX present, Errlog mtime
+            // advanced, NO F4019/F4002 rows, success consistent with
+            // blocking-severity presence. Full set = induced baseline.
+            Assert.True(variableNdxPresent,
+                "VARIABLE.NDX must have been rebuilt by pack (ADR 0011) before clean compile. Inventory: "
+                + _fixture.DescribeProjectNdxInventory());
+            AssertMtimeAdvanced(cleanErrlogBefore, cleanErrlogAfter, "clean compile");
+            Assert.DoesNotContain(cleanDiagnostics, row =>
+                string.Equals(CodeOf(row), "F4019", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(CodeOf(row), "F4002", StringComparison.OrdinalIgnoreCase));
+            bool cleanAnyBlocking = cleanDiagnostics.Any(HasBlockingSeverity);
+            Assert.Equal(!cleanAnyBlocking, (bool)compileOkData["success"]);
             if ((bool)compileOkData["success"])
             {
-                Assert.DoesNotContain(cleanDiagnostics, row => HasBlockingSeverity(row));
-                _output.WriteLine("Live clean compile: success=true on first compile.");
+                _output.WriteLine("Live clean compile: success=true (no blocking diagnostics).");
             }
             else
             {
-                ToolResult compileRetry = _fixture.Call("compile_project", Args(
-                    "project_name", ProjectName, "pack_first", false));
-                Dictionary<string, object> retryData = _fixture.RequireBuilderOk(compileRetry, "compile_project(clean-retry)");
-                List<object> retryDiagnostics = Assert.IsType<List<object>>(retryData["diagnostics"]);
                 _output.WriteLine(
-                    "Live clean compile #2: success=" + (bool)retryData["success"]
-                    + ", diagnostics: " + DescribeDiagnosticRows(retryDiagnostics)
-                    + ", raw_head='" + Head(Convert.ToString(retryData["raw_text"]) ?? string.Empty, 400) + "'.");
-                _output.WriteLine("NDX inventory after clean compile #2: " + _fixture.DescribeProjectNdxInventory() + ".");
+                    "CLEAN-COMPILE-CHAIN-ARTIFACTS: indexes rebuilt (no F4019/F4002) but blocking "
+                    + "diagnostics remain from the fixture include chain (codes: "
+                    + string.Join(", ", cleanDiagnostics.Select(CodeOf).Distinct(StringComparer.OrdinalIgnoreCase).ToArray())
+                    + "). See diagnostics excerpt above.");
+            }
 
-                if (variableNdxPresent)
-                {
-                    Assert.True((bool)retryData["success"],
-                        "Clean compile must succeed by the second attempt when indexes exist. "
-                        + "Compile #1 diagnostics: " + DescribeDiagnosticRows(cleanDiagnostics)
-                        + ". Compile #2 diagnostics: " + DescribeDiagnosticRows(retryDiagnostics) + ".");
-                    Assert.DoesNotContain(retryDiagnostics, row => HasBlockingSeverity(row));
-                }
-                else
-                {
-                    Assert.False((bool)retryData["success"],
-                        "Without VARIABLE.NDX the compiler must stay blocked at F4019 (no rebuild).");
-                    Assert.Contains(cleanDiagnostics, row =>
-                        string.Equals(CodeOf(row), "F4019", StringComparison.OrdinalIgnoreCase));
-                    Assert.Contains(retryDiagnostics, row =>
-                        string.Equals(CodeOf(row), "F4019", StringComparison.OrdinalIgnoreCase));
-                    _output.WriteLine(
-                        "CLEAN-SUCCESS-BLOCKED: Errlog lane correctly surfaces F4019 (missing VARIABLE.NDX, "
-                        + "deleted by ADR 0003 writes, never rebuilt by Studio/CtCmp32 in-session). "
-                        + "Clean compile success=true remains unproved pending an index-rebuild lane.");
-                }
+            var cleanBaselineKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (object row in cleanDiagnostics)
+            {
+                cleanBaselineKeys.Add(DiagnosticKeyOf(row));
             }
 
             // --- Induced compile error -> structured diagnostics ---
-            // Resident Builder compiles from in-memory project state and
-            // ignores external DBF appends (Phase K run 8: clean success
-            // despite the bad row; run 10 restart relaunch hit a
-            // nondeterministic Remove-Project modal). Use a FRESH
-            // session instead: dispose this session's launches, build a
-            // new G3 fixture, append the bad row BEFORE Studio launch so
-            // Builder reads it at open. Phase M-revised: the bridge now
-            // waits for CtCmp32 exit and Errlog.dbf diagnostics merge, so
-            // the induced row must surface as structured diagnostics.
-            _fixture.Dispose();
-            var induced = new LiveFixture(_output, RegistryVariant.MinimalAlignedG3);
-            _fixture = induced;
-            induced.RunDbfSideSequence();
-            if (huntGenie != null)
-            {
-                induced.HuntStem = huntLibrary;
-                induced.HuntSourceProject = huntSourceProject;
-                induced.PreferredGenieName = huntGenie;
-                induced.PreferredLibraryHint = huntLibrary;
-            }
-
-            induced.AppendBadTagRowViaEngine();
-            Assert.True(
-                induced.AttemptStudioVariant(),
-                "Induced-session G3 variant was not accepted (see variant outcome above).");
-            Assert.True(
-                induced.LaunchPairedBuilderAndPoll(),
-                "Induced-session paired launch did not verify. Paired: " + induced.PairedDiagnostic);
-
-            // Phase M hypothesis (same as relaunch): acknowledge Studio's
-            // "Unable to Refresh Tags" prompt on our own launched Studio
-            // so any index-rebuild step can proceed before compiling.
-            int inducedRefreshDismissed = 0;
-            for (int i = 0; i < 4; i++)
-            {
-                inducedRefreshDismissed += induced.DismissUnableToRefreshDialogs();
-                Thread.Sleep(500);
-            }
-
-            _output.WriteLine(
-                "Induced session: dismissed " + inducedRefreshDismissed
-                + " Unable to Refresh Tags dialog(s); NDX inventory: "
-                + induced.DescribeProjectNdxInventory() + ".");
-
-            DateTime? inducedErrlogBefore = induced.ErrlogLastWriteUtc();
-            ToolResult compileBad = induced.Call("compile_project", Args(
+            // Phase N (ADR 0011): SAME relaunched session. Baseline =
+            // clean-compile diagnostics captured above (indexes rebuilt
+            // by pack). Append the bad UNIT/TYPE rows raw via the Core
+            // engine into THIS temp project WITHOUT deleting the rebuilt
+            // VARIABLE.NDX, compile again, and require NEW diagnostics
+            // referencing the induced rows (set comparison vs baseline —
+            // baseline-only failure proves nothing; Phase M run-10 guard).
+            _fixture.AppendBadTagRowViaEngine(removeVariableNdx: false);
+            _output.WriteLine("NDX inventory after induced append: " + _fixture.DescribeProjectNdxInventory() + ".");
+            DateTime? inducedErrlogBefore = _fixture.ErrlogLastWriteUtc();
+            ToolResult compileBad = _fixture.Call("compile_project", Args(
                 "project_name", ProjectName, "pack_first", false));
             Dictionary<string, object> compileBadData = _fixture.RequireBuilderOk(compileBad, "compile_project(induced-unit-row)");
-            DateTime? inducedErrlogAfter = induced.ErrlogLastWriteUtc();
-            bool unitRejected = CompileRejectedWithInducedReference(compileBadData, "induced-unit-row");
+            DateTime? inducedErrlogAfter = _fixture.ErrlogLastWriteUtc();
+            List<object> inducedDiagnostics = Assert.IsType<List<object>>(compileBadData["diagnostics"]);
+            List<object> newDiagnostics = inducedDiagnostics
+                .Where(row => !cleanBaselineKeys.Contains(DiagnosticKeyOf(row)))
+                .ToList();
             _output.WriteLine(
-                "Live induced compile (UNIT row): success=" + (bool)compileBadData["success"]
-                + ", rejected-as-induced=" + unitRejected
-                + ", errlogMtime " + FormatMtime(inducedErrlogBefore) + " -> " + FormatMtime(inducedErrlogAfter) + ".");
-            _output.WriteLine("NDX inventory induced session: " + induced.DescribeProjectNdxInventory() + ".");
+                "Live induced compile (UNIT row, same session): success=" + (bool)compileBadData["success"]
+                + ", diagnostics=" + inducedDiagnostics.Count + ", newVsBaseline=" + newDiagnostics.Count
+                + ", errlogMtime " + FormatMtime(inducedErrlogBefore) + " -> " + FormatMtime(inducedErrlogAfter) + "."
+                + " new_rows: " + DescribeDiagnosticRows(newDiagnostics) + ".");
+            AssertMtimeAdvanced(inducedErrlogBefore, inducedErrlogAfter, "induced-unit-row compile");
 
-            if (!unitRejected)
+            bool inducedReference = newDiagnostics.Any(row =>
             {
-                // Same vendor index-rebuild possibility as the clean lane:
-                // compile #1 may stop at F4019 before UNIT validation.
-                // One retry, logged verbatim, before the next class.
-                ToolResult compileBadRetry = induced.Call("compile_project", Args(
-                    "project_name", ProjectName, "pack_first", false));
-                Dictionary<string, object> compileBadRetryData = _fixture.RequireBuilderOk(compileBadRetry, "compile_project(induced-unit-row-retry)");
-                bool retryRejected = CompileRejectedWithInducedReference(compileBadRetryData, "induced-unit-row-retry");
-                _output.WriteLine(
-                    "Live induced compile (UNIT row retry): success=" + (bool)compileBadRetryData["success"]
-                    + ", rejected-as-induced=" + retryRejected + ".");
-                _output.WriteLine("NDX inventory induced session after retry: " + induced.DescribeProjectNdxInventory() + ".");
-                if (retryRejected)
-                {
-                    unitRejected = true;
-                    compileBadData = compileBadRetryData;
-                    inducedErrlogAfter = induced.ErrlogLastWriteUtc();
-                }
-            }
-
-            string rejectedClass = unitRejected ? "bad-unit-row" : null;
-            if (!unitRejected)
-            {
-                // ONE more evidenced class, same session: invalid display
-                // expression "(((" via set_properties on a number object.
-                _output.WriteLine(
-                    "Induced UNIT-row compile still clean; trying invalid-display-expression class in the same induced session.");
-                string created = induced.CreateDisposablePageViaCombo("HuntA");
-                Assert.True(created.StartsWith("SAVED", StringComparison.Ordinal),
-                    "HuntA disposable page create failed: " + created);
-                ToolResult placeNumber = induced.Call("mutate_graphics_page", Args(
-                    "project_name", ProjectName,
-                    "page_name", "HuntA",
-                    "operations", new List<object>
-                    {
-                        Op("kind", "place_primitive", "primitive_type", "number_display", "x", 15, "y", 25)
-                    }));
-                Dictionary<string, object> placeData = induced.RequireBuilderOk(placeNumber, "mutate(HuntA place number)");
-                int numberAn = Convert.ToInt32(Rows(placeData["applied"])[0]["an"]);
-                ToolResult setBadExpr = induced.Call("mutate_graphics_page", Args(
-                    "project_name", ProjectName,
-                    "page_name", "HuntA",
-                    "operations", new List<object>
-                    {
-                        Op("kind", "set_properties", "an", numberAn,
-                            "properties", new Dictionary<string, object> { { "display_value", "(((" } })
-                    }));
-                _output.WriteLine(
-                    "HuntA set_properties display_value='(((': ok=" + setBadExpr.Ok
-                    + (setBadExpr.Ok ? string.Empty
-                        : " code=" + setBadExpr.Error.WireCode + " message=" + setBadExpr.Error.Message) + ".");
-
-                DateTime? huntErrlogBefore = induced.ErrlogLastWriteUtc();
-                ToolResult compileHunt = induced.Call("compile_project", Args(
-                    "project_name", ProjectName, "pack_first", false));
-                Dictionary<string, object> compileHuntData = induced.RequireBuilderOk(compileHunt, "compile_project(invalid-display-expression)");
-                DateTime? huntErrlogAfter = induced.ErrlogLastWriteUtc();
-                bool huntRejected = CompileRejected(compileHuntData);
-                // Phase M honesty guard (run-10 evidence): the baseline
-                // UNIT-row compile already fails with W1037+F4019, so
-                // success=false alone proves nothing about "(((". The
-                // class counts as rejected only if diagnostics contain a
-                // genuinely new signal (HuntA / "(((" reference or a code
-                // outside the baseline set); identical baseline output
-                // falls through to the INDUCED-BLOCKED verdict below.
-                var baselineCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (object row in Assert.IsType<List<object>>(compileBadData["diagnostics"]))
-                {
-                    baselineCodes.Add(CodeOf(row));
-                }
-
-                List<object> huntDiagnostics = Assert.IsType<List<object>>(compileHuntData["diagnostics"]);
-                string huntRaw = Convert.ToString(compileHuntData["raw_text"]) ?? string.Empty;
-                bool huntNewSignal = huntRaw.Contains("HuntA") || huntRaw.Contains("(((")
-                    || huntDiagnostics.Any(row => !baselineCodes.Contains(CodeOf(row)));
-                _output.WriteLine(
-                    "Live induced compile (display-expression): success=" + (bool)compileHuntData["success"]
-                    + ", rejected=" + huntRejected + ", newSignalVsBaseline=" + huntNewSignal
-                    + ", errlogMtime " + FormatMtime(huntErrlogBefore) + " -> " + FormatMtime(huntErrlogAfter) + ".");
-                if (huntRejected && huntNewSignal)
-                {
-                    rejectedClass = "invalid-display-expression";
-                    AssertMtimeAdvanced(huntErrlogBefore, huntErrlogAfter, "invalid-display-expression compile");
-                }
-            }
-            else
-            {
-                AssertMtimeAdvanced(inducedErrlogBefore, inducedErrlogAfter, "induced-unit-row compile");
-            }
-
-            if (rejectedClass != null)
-            {
-                _output.WriteLine("Induced compile rejected by class: " + rejectedClass + ".");
-            }
-            else
-            {
-                // Phase M honesty verdict: with VARIABLE.NDX absent the
-                // compiler stops at the F4019 index fatal before UNIT /
-                // display-expression validation, so neither induced class
-                // is reachable in this fixture state (run 8 evidence).
-                // Assert the Errlog lane itself surfaced structured
-                // diagnostics + advanced mtime, and record the induced
-                // lane BLOCKED (ticket boxes stay unticked) rather than
-                // counting F4019 as induced evidence.
-                bool inducedVariableNdxPresent = induced.HasVariableNdx();
-                List<object> blockedDiagnostics = Assert.IsType<List<object>>(compileBadData["diagnostics"]);
-                _output.WriteLine(
-                    "INDUCED-BLOCKED: no induced class rejected; VARIABLE.NDX present="
-                    + inducedVariableNdxPresent
-                    + "; unit-row diagnostics: " + DescribeDiagnosticRows(blockedDiagnostics) + ".");
-                Assert.True(blockedDiagnostics.Count > 0,
-                    "Induced lane must at least surface structured Errlog diagnostics. Unit-row data: "
-                    + DescribeCompileData(compileBadData) + ".");
-                Assert.False(inducedVariableNdxPresent,
-                    "Induced classes cleaned for a non-index reason — unexpected; investigate. Unit-row data: "
-                    + DescribeCompileData(compileBadData) + ".");
-                AssertMtimeAdvanced(inducedErrlogBefore, inducedErrlogAfter, "induced-unit-row compile (index-blocked evidence)");
-            }
+                var dict = row as Dictionary<string, object>;
+                string text = dict == null
+                    ? Convert.ToString(row)
+                    : string.Join("|", dict.Values.Select(Convert.ToString).ToArray());
+                return text.Contains(BadUnitName) || text.Contains(BadTagName) || text.Contains("Live17BadType");
+            });
+            Assert.False((bool)compileBadData["success"],
+                "Induced compile must fail. Baseline: " + DescribeDiagnosticRows(cleanDiagnostics)
+                + ". Induced: " + DescribeDiagnosticRows(inducedDiagnostics) + ".");
+            Assert.True(inducedReference,
+                "Induced compile must add NEW diagnostics referencing the induced rows "
+                + "('" + BadUnitName + "', '" + BadTagName + "', 'Live17BadType'). "
+                + "New rows: " + DescribeDiagnosticRows(newDiagnostics)
+                + ". All induced: " + DescribeDiagnosticRows(inducedDiagnostics) + ".");
+            _output.WriteLine("Induced compile rejected by class: bad-unit-row (new diagnostics vs clean baseline).");
         }
 
         /// <summary>True when a compile data payload reports failure with structured diagnostics.</summary>
@@ -1233,6 +1111,26 @@ namespace CitechMcp.Tests
             string severity = Convert.ToString(DictValue(dict, "severity")) ?? string.Empty;
             return string.Equals(severity, "ERROR", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(severity, "FATAL", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Stable identity of a diagnostic row for baseline-vs-induced set comparison (Phase N).</summary>
+        private static string DiagnosticKeyOf(object row)
+        {
+            var dict = row as Dictionary<string, object>;
+            if (dict == null)
+            {
+                return Convert.ToString(row);
+            }
+
+            return string.Join("|", new[]
+            {
+                Convert.ToString(DictValue(dict, "code")),
+                Convert.ToString(DictValue(dict, "table")),
+                Convert.ToString(DictValue(dict, "record")),
+                Convert.ToString(DictValue(dict, "field")),
+                Convert.ToString(DictValue(dict, "message")),
+                Convert.ToString(DictValue(dict, "context"))
+            });
         }
 
         private static string CodeOf(object row)
@@ -6004,10 +5902,13 @@ namespace CitechMcp.Tests
             /// raw-append (Core DBF engine, test setup only — bypasses
             /// tool validation deliberately) a Variable Tag row whose
             /// UNIT references a nonexistent IO Device, then compile.
-            /// The stale variable.NDX is removed (temp copy only) so
-            /// Builder reads the appended row during compile.
+            /// By default the stale variable.NDX is removed (temp copy
+            /// only) so Builder reads the appended row during compile;
+            /// Phase N passes <paramref name="removeVariableNdx"/> false
+            /// to keep the pack-rebuilt index (compile must reach UNIT
+            /// validation instead of fataling F4019).
             /// </summary>
-            public void AppendBadTagRowViaEngine()
+            public void AppendBadTagRowViaEngine(bool removeVariableNdx = true)
             {
                 string path = FindVariableDbf();
                 DbfTableFile table = DbfTableFile.ReadFromFile(path);
@@ -6022,7 +5923,7 @@ namespace CitechMcp.Tests
 
                 string ndx = Directory.GetFiles(_projectDirectory)
                     .FirstOrDefault(f => string.Equals(Path.GetFileName(f), "variable.NDX", StringComparison.OrdinalIgnoreCase));
-                if (ndx != null)
+                if (removeVariableNdx && ndx != null)
                 {
                     File.Delete(ndx);
                 }

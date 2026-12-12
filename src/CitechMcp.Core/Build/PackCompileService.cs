@@ -51,6 +51,39 @@ namespace CitechMcp.Core.Build
             public List<string> Backups = new List<string>();
             public int RemovedRecords;
             public int RemovedIndexes;
+            public List<string> RebuiltIndexes = new List<string>();
+            public List<string> RebuildWarnings = new List<string>();
+        }
+
+        /// <summary>
+        /// DBF stem (lower-case) to vendor ReIndex key column (ADR 0011).
+        /// Derived from the frozen <see cref="DomainTableCatalog"/>
+        /// identity contracts (NAME where the identity contains it —
+        /// composite SERVER+NAME tables index on NAME; single-server
+        /// projects are unaffected) plus PAGES (identity NAME per the
+        /// graphics library service). Tables absent here are never
+        /// rebuild candidates.
+        /// </summary>
+        private static readonly Dictionary<string, string> IndexKeyColumns = BuildIndexKeyColumns();
+
+        private static Dictionary<string, string> BuildIndexKeyColumns()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DomainTableDefinition definition in DomainTableCatalog.All)
+            {
+                string column = definition.IdentityKeyFields.Contains("NAME")
+                    ? "NAME"
+                    : definition.IdentityKeyFields[0];
+                map[definition.DbfFileStem] = column;
+            }
+
+            map["pages"] = "NAME";
+            // Phase N live probe: vendor ReIndex rejects EQUIP on its
+            // logical identity NAME (exit 9) and accepts CLUSTER
+            // (exit 0, index created) — the vendor DbaIndexManager key
+            // for EQUIP is CLUSTER, not our NAME identity contract.
+            map["equip"] = "CLUSTER";
+            return map;
         }
 
         // ------------------------------------------------------------------
@@ -76,9 +109,11 @@ namespace CitechMcp.Core.Build
                     { "packed_count", snapshot.PackedFiles.Count },
                     { "removed_records", snapshot.RemovedRecords },
                     { "removed_indexes", snapshot.RemovedIndexes },
+                    { "indexes_rebuilt", snapshot.RebuiltIndexes.Cast<object>().ToList() },
+                    { "indexes_rebuilt_count", snapshot.RebuiltIndexes.Count },
                     { "backups", snapshot.Backups.Cast<object>().ToList() }
                 };
-                return ToolResult.Success(data);
+                return ToolResult.Success(data, snapshot.RebuildWarnings);
             }
         }
 
@@ -225,7 +260,8 @@ namespace CitechMcp.Core.Build
                     { "raw_text", rawText }
                 };
                 AddPackManifest(data, snapshot);
-                return ToolResult.Success(data);
+                return ToolResult.Success(data,
+                    snapshot != null ? snapshot.RebuildWarnings : null);
             }
         }
 
@@ -301,7 +337,94 @@ namespace CitechMcp.Core.Build
                 snapshot.RemovedIndexes++;
             }
 
+            RebuildMissingIndexes(projectName, projectDirectory, parsedTables, rewrittenStems, snapshot);
             return snapshot;
+        }
+
+        /// <summary>
+        /// ADR 0011: after compaction, recreate `.ndx` indexes via the
+        /// injected vendor rebuilder for (a) tables rewritten by this
+        /// pack whose stale index was just removed and (b) known-key
+        /// tables whose index is missing for any reason (earlier Core
+        /// writes delete stale indexes per ADR 0003 — e.g. VARIABLE.NDX
+        /// after a tag upsert). The vendor tool's unit of work is one
+        /// file + key column (live-proved Phase N), so the candidate set
+        /// is computed here and executed through the seam. Failures are
+        /// warnings on the pack result, never pack errors: compile then
+        /// surfaces any still-missing index structurally as F4019.
+        /// </summary>
+        private void RebuildMissingIndexes(
+            string projectName,
+            string projectDirectory,
+            List<Tuple<string, string, DbfTableFile, int>> parsedTables,
+            HashSet<string> rewrittenStems,
+            PackSnapshot snapshot)
+        {
+            IProjectIndexRebuilder rebuilder = _context != null ? _context.IndexRebuilder : null;
+            if (rebuilder == null)
+            {
+                return;
+            }
+
+            var existingNdxStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string ndxFile in Directory.GetFiles(projectDirectory))
+            {
+                if (string.Equals(Path.GetExtension(ndxFile), ".ndx", StringComparison.OrdinalIgnoreCase))
+                {
+                    existingNdxStems.Add(Path.GetFileNameWithoutExtension(ndxFile));
+                }
+            }
+
+            var requests = new List<IndexRebuildRequest>();
+            var seenStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Tuple<string, string, DbfTableFile, int> item in parsedTables)
+            {
+                string stem = Path.GetFileNameWithoutExtension(item.Item2);
+                if (!seenStems.Add(stem))
+                {
+                    continue;
+                }
+
+                bool needsIndex = rewrittenStems.Contains(stem) || !existingNdxStems.Contains(stem);
+                string keyColumn;
+                if (!needsIndex || !IndexKeyColumns.TryGetValue(stem, out keyColumn))
+                {
+                    continue;
+                }
+
+                requests.Add(new IndexRebuildRequest(item.Item2, keyColumn));
+            }
+
+            if (requests.Count == 0)
+            {
+                return;
+            }
+
+            IndexRebuildResult result;
+            try
+            {
+                result = rebuilder.RebuildIndexes(projectDirectory, requests);
+            }
+            catch (Exception ex)
+            {
+                snapshot.RebuildWarnings.Add(
+                    "Index rebuild failed for Project '" + projectName + "': " + ex.Message
+                    + " (compile may report F4019 until indexes are rebuilt).");
+                return;
+            }
+
+            if (result == null)
+            {
+                return;
+            }
+
+            snapshot.RebuiltIndexes.AddRange(result.RebuiltIndexes);
+            foreach (IndexRebuildFailure failure in result.Failures)
+            {
+                snapshot.RebuildWarnings.Add(
+                    "Index rebuild failed for '" + failure.DbfFileName + "': " + failure.Reason
+                    + " (compile may report F4019 until indexes are rebuilt).");
+            }
         }
 
         private static void WriteTableAtomically(
@@ -553,6 +676,8 @@ namespace CitechMcp.Core.Build
             target["packed_files"] = snapshot.PackedFiles.Cast<object>().ToList();
             target["removed_records"] = snapshot.RemovedRecords;
             target["removed_indexes"] = snapshot.RemovedIndexes;
+            target["indexes_rebuilt"] = snapshot.RebuiltIndexes.Cast<object>().ToList();
+            target["indexes_rebuilt_count"] = snapshot.RebuiltIndexes.Count;
             target["backups"] = snapshot.Backups.Cast<object>().ToList();
         }
 

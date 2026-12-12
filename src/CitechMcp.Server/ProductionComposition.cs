@@ -1,6 +1,7 @@
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
+using CitechMcp.Server.Build;
 using CitechMcp.Server.GraphicsBuilder;
 
 namespace CitechMcp.Server
@@ -61,7 +62,12 @@ namespace CitechMcp.Server
             IGraphicsBuilderBridge graphicsBuilder,
             ICitechMcpLogger logger)
         {
-            return new ToolContext(hostEnvironment, graphicsBuilder, logger);
+            var context = new ToolContext(hostEnvironment, graphicsBuilder, logger);
+            // ADR 0011: native pack recreates deleted/missing .ndx indexes
+            // through the vendor ReIndex.exe runner (Server-side process
+            // seam; Core stays process-free).
+            context.IndexRebuilder = new VendorReIndexRunner(hostEnvironment, logger);
+            return context;
         }
     }
 }

@@ -1,3 +1,4 @@
+using CitechMcp.Core.Build;
 using CitechMcp.Core.Graphics;
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Seams;
@@ -46,5 +47,14 @@ namespace CitechMcp.Core.Tools
         /// reuse probes; never persisted to disk.
         /// </summary>
         public GenieSchemaCache GraphicsGenieCache { get; }
+
+        /// <summary>
+        /// Vendor index rebuilder invoked by native pack after
+        /// compaction (ADR 0011). Null (tests that do not wire it) skips
+        /// rebuilding silently for back-compatibility; production
+        /// composition always wires the Server-side vendor runner.
+        /// Rebuild failures surface as pack warnings, never tool errors.
+        /// </summary>
+        public IProjectIndexRebuilder IndexRebuilder { get; set; }
     }
 }
