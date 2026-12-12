@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Management;
@@ -17,6 +18,8 @@ using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Server;
 using CitechMcp.Server.GraphicsBuilder;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Xunit;
 using Xunit.Abstractions;
 using Xunit.Sdk;
@@ -136,6 +139,47 @@ namespace CitechMcp.Tests
         }
 
         /// <summary>
+        /// Ticket #32 Runtime-lane guard: lanes 4-6 target a Runtime
+        /// that is ALREADY running (Studio-launched; ADR 0016 Lane C
+        /// proves no documented CLI starts Runtime for a named
+        /// Project), so the Studio/Builder-closed precondition of
+        /// <see cref="TryGetSkipReason"/> is the wrong shape here.
+        /// These lanes skip unless the env opt-in is set AND a
+        /// Citect32/RuntimeManager process is present. They only ever
+        /// read, refuse, or (gate-open lane) write-and-restore one
+        /// demo tag; they never start/stop/kill a foreign Runtime.
+        /// </summary>
+        public static bool TryGetRuntimeLaneSkipReason(out string reason)
+        {
+            string optIn = Environment.GetEnvironmentVariable(OptInEnvironmentVariable);
+            if (!string.Equals(optIn, "1", StringComparison.Ordinal))
+            {
+                reason = "LiveCitect skipped: set " + OptInEnvironmentVariable + "=1 to run the live Citect suite.";
+                return true;
+            }
+
+            string running = RunningRuntimeProcesses();
+            if (running == null)
+            {
+                reason = "LiveCitect Runtime lane skipped: no Citect32/RuntimeManager process is running. "
+                    + "Launch Runtime the documented way (Citect Studio Run on the target Project; "
+                    + "ADR 0016 Lane C) and re-run. The lane never starts a foreign Runtime itself.";
+                return true;
+            }
+
+            reason = null;
+            return false;
+        }
+
+        private static string RunningRuntimeProcesses()
+        {
+            var parts = new List<string>();
+            parts.AddRange(DescribeProcesses("Citect32", "Citect Runtime Client"));
+            parts.AddRange(DescribeProcesses("RuntimeManager", "RuntimeManager"));
+            return parts.Count == 0 ? null : string.Join("; ", parts.ToArray());
+        }
+
+        /// <summary>
         /// Precise open-by-path blocker text (ticket #17 research): the
         /// Builder COM surface resolves <b>Projects</b> by NAME against
         /// the Builder-visible registry (<c>citect.ini</c> USER root via
@@ -247,6 +291,73 @@ namespace CitechMcp.Tests
         {
             string reason;
             if (LiveGuard.TryGetSkipReason(out reason))
+            {
+                ITest test = new XunitTest(this, TestMethod.Method.Name);
+                messageBus.QueueMessage(new TestStarting(test));
+                messageBus.QueueMessage(new TestSkipped(test, reason));
+                messageBus.QueueMessage(new TestFinished(test, 0m, string.Empty));
+                return Task.FromResult(new RunSummary { Total = 1, Skipped = 1 });
+            }
+
+            return base.RunAsync(diagnosticMessageSink, messageBus, constructorArguments, aggregator, cancellationTokenSource);
+        }
+    }
+
+    /// <summary>
+    /// Ticket #32 counterpart of <see cref="LiveFactAttribute"/> for the
+    /// Runtime-present lanes (4-6): skips unless
+    /// <see cref="LiveGuard.TryGetRuntimeLaneSkipReason"/> passes.
+    /// </summary>
+    [XunitTestCaseDiscoverer("CitechMcp.Tests.RuntimeLiveFactDiscoverer", "CitechMcp.Tests")]
+    internal sealed class RuntimeLiveFactAttribute : FactAttribute
+    {
+    }
+
+    internal sealed class RuntimeLiveFactDiscoverer : FactDiscoverer
+    {
+        public RuntimeLiveFactDiscoverer(IMessageSink diagnosticMessageSink)
+            : base(diagnosticMessageSink)
+        {
+        }
+
+        protected override IXunitTestCase CreateTestCase(
+            ITestFrameworkDiscoveryOptions discoveryOptions, ITestMethod testMethod, IAttributeInfo factAttribute)
+        {
+            return new RuntimeLiveXunitTestCase(
+                DiagnosticMessageSink,
+                discoveryOptions.MethodDisplayOrDefault(),
+                discoveryOptions.MethodDisplayOptionsOrDefault(),
+                testMethod);
+        }
+    }
+
+    internal sealed class RuntimeLiveXunitTestCase : XunitTestCase
+    {
+#pragma warning disable CS0618 // parameterless ctor is the de-serializer entry point, per xUnit guidance
+        public RuntimeLiveXunitTestCase()
+        {
+        }
+#pragma warning restore CS0618
+
+        public RuntimeLiveXunitTestCase(
+            IMessageSink diagnosticMessageSink,
+            TestMethodDisplay defaultMethodDisplay,
+            TestMethodDisplayOptions defaultMethodDisplayOptions,
+            ITestMethod testMethod,
+            object[] testMethodArguments = null)
+            : base(diagnosticMessageSink, defaultMethodDisplay, defaultMethodDisplayOptions, testMethod, testMethodArguments)
+        {
+        }
+
+        public override Task<RunSummary> RunAsync(
+            IMessageSink diagnosticMessageSink,
+            IMessageBus messageBus,
+            object[] constructorArguments,
+            ExceptionAggregator aggregator,
+            CancellationTokenSource cancellationTokenSource)
+        {
+            string reason;
+            if (LiveGuard.TryGetRuntimeLaneSkipReason(out reason))
             {
                 ITest test = new XunitTest(this, TestMethod.Method.Name);
                 messageBus.QueueMessage(new TestStarting(test));
@@ -1029,6 +1140,900 @@ namespace CitechMcp.Tests
         }
 
 
+        // --------------------------------------------------------------
+        // Ticket #32 V2 live lanes (1)-(6). Lanes 1-3 are [LiveFact]
+        // (Studio/Builder-closed guard, temp Studio-first session);
+        // lanes 4-6 are [RuntimeLiveFact] (a Studio-launched Runtime
+        // is already serving; see LiveGuard.TryGetRuntimeLaneSkipReason).
+        // --------------------------------------------------------------
+
+        /// <summary>
+        /// Shared G3/G4-style opening (existing builder lane pattern):
+        /// up to two MinimalAlignedG3 attempts (DBF sequence, then
+        /// Studio-first temp-ini launch), returning the fixture whose
+        /// session verified ProjectSelected == Live17Proj and whose
+        /// paired Builder poll verified the same. Session left OPEN.
+        /// </summary>
+        private LiveFixture EstablishVerifiedG3Fixture()
+        {
+            string matrix = string.Empty;
+            for (int attemptNo = 1; attemptNo <= 2; attemptNo++)
+            {
+                LiveFixture attempt = null;
+                try
+                {
+                    attempt = new LiveFixture(_output, RegistryVariant.MinimalAlignedG3);
+                    attempt.RunDbfSideSequence();
+                    bool accepted = attempt.AttemptStudioVariant();
+                    bool selected = attempt.LastAttemptVerified;
+                    matrix += "--- attempt " + attemptNo + ": " + attempt.VariantOutcomeSummary + Environment.NewLine;
+                    _output.WriteLine(
+                        "EstablishG3 attempt " + attemptNo + " accepted=" + accepted + " selectedVerified=" + selected + ".");
+                    if (accepted && selected)
+                    {
+                        Assert.True(
+                            attempt.LaunchPairedBuilderAndPoll(),
+                            "Paired Builder launch did not verify ProjectSelected == '" + ProjectName
+                            + "'. Matrix:\n" + matrix + "\nPaired: " + attempt.PairedDiagnostic);
+                        return attempt;
+                    }
+
+                    attempt.Dispose();
+                    attempt = null;
+                }
+                catch
+                {
+                    if (attempt != null)
+                    {
+                        attempt.Dispose();
+                    }
+
+                    throw;
+                }
+            }
+
+            Assert.Fail(
+                "G3 session did not verify ProjectSelected == '" + ProjectName + "'. Attempts:\n" + matrix);
+            return null;
+        }
+
+        /// <summary>compile_project(pack_first:false) with verbatim diagnostic output; returns the data dict.</summary>
+        private Dictionary<string, object> CompileLive(string label)
+        {
+            ToolResult compile = _fixture.Call("compile_project", Args(
+                "project_name", ProjectName, "pack_first", false));
+            Dictionary<string, object> data = _fixture.RequireBuilderOk(compile, "compile_project(" + label + ")");
+            List<object> diagnostics = Assert.IsType<List<object>>(data["diagnostics"]);
+            _output.WriteLine(
+                "Live compile [" + label + "]: success=" + (bool)data["success"]
+                + ", diagnostics=" + diagnostics.Count
+                + ", raw_head='" + Head(Convert.ToString(data["raw_text"]) ?? string.Empty, 200) + "'."
+                + " diagnostics_verbatim: " + DescribeAllDiagnosticRows(diagnostics) + ".");
+            return data;
+        }
+
+        private void AssertCleanCompile(Dictionary<string, object> data, string label)
+        {
+            List<object> diagnostics = Assert.IsType<List<object>>(data["diagnostics"]);
+            Assert.True((bool)data["success"],
+                "Compile [" + label + "] must succeed. Diagnostics: " + DescribeAllDiagnosticRows(diagnostics));
+            Assert.DoesNotContain(diagnostics, HasBlockingSeverity);
+        }
+
+        private static string FlattenValue(object value)
+        {
+            if (value == null)
+            {
+                return "(null)";
+            }
+
+            var dict = value as Dictionary<string, object>;
+            if (dict != null)
+            {
+                return "{" + string.Join(", ", dict.Select(pair => pair.Key + "=" + FlattenValue(pair.Value)).ToArray()) + "}";
+            }
+
+            var list = value as System.Collections.IEnumerable;
+            if (list != null && !(value is string))
+            {
+                var parts = new List<string>();
+                foreach (object item in list)
+                {
+                    parts.Add(FlattenValue(item));
+                }
+
+                return "[" + string.Join(", ", parts.ToArray()) + "]";
+            }
+
+            return Convert.ToString(value);
+        }
+
+        private static string DescribeToolError(ToolResult result)
+        {
+            if (result.Ok || result.Error == null)
+            {
+                return "(ok)";
+            }
+
+            return result.Error.WireCode + ": " + result.Error.Message
+                + " | details=" + FlattenValue(result.Error.Details);
+        }
+
+        private static void AssertPngWithDims(byte[] bytes, int expectedWidth, int expectedHeight, string label)
+        {
+            Assert.True(bytes != null && bytes.Length > 24, label + ": image bytes missing/too small.");
+            Assert.Equal((byte)0x89, bytes[0]);
+            Assert.Equal((byte)'P', bytes[1]);
+            Assert.Equal((byte)'N', bytes[2]);
+            Assert.Equal((byte)'G', bytes[3]);
+            int width = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+            int height = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+            Assert.Equal(expectedWidth, width);
+            Assert.Equal(expectedHeight, height);
+        }
+
+        private static string FileSha256(string path)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var stream = File.OpenRead(path))
+            {
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty);
+            }
+        }
+
+        private static string EnvOrDefault(string name, string defaultValue)
+        {
+            string value = Environment.GetEnvironmentVariable(name);
+            return string.IsNullOrWhiteSpace(value) ? defaultValue : value.Trim();
+        }
+
+        private static List<int> RuntimePids()
+        {
+            var pids = new List<int>();
+            foreach (string processName in new[] { "Citect32", "RuntimeManager" })
+            {
+                foreach (Process process in Process.GetProcessesByName(processName))
+                {
+                    pids.Add(process.Id);
+                    process.Dispose();
+                }
+            }
+
+            pids.Sort();
+            return pids;
+        }
+
+        /// <summary>
+        /// Lane 1+2 (ticket #32): alarms/categories/trends/Cicode loop
+        /// on the G3 temp Project with the session CLOSED for every DBF
+        /// write (Studio Lockout), Studio-first relaunch only to
+        /// compile. Clean compile first (success, no ERROR/FATAL), then
+        /// induced errors: a syntax-broken .ci (diagnostic table=file,
+        /// record=line from E_CONTEXT Line[N], ADR 0015 Lane E) and a
+        /// plain-identifier trend EXPR to a missing tag (tool refusal
+        /// verbatim, then raw-appended so the compiler itself must
+        /// surface it). Fixes only via MCP tools; final compile clean.
+        /// </summary>
+        [LiveFact]
+        public void Live_V2_AlarmsTrendsCicodeLoop_CompileAndInducedDiagnostics()
+        {
+            LiveGuard.EnsureLive();
+            _fixture = EstablishVerifiedG3Fixture();
+
+            // Session closed for all DBF/Cicode writes below.
+            _fixture.CloseLaunchedSessionForPack();
+
+            const string customCategory = "LIVE32CAT";
+            const string digAlarm = "Live32DigAlm";
+            const string anaAlarm = "Live32AnaAlm";
+            const string advAlarm = "Live32AdvAlm";
+            const string trendPlain = "Live32TrendPlain";
+            const string trendExpr = "Live32TrendExpr";
+            const string trendBad = "Live32TrendBad";
+            const string missingTag = "Live32MissingTag";
+            const string ciFile = "Live32Loop.ci";
+
+            // Custom category via tool; log_device taken from the
+            // project's own first category row (no invented device).
+            ToolResult catList = _fixture.Call("list_alarm_categories", Args("project_name", ProjectName));
+            List<Dictionary<string, object>> catRows = Rows(LiveFixture.DataOf(catList)["categories"]);
+            string logDevice = catRows
+                .Select(row => Convert.ToString(row["log_device"]))
+                .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+            if (string.IsNullOrWhiteSpace(logDevice))
+            {
+                logDevice = "AlarmDisk";
+            }
+
+            _output.WriteLine("V2 lane1: existing log_device='" + logDevice + "' from " + catRows.Count + " category row(s).");
+            ToolResult catUpsert = _fixture.Call("upsert_alarm_categories", Args(
+                "project_name", ProjectName,
+                "categories", new List<object>
+                {
+                    Args("name", customCategory, "priority", 5, "log_device", logDevice,
+                        "display_format", "{TAG} live32", "comment", "ticket32 live category",
+                        "ack_on_color", "AlmAckOn_Set1", "log_on", true, "show_alarm", "TRUE")
+                }));
+            Dictionary<string, object> catData = LiveFixture.DataOf(catUpsert);
+            _output.WriteLine(
+                "V2 lane1 upsert_alarm_categories: created=["
+                + string.Join(", ", ((List<object>)catData["created"]).Select(Convert.ToString).ToArray()) + "].");
+            Assert.Contains(customCategory, ((List<object>)catData["created"]).Select(Convert.ToString).ToArray());
+
+            // Digital (plain var_a), analog (plain var), advanced
+            // (expression-shaped expr) alarms in one bulk upsert.
+            ToolResult alarms = _fixture.Call("bulk_upsert_alarms", Args(
+                "project_name", ProjectName,
+                "alarms", new List<object>
+                {
+                    Args("name", digAlarm, "type", "digital", "display_name", "Live32 Digital",
+                        "var_a", KeptTag, "category", customCategory, "cluster", ClusterName,
+                        "equipment", EquipmentChild, "item", "Run", "comment", "ticket32 digital"),
+                    Args("name", anaAlarm, "type", "analog", "display_name", "Live32 Analog",
+                        "var", KeptTag, "setpoint", "50", "high_high", "95", "high", "80",
+                        "low", "15", "low_low", "1",
+                        "category", customCategory, "cluster", ClusterName,
+                        "equipment", EquipmentChild, "item", "Run", "comment", "ticket32 analog"),
+                    Args("name", advAlarm, "type", "advanced", "display_name", "Live32 Advanced",
+                        "expr", KeptTag + " > 0",
+                        "category", customCategory, "cluster", ClusterName,
+                        "equipment", EquipmentChild, "item", "Run", "comment", "ticket32 advanced")
+                }));
+            Dictionary<string, object> alarmData = LiveFixture.DataOf(alarms);
+            _output.WriteLine(
+                "V2 lane1 bulk_upsert_alarms: created=["
+                + string.Join(", ", ((List<object>)alarmData["created"]).Select(Convert.ToString).ToArray()) + "]"
+                + ", warnings=[" + string.Join(" ;; ", alarms.Warnings.ToArray()) + "].");
+
+            // Trends: plain-identifier EXPR (strict) + expression EXPR/TRIG.
+            ToolResult trends = _fixture.Call("bulk_upsert_trends", Args(
+                "project_name", ProjectName,
+                "trends", new List<object>
+                {
+                    Args("name", trendPlain, "expr", KeptTag, "sample_period", "00:00:02",
+                        "period", "24:00:00", "type", "TRN_PERIODIC", "cluster", ClusterName,
+                        "equipment", EquipmentChild, "comment", "ticket32 plain trend"),
+                    Args("name", trendExpr, "expr", KeptTag + " * 1.8 + 32", "trig", KeptTag + " > 90",
+                        "sample_period", "00:00:02", "period", "24:00:00", "type", "TRN_PERIODIC",
+                        "cluster", ClusterName, "equipment", EquipmentChild, "comment", "ticket32 expr trend")
+                }));
+            Dictionary<string, object> trendData = LiveFixture.DataOf(trends);
+            _output.WriteLine(
+                "V2 lane1 bulk_upsert_trends: created=["
+                + string.Join(", ", ((List<object>)trendData["created"]).Select(Convert.ToString).ToArray()) + "]"
+                + ", warnings=[" + string.Join(" ;; ", trends.Warnings.ToArray()) + "].");
+
+            // Lane 2 valid Cicode (a function using a tag), cost: session closed.
+            string validCi =
+                "INT FUNCTION Live32Fn()\r\n" +
+                "\tINT x32;\r\n" +
+                "\tx32 = " + KeptTag + ";\r\n" +
+                "\tRETURN x32;\r\n" +
+                "END\r\n";
+            ToolResult ciWrite = _fixture.Call("write_cicode_file", Args(
+                "project_name", ProjectName, "filename", ciFile, "content", validCi));
+            Dictionary<string, object> ciData = LiveFixture.DataOf(ciWrite);
+            _output.WriteLine(
+                "V2 lane2 write_cicode_file(valid): file='" + ciData["filename"]
+                + "', bytes_written=" + ciData["bytes_written"] + ", overwritten=" + ciData["overwritten"] + ".");
+
+            // Native pack rebuilds indexes deleted by the writes (ADR 0011).
+            ToolResult pack = _fixture.Call("pack_project", Args("project_name", ProjectName));
+            Dictionary<string, object> packData = LiveFixture.DataOf(pack);
+            _output.WriteLine(
+                "V2 lane1 pack: removed_records=" + Convert.ToInt32(packData["removed_records"])
+                + ", indexes_rebuilt=[" + string.Join(", ",
+                    ((List<object>)packData["indexes_rebuilt"]).Select(Convert.ToString).ToArray()) + "].");
+
+            _fixture.RelaunchStudioFirstSession();
+            AssertCleanCompile(CompileLive("lane1+2 clean"), "lane1+2 clean");
+
+            // ---- Induced errors (session closed again) ----
+            _fixture.CloseLaunchedSessionForPack();
+
+            // (ii-a) Tool-level strict refusal: plain-identifier trend
+            // EXPR to a missing tag must fail validation naming the tag.
+            ToolResult trendRefusal = _fixture.Call("bulk_upsert_trends", Args(
+                "project_name", ProjectName,
+                "trends", new List<object>
+                {
+                    Args("name", trendBad, "expr", missingTag, "sample_period", "00:00:02",
+                        "period", "24:00:00", "type", "TRN_PERIODIC", "cluster", ClusterName,
+                        "comment", "ticket32 induced missing-tag trend")
+                }));
+            _output.WriteLine("V2 lane1 induced trend tool refusal (verbatim): " + DescribeToolError(trendRefusal) + ".");
+            Assert.False(trendRefusal.Ok, "Plain missing-tag trend EXPR must be refused by the tool.");
+            Assert.Contains(missingTag, DescribeToolError(trendRefusal));
+
+            // (ii-b) Raw-append the same trend row (temp copy only) so
+            // the compiler itself must surface the missing tag.
+            _fixture.AppendBadTrendRowViaEngine(trendBad, missingTag);
+            LiveFixture.DataOf(_fixture.Call("pack_project", Args("project_name", ProjectName)));
+
+            // (i) Break the .ci via overwrite; error token on line 4.
+            string badCi =
+                "INT FUNCTION Live32Fn()\r\n" +
+                "\tINT x32;\r\n" +
+                "\tx32 = " + KeptTag + ";\r\n" +
+                "\tx32 = ((1 + {;}\r\n" +
+                "\tRETURN x32;\r\n" +
+                "END\r\n";
+            _output.WriteLine("V2 lane2 bad .ci content (line 4 carries the syntax error):\n" + badCi);
+            ToolResult ciBad = _fixture.Call("write_cicode_file", Args(
+                "project_name", ProjectName, "filename", ciFile, "content", badCi, "overwrite", true));
+            LiveFixture.DataOf(ciBad);
+            _output.WriteLine("V2 lane2 write_cicode_file(bad, overwrite:true) ok; backups=" + FlattenValue(LiveFixture.DataOf(ciBad)["backups"]) + ".");
+
+            _fixture.RelaunchStudioFirstSession();
+            Dictionary<string, object> badCompile = CompileLive("lane1+2 induced");
+            List<object> badDiagnostics = Assert.IsType<List<object>>(badCompile["diagnostics"]);
+            Assert.False((bool)badCompile["success"],
+                "Induced compile must fail. Diagnostics: " + DescribeAllDiagnosticRows(badDiagnostics));
+
+            // ADR 0015 Lane E shape: table = <file>.ci path-ish, record = line 4.
+            bool ciLineDiagnostic = badDiagnostics.Any(row =>
+            {
+                var dict = row as Dictionary<string, object>;
+                string table = dict == null ? string.Empty : (Convert.ToString(DictValue(dict, "table")) ?? string.Empty);
+                string record = dict == null ? string.Empty : (Convert.ToString(DictValue(dict, "record")) ?? string.Empty);
+                return table.IndexOf(ciFile, StringComparison.OrdinalIgnoreCase) >= 0
+                    && string.Equals(record.Trim(), "4", StringComparison.Ordinal);
+            });
+            Assert.True(ciLineDiagnostic,
+                "Induced .ci compile must surface a diagnostic with table naming '" + ciFile
+                + "' and record='4' (line from E_CONTEXT Line[4]). Diagnostics: "
+                + DescribeAllDiagnosticRows(badDiagnostics));
+
+            string rawCiRows = _fixture.DumpRawErrlogCiRows();
+            _output.WriteLine("V2 lane2 raw Errlog .ci rows (verbatim): " + rawCiRows);
+            Assert.Contains("Line[4]", rawCiRows);
+
+            bool trendDiagnostic = badDiagnostics.Any(row =>
+            {
+                var dict = row as Dictionary<string, object>;
+                string text = dict == null
+                    ? Convert.ToString(row)
+                    : string.Join("|", dict.Values.Select(Convert.ToString).ToArray());
+                return text.IndexOf(missingTag, StringComparison.OrdinalIgnoreCase) >= 0
+                    || text.IndexOf(trendBad, StringComparison.OrdinalIgnoreCase) >= 0;
+            });
+            Assert.True(trendDiagnostic,
+                "Induced missing-tag trend must surface in compile diagnostics (tag '" + missingTag
+                + "' or trend '" + trendBad + "'). Diagnostics: " + DescribeAllDiagnosticRows(badDiagnostics));
+
+            // ---- Fixes via MCP tools only ----
+            _fixture.CloseLaunchedSessionForPack();
+            LiveFixture.DataOf(_fixture.Call("bulk_upsert_trends", Args(
+                "project_name", ProjectName,
+                "trends", new List<object> { Args("name", trendBad, "expr", KeptTag) })));
+            _output.WriteLine("V2 lane1 fix: trend '" + trendBad + "' EXPR corrected to '" + KeptTag + "' via bulk_upsert_trends.");
+            LiveFixture.DataOf(_fixture.Call("write_cicode_file", Args(
+                "project_name", ProjectName, "filename", ciFile, "content", validCi, "overwrite", true)));
+            _output.WriteLine("V2 lane2 fix: valid Cicode restored via write_cicode_file(overwrite:true).");
+            LiveFixture.DataOf(_fixture.Call("pack_project", Args("project_name", ProjectName)));
+
+            _fixture.RelaunchStudioFirstSession();
+            AssertCleanCompile(CompileLive("lane1+2 after-fix"), "lane1+2 after-fix");
+        }
+
+        /// <summary>
+        /// Lane 3 (ticket #32): graphics lifecycle + full-res preview +
+        /// rich inspection in the verified Studio-first temp session.
+        /// Delete runs with the session closed (delete_graphics_page is
+        /// the coordinated Core fallback and correctly takes Studio
+        /// Lockout while Studio runs); copy/create/mutate/inspect/
+        /// preview run in-session. Smoke joins post-Example (existing
+        /// fixture stage) so the inspected page carries Text +
+        /// SquareV3 + Button + Smoke placements.
+        /// </summary>
+        [LiveFact]
+        public void Live_V2_GraphicsLifecycleFullResPreviewAndRichInspect()
+        {
+            LiveGuard.EnsureLive();
+            _fixture = EstablishVerifiedG3Fixture();
+
+            const string mainPage = "Live32Main";
+            const string copyPage = "Live32Copy";
+            const string scratchPage = "Live32Scratch";
+
+            Dictionary<string, object> library = _fixture.ListGraphicsLibrary();
+            string templateStyle = _fixture.PickTemplateStyle(library);
+            Assert.False(string.IsNullOrEmpty(templateStyle), "No template style found in library listing.");
+            _output.WriteLine("V2 lane3 template style='" + templateStyle + "'.");
+
+            // Create main page style-only first; documented fallbacks
+            // (explicit template form, then blank) only if style-only
+            // fails live, with the lane used reported verbatim.
+            ToolResult createMain = _fixture.Call("create_graphics_page", Args(
+                "project_name", ProjectName, "page_name", mainPage, "template_name", templateStyle));
+            string createLane = "style-only";
+            if (!createMain.Ok)
+            {
+                _output.WriteLine(
+                    "V2 lane3 style-only create failed (verbatim): " + DescribeToolError(createMain)
+                    + "; trying explicit template form.");
+                createMain = _fixture.Call("create_graphics_page", Args(
+                    "project_name", ProjectName, "page_name", mainPage,
+                    "template_name", templateStyle + ".blank@HD1080"));
+                createLane = "explicit-template";
+            }
+
+            if (!createMain.Ok)
+            {
+                _output.WriteLine(
+                    "V2 lane3 explicit-template create failed (verbatim): " + DescribeToolError(createMain)
+                    + "; trying blank create.");
+                createMain = _fixture.Call("create_graphics_page", Args(
+                    "project_name", ProjectName, "page_name", mainPage));
+                createLane = "blank";
+            }
+
+            _fixture.RequireBuilderOk(createMain, "create_graphics_page(main)");
+            _output.WriteLine("V2 lane3 main page created via lane='" + createLane + "': " + mainPage + ".");
+
+            // Copy (COM PageOpen+PageSaveAs), then mutate the copy.
+            ToolResult copy = _fixture.Call("copy_graphics_page", Args(
+                "project_name", ProjectName, "source_page_name", mainPage, "target_page_name", copyPage));
+            Dictionary<string, object> copyData = _fixture.RequireBuilderOk(copy, "copy_graphics_page");
+            _output.WriteLine("V2 lane3 copy_graphics_page: " + FlattenValue(copyData["backups"]) + " backups.");
+
+            ToolResult listed = _fixture.Call("list_graphics_pages", Args("project_name", ProjectName));
+            List<string> listedNames = Rows(LiveFixture.DataOf(listed)["pages"])
+                .Select(row => Convert.ToString(row["name"])).ToList();
+            Assert.Contains(mainPage, listedNames);
+            Assert.Contains(copyPage, listedNames);
+            _output.WriteLine("V2 lane3 list_graphics_pages contains main+copy: [" + string.Join(", ", listedNames.ToArray()) + "].");
+
+            var mutateOps = new List<object>
+            {
+                PrimitiveOp("text"),
+                PrimitiveOp("rectangle"),
+                PrimitiveOp("button")
+            };
+            ToolResult mutate = _fixture.Call("mutate_graphics_page", Args(
+                "project_name", ProjectName, "page_name", copyPage, "operations", mutateOps));
+            Dictionary<string, object> mutateData = _fixture.RequireBuilderOk(mutate, "mutate_graphics_page(copy primitives)");
+            List<Dictionary<string, object>> applied = Rows(mutateData["applied"]);
+            Assert.Equal(mutateOps.Count, applied.Count);
+            _output.WriteLine(
+                "V2 lane3 copy primitives placed: ANs=["
+                + string.Join(", ", applied.Select(row => Convert.ToString(row["an"])).ToArray()) + "].");
+
+            // Scratch page for the delete lane + shared-decoy hash
+            // (the source page's own .ctF must survive untouched).
+            ToolResult scratch = _fixture.Call("create_graphics_page", Args(
+                "project_name", ProjectName, "page_name", scratchPage));
+            _fixture.RequireBuilderOk(scratch, "create_graphics_page(scratch)");
+            string projectDir = _fixture.ProjectDirectoryForHunt();
+            string decoyCtf = Directory.GetFiles(projectDir)
+                .FirstOrDefault(f => string.Equals(Path.GetFileName(f), mainPage + ".ctF", StringComparison.OrdinalIgnoreCase));
+            Assert.True(decoyCtf != null, "Decoy page-owned file '" + mainPage + ".ctF' not found for hash baseline.");
+            string decoyHashBefore = FileSha256(decoyCtf);
+            _output.WriteLine("V2 lane3 decoy " + decoyCtf + " sha256(before delete)=" + decoyHashBefore + ".");
+
+            // Delete with the session closed (Core fallback lane).
+            _fixture.CloseLaunchedSessionForPack();
+            ToolResult delete = _fixture.Call("delete_graphics_page", Args(
+                "project_name", ProjectName, "page_name", scratchPage));
+            Dictionary<string, object> deleteData = LiveFixture.DataOf(delete);
+            _output.WriteLine(
+                "V2 lane3 delete_graphics_page: deleted_files=" + FlattenValue(deleteData["deleted_files"])
+                + ", deleted_pages_row=" + FlattenValue(deleteData["deleted_pages_row"]) + ".");
+            Assert.False(Directory.GetFiles(projectDir).Any(f =>
+                    string.Equals(Path.GetFileNameWithoutExtension(f), scratchPage, StringComparison.OrdinalIgnoreCase)),
+                "Scratch page files must be gone after delete.");
+            ToolResult listedAfterDelete = _fixture.Call("list_graphics_pages", Args("project_name", ProjectName));
+            Assert.DoesNotContain(
+                Rows(LiveFixture.DataOf(listedAfterDelete)["pages"]),
+                row => string.Equals(Convert.ToString(row["name"]), scratchPage, StringComparison.OrdinalIgnoreCase));
+            string decoyHashAfter = FileSha256(decoyCtf);
+            _output.WriteLine("V2 lane3 decoy sha256(after delete)=" + decoyHashAfter + " (unchanged=" + (decoyHashBefore == decoyHashAfter) + ").");
+            Assert.Equal(decoyHashBefore, decoyHashAfter);
+
+            // Post-Example stage: Smoke inspection joins the page.
+            _fixture.AppendExampleRegistration();
+            _fixture.RelaunchStudioFirstSession();
+
+            GenieSchema smokeSchema = _fixture.ProbeSmokeViaSeam();
+            Assert.True(smokeSchema != null, "Smoke probe via source seam must succeed post-Example.");
+            var smokeSubstitutions = new Dictionary<string, object>();
+            foreach (GenieParameter parameter in smokeSchema.Parameters)
+            {
+                if (parameter == null || string.IsNullOrWhiteSpace(parameter.Name))
+                {
+                    continue;
+                }
+
+                if (string.Equals(parameter.Name.Trim(), "Tag", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                smokeSubstitutions[parameter.Name] = string.IsNullOrWhiteSpace(parameter.DefaultValue)
+                    ? KeptTag
+                    : parameter.DefaultValue;
+            }
+
+            ToolResult placeSmoke = _fixture.Call("mutate_graphics_page", Args(
+                "project_name", ProjectName,
+                "page_name", copyPage,
+                "operations", new List<object>
+                {
+                    Op("kind", "place_genie", "library_name", "BOILER",
+                        "library_project_name", "Example", "genie_name", "Smoke",
+                        "x", 300, "y", 300, "substitutions", smokeSubstitutions)
+                }));
+            Dictionary<string, object> smokeData = _fixture.RequireBuilderOk(placeSmoke, "mutate_graphics_page(place Smoke)");
+            int smokeAn = Convert.ToInt32(Rows(smokeData["applied"])[0]["an"]);
+            _output.WriteLine("V2 lane3 Smoke placed on copy: AN=" + smokeAn + ".");
+
+            // Rich inspection: gated fields per class.
+            ToolResult inspect = _fixture.Call("inspect_graphics_page", Args(
+                "project_name", ProjectName, "page_name", copyPage));
+            Dictionary<string, object> inspectData = _fixture.RequireBuilderOk(inspect, "inspect_graphics_page(copy rich)");
+            List<Dictionary<string, object>> objects = Rows(inspectData["objects"]);
+            foreach (Dictionary<string, object> obj in objects)
+            {
+                _output.WriteLine(
+                    "V2 lane3 rich object AN=" + obj["an"] + " type='" + Convert.ToString(obj["object_type"])
+                    + "' keys=[" + string.Join(", ", obj.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray()) + "].");
+            }
+
+            Dictionary<string, object> textRow = objects.FirstOrDefault(row =>
+                string.Equals(Convert.ToString(row["object_type"]), "Text", StringComparison.OrdinalIgnoreCase));
+            Dictionary<string, object> squareRow = objects.FirstOrDefault(row =>
+                string.Equals(Convert.ToString(row["object_type"]), "SquareV3", StringComparison.OrdinalIgnoreCase));
+            Dictionary<string, object> buttonRow = objects.FirstOrDefault(row =>
+                string.Equals(Convert.ToString(row["object_type"]), "Button", StringComparison.OrdinalIgnoreCase));
+            Dictionary<string, object> smokeRow = objects.FirstOrDefault(row =>
+                string.Equals(Convert.ToString(row["genie_name"]), "Smoke", StringComparison.OrdinalIgnoreCase))
+                ?? objects.FirstOrDefault(row =>
+                    string.Equals(Convert.ToString(row["object_type"]), "Genie", StringComparison.OrdinalIgnoreCase));
+            Assert.True(textRow != null, "Rich inspect must contain a Text object.");
+            Assert.True(squareRow != null, "Rich inspect must contain a SquareV3 object.");
+            Assert.True(buttonRow != null, "Rich inspect must contain a Button object.");
+            Assert.True(smokeRow != null, "Rich inspect must contain the Smoke Genie object.");
+
+            foreach (string key in new[] { "x", "y", "width", "height", "fill_color", "line_color" })
+            {
+                Assert.True(textRow.ContainsKey(key), "Text object must carry gated geometry/fill/line field '" + key + "'.");
+                Assert.True(squareRow.ContainsKey(key), "SquareV3 object must carry gated geometry/fill/line field '" + key + "'.");
+            }
+
+            // Text-family fields ONLY on Text (Builder-crash hazard, ADR 0015 Lane C).
+            foreach (string key in new[] { "text", "text_color", "text_font" })
+            {
+                Assert.True(textRow.ContainsKey(key), "Text object must carry text-family field '" + key + "'.");
+                Assert.False(squareRow.ContainsKey(key), "SquareV3 object must NOT carry text-family field '" + key + "'.");
+            }
+
+            Assert.False(squareRow.ContainsKey("display_value"), "SquareV3 object must NOT carry display_value.");
+            Assert.False(smokeRow.ContainsKey("text"), "Smoke Genie object must NOT carry a 'text' field.");
+            Assert.True(smokeRow.ContainsKey("genie_library") && smokeRow.ContainsKey("genie_name"),
+                "Smoke Genie object must carry genie_library/genie_name.");
+            Assert.Equal("Smoke", Convert.ToString(smokeRow["genie_name"]));
+
+            Assert.True(buttonRow.ContainsKey("button"), "Button object must carry the button sub-object.");
+            var buttonSub = Assert.IsType<Dictionary<string, object>>(buttonRow["button"]);
+            Assert.True(buttonSub.ContainsKey("text"), "Button sub-object must carry 'text'.");
+            _output.WriteLine(
+                "V2 lane3 rich inspect verdict: Text text='" + Convert.ToString(textRow["text"])
+                + "', SquareV3 keys-ok (no text fields), Button text='" + Convert.ToString(buttonSub["text"])
+                + "', Smoke library='" + Convert.ToString(smokeRow["genie_library"]) + "'.");
+
+            // Full-res preview: restore-first PrintWindow lane (the
+            // embedded Builder window starts minimized, ADR 0015).
+            ToolResult previewFull = _fixture.Call("preview_graphics_page", Args(
+                "project_name", ProjectName, "page_name", copyPage, "mode", "full"));
+            Dictionary<string, object> fullData = _fixture.RequireBuilderOk(previewFull, "preview_graphics_page(full)");
+            int fullW = Convert.ToInt32(fullData["width"]);
+            int fullH = Convert.ToInt32(fullData["height"]);
+            _output.WriteLine(
+                "V2 lane3 preview full: capture_source='" + Convert.ToString(fullData["capture_source"])
+                + "', dims=" + fullW + "x" + fullH + ", bytes="
+                + (previewFull.ImageBytes != null ? previewFull.ImageBytes.Length : 0) + ".");
+            Assert.Equal("full_window", Convert.ToString(fullData["capture_source"]));
+            Assert.True(fullW > 200 && fullH > 110, "Full preview must exceed thumbnail dims 200x110.");
+            AssertPngWithDims(previewFull.ImageBytes, fullW, fullH, "preview full");
+
+            // Thumbnail regression (V1 default lane).
+            ToolResult previewThumb = _fixture.Call("preview_graphics_page", Args(
+                "project_name", ProjectName, "page_name", copyPage, "mode", "thumbnail"));
+            Dictionary<string, object> thumbData = _fixture.RequireBuilderOk(previewThumb, "preview_graphics_page(thumbnail)");
+            _output.WriteLine(
+                "V2 lane3 preview thumbnail: capture_source='" + Convert.ToString(thumbData["capture_source"])
+                + "', dims=" + Convert.ToInt32(thumbData["width"]) + "x" + Convert.ToInt32(thumbData["height"]) + ".");
+            Assert.True(
+                Convert.ToString(thumbData["capture_source"]) == PreviewCaptureSources.ComThumbnail
+                || Convert.ToString(thumbData["capture_source"]) == PreviewCaptureSources.ClipboardThumbnail,
+                "Thumbnail preview must use a thumbnail lane.");
+            Assert.Equal(200, Convert.ToInt32(thumbData["width"]));
+            Assert.Equal(110, Convert.ToInt32(thumbData["height"]));
+            AssertPngWithDims(previewThumb.ImageBytes, 200, 110, "preview thumbnail");
+
+            // Overwrite:true recreate on the existing copy page
+            // (backup-first PageNew+PageSaveAs lane), after inspection.
+            ToolResult overwrite = _fixture.Call("create_graphics_page", Args(
+                "project_name", ProjectName, "page_name", copyPage,
+                "template_name", templateStyle, "overwrite", true));
+            if (!overwrite.Ok)
+            {
+                _output.WriteLine(
+                    "V2 lane3 overwrite style-only failed (verbatim): " + DescribeToolError(overwrite)
+                    + "; retrying blank overwrite.");
+                overwrite = _fixture.Call("create_graphics_page", Args(
+                    "project_name", ProjectName, "page_name", copyPage, "overwrite", true));
+            }
+
+            Dictionary<string, object> overwriteData = _fixture.RequireBuilderOk(overwrite, "create_graphics_page(overwrite:true)");
+            _output.WriteLine(
+                "V2 lane3 overwrite:true recreate: overwritten="
+                + FlattenValue(overwriteData.ContainsKey("overwritten") ? overwriteData["overwritten"] : null)
+                + ", backups=" + FlattenValue(overwriteData["backups"]) + ".");
+            ToolResult listedFinal = _fixture.Call("list_graphics_pages", Args("project_name", ProjectName));
+            Assert.Contains(
+                Rows(LiveFixture.DataOf(listedFinal)["pages"]),
+                row => string.Equals(Convert.ToString(row["name"]), copyPage, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Lane 4 (ticket #32): read-only Runtime loop against the
+        /// serving Runtime (Studio-launched; ADR 0016). Runs over a
+        /// fresh server SUBPROCESS (real binaries, real roots).
+        /// Tag names come from CITECHMCP_LIVE_RUNTIME_TAGS (comma
+        /// separated; default the temp-fixture tag). A CtAPI timeout
+        /// or unreadable tags skip as LIVE-BLOCKED with the verbatim
+        /// envelope instead of hanging or fabricating values.
+        /// </summary>
+        [RuntimeLiveFact]
+        public void Live_V2_RuntimeReadOnlyLoopAgainstServingRuntime()
+        {
+            // Guarded by [RuntimeLiveFact] (opt-in + Runtime present);
+            // the Studio-closed [LiveFact] guard must NOT apply here.
+            string tagsEnv = EnvOrDefault("CITECHMCP_LIVE_RUNTIME_TAGS", KeptTag);
+            var tagNames = new List<object>(
+                tagsEnv.Split(',').Select(tag => (object)tag.Trim()).Where(tag => ((string)tag).Length > 0).ToArray());
+            Assert.True(tagNames.Count > 0, "CITECHMCP_LIVE_RUNTIME_TAGS produced no tag names.");
+
+            using (LiveStdioClient client = LiveStdioClient.Start())
+            {
+                JObject status = client.CallTool("runtime_status", Args());
+                _output.WriteLine("V2 lane4 runtime_status (verbatim): " + status.ToString(Formatting.None));
+                Assert.True((bool)status["ok"], "runtime_status must return data.");
+                Assert.True((bool)status["data"]["running"], "runtime_status must report running=true under the RuntimePresent guard.");
+
+                JObject sample1 = client.CallTool("runtime_read_tags", Args("tag_names", tagNames));
+                _output.WriteLine("V2 lane4 read sample1 (verbatim): " + sample1.ToString(Formatting.None));
+                if (!(bool)sample1["ok"])
+                {
+                    throw LiveSkip.Because(
+                        "LIVE-BLOCKED lane4: runtime_read_tags failed against the serving Runtime "
+                        + "(tags=" + tagsEnv + "). Verbatim: " + sample1.ToString(Formatting.None)
+                        + ". Likely a degraded Runtime (connect/read timeout) — relaunch via Studio Run and re-run.");
+                }
+
+                JArray tags1 = (JArray)sample1["data"]["tags"];
+                Assert.Equal(tagNames.Count, tags1.Count);
+                bool anyOk = tags1.Any(entry => (bool)entry["ok"]);
+                if (!anyOk)
+                {
+                    throw LiveSkip.Because(
+                        "LIVE-BLOCKED lane4: no requested tag read ok against the serving Runtime "
+                        + "(tags=" + tagsEnv + "; set CITECHMCP_LIVE_RUNTIME_TAGS to tags of the serving Project). "
+                        + "Verbatim: " + sample1.ToString(Formatting.None) + ".");
+                }
+
+                Thread.Sleep(2000);
+                JObject sample2 = client.CallTool("runtime_read_tags", Args("tag_names", tagNames));
+                _output.WriteLine("V2 lane4 read sample2 (verbatim, ~2s later): " + sample2.ToString(Formatting.None));
+                Assert.True((bool)sample2["ok"], "Second runtime_read_tags sample must return ok=true data: " + sample2.ToString(Formatting.None));
+
+                byte[] image;
+                JObject shot = client.CallTool("runtime_capture_screenshot", Args(), out image);
+                _output.WriteLine("V2 lane4 runtime_capture_screenshot (verbatim): " + shot.ToString(Formatting.None));
+                Assert.True((bool)shot["ok"], "runtime_capture_screenshot must succeed while Runtime is up.");
+                Assert.Equal("runtime_window", (string)shot["data"]["capture_source"]);
+                AssertPngWithDims(image, (int)shot["data"]["width"], (int)shot["data"]["height"], "runtime screenshot");
+                _output.WriteLine(
+                    "V2 lane4 screenshot: " + (int)shot["data"]["width"] + "x" + (int)shot["data"]["height"]
+                    + ", bytes=" + image.Length + ". Read movement sample1->sample2 is in the verbatim lines above "
+                    + "(device-backed tags move with the simulator; synthetic tags may be static).");
+            }
+        }
+
+        /// <summary>
+        /// Lane 5 (ticket #32): gated Runtime writes across TWO server
+        /// subprocesses. First (no flag): runtime_write_tag +
+        /// runtime_call_cicode refuse runtime_writes_disabled with
+        /// zero Runtime contact. Then (--allow-runtime-writes):
+        /// write the env-named tag (CITECHMCP_LIVE_WRITE_TAG, default
+        /// the temp-fixture tag) to its opposite, immediate read-back
+        /// proof, restore + read-back, and runtime_call_cicode
+        /// Version(0). If the serving Runtime cannot even be read,
+        /// the lane skips LIVE-BLOCKED verbatim (no blind writes).
+        /// </summary>
+        [RuntimeLiveFact]
+        public void Live_V2_RuntimeGatedWritesAcrossServerProcesses()
+        {
+            // Guarded by [RuntimeLiveFact]; see lane 4 note.
+            string writeTag = EnvOrDefault("CITECHMCP_LIVE_WRITE_TAG", KeptTag);
+
+            // --- Gate-off server: refusals first, zero effect. ---
+            using (LiveStdioClient gatedOff = LiveStdioClient.Start())
+            {
+                JObject preRead = gatedOff.CallTool("runtime_read_tags", Args(
+                    "tag_names", new List<object> { writeTag }));
+                _output.WriteLine("V2 lane5 gate-off pre-read (verbatim): " + preRead.ToString(Formatting.None));
+
+                JObject writeRefused = gatedOff.CallTool("runtime_write_tag", Args(
+                    "tag_name", writeTag, "value", "0"));
+                _output.WriteLine("V2 lane5 gate-off write refusal (verbatim): " + writeRefused.ToString(Formatting.None));
+                Assert.False((bool)writeRefused["ok"]);
+                Assert.Equal("validation_failed", (string)writeRefused["error"]["code"]);
+                Assert.Equal("runtime_writes_disabled", (string)writeRefused["error"]["details"]["reason"]);
+
+                JObject cicodeRefused = gatedOff.CallTool("runtime_call_cicode", Args("expression", "Version(0)"));
+                _output.WriteLine("V2 lane5 gate-off cicode refusal (verbatim): " + cicodeRefused.ToString(Formatting.None));
+                Assert.False((bool)cicodeRefused["ok"]);
+                Assert.Equal("runtime_writes_disabled", (string)cicodeRefused["error"]["details"]["reason"]);
+
+                JObject postRead = gatedOff.CallTool("runtime_read_tags", Args(
+                    "tag_names", new List<object> { writeTag }));
+                _output.WriteLine("V2 lane5 gate-off post-read (verbatim; a simulator-cycled tag may legitimately differ): " + postRead.ToString(Formatting.None));
+            }
+
+            // --- Gate-open server: write/read-back/restore + cicode. ---
+            using (LiveStdioClient gatedOn = LiveStdioClient.Start("--allow-runtime-writes"))
+            {
+                string original = null;
+                bool restored = false;
+                try
+                {
+                    JObject read0 = gatedOn.CallTool("runtime_read_tags", Args(
+                        "tag_names", new List<object> { writeTag }));
+                    _output.WriteLine("V2 lane5 gate-on read-original (verbatim): " + read0.ToString(Formatting.None));
+                    original = LiveStdioClient.EntryValue(read0, writeTag);
+                    if (original == null)
+                    {
+                        throw LiveSkip.Because(
+                            "LIVE-BLOCKED lane5: cannot read write tag '" + writeTag + "' from the serving Runtime "
+                            + "(set CITECHMCP_LIVE_WRITE_TAG). Verbatim: " + read0.ToString(Formatting.None)
+                            + ". No write was attempted.");
+                    }
+
+                    string opposite = OppositeValue(original);
+                    Assert.True(opposite != null,
+                        "Original value '" + original + "' is neither 0/1 nor numeric; refusing to write blindly.");
+
+                    JObject write = gatedOn.CallTool("runtime_write_tag", Args(
+                        "tag_name", writeTag, "value", opposite));
+                    _output.WriteLine("V2 lane5 gate-on write opposite (verbatim): " + write.ToString(Formatting.None));
+                    Assert.True((bool)write["ok"], "Gate-on runtime_write_tag must succeed: " + write.ToString(Formatting.None));
+
+                    JObject readBack = gatedOn.CallTool("runtime_read_tags", Args(
+                        "tag_names", new List<object> { writeTag }));
+                    string readBackValue = LiveStdioClient.EntryValue(readBack, writeTag);
+                    _output.WriteLine(
+                        "V2 lane5 gate-on read-back after opposite (verbatim): " + readBack.ToString(Formatting.None));
+                    Assert.Equal(opposite, readBackValue);
+
+                    JObject restore = gatedOn.CallTool("runtime_write_tag", Args(
+                        "tag_name", writeTag, "value", original));
+                    _output.WriteLine("V2 lane5 gate-on restore write (verbatim): " + restore.ToString(Formatting.None));
+                    Assert.True((bool)restore["ok"], "Restore write must succeed: " + restore.ToString(Formatting.None));
+
+                    JObject readRestored = gatedOn.CallTool("runtime_read_tags", Args(
+                        "tag_names", new List<object> { writeTag }));
+                    string restoredValue = LiveStdioClient.EntryValue(readRestored, writeTag);
+                    _output.WriteLine("V2 lane5 gate-on read-back after restore (verbatim): " + readRestored.ToString(Formatting.None));
+                    Assert.Equal(original, restoredValue);
+                    restored = true;
+
+                    JObject cicode = gatedOn.CallTool("runtime_call_cicode", Args("expression", "Version(0)"));
+                    _output.WriteLine("V2 lane5 gate-on runtime_call_cicode Version(0) (verbatim): " + cicode.ToString(Formatting.None));
+                    Assert.True((bool)cicode["ok"], "Gate-on runtime_call_cicode must return ok=true data.");
+                    Assert.True((bool)cicode["data"]["success"],
+                        "Version(0) must report success=true: " + cicode.ToString(Formatting.None));
+                }
+                finally
+                {
+                    if (!restored && original != null)
+                    {
+                        try
+                        {
+                            JObject cleanup = gatedOn.CallTool("runtime_write_tag", Args(
+                                "tag_name", writeTag, "value", original));
+                            _output.WriteLine("V2 lane5 cleanup restore (verbatim): " + cleanup.ToString(Formatting.None));
+                        }
+                        catch (Exception ex)
+                        {
+                            _output.WriteLine("V2 lane5 cleanup restore failed: " + ex.GetType().Name + ": " + ex.Message);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static string OppositeValue(string original)
+        {
+            if (string.Equals(original, "1", StringComparison.Ordinal))
+            {
+                return "0";
+            }
+
+            if (string.Equals(original, "0", StringComparison.Ordinal))
+            {
+                return "1";
+            }
+
+            double numeric;
+            if (double.TryParse(original, NumberStyles.Float, CultureInfo.InvariantCulture, out numeric))
+            {
+                return (numeric + 1).ToString("R", CultureInfo.InvariantCulture);
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Lane 6 (ticket #32): lifecycle refusal proof with NO launch
+        /// needed. A FRESH server subprocess (owns nothing) must
+        /// refuse runtime_stop with runtime_not_owned and
+        /// runtime_start with runtime_already_running while a
+        /// user/Studio-launched Runtime is up, leaving every Runtime
+        /// PID alive (asserted unchanged). Actual start/stop of a
+        /// Runtime THIS session launched is not exercised here (no
+        /// documented CLI starts a named Project, ADR 0016 Lane C).
+        /// Project name: CITECHMCP_LIVE_RUNTIME_PROJECT (default
+        /// PumpDemoLive); skipped LIVE-BLOCKED if that Project folder
+        /// is absent from the real user root.
+        /// </summary>
+        [RuntimeLiveFact]
+        public void Live_V2_RuntimeLifecycleRefusalsLeaveForeignRuntimeUntouched()
+        {
+            // Guarded by [RuntimeLiveFact]; see lane 4 note.
+            string projectName = EnvOrDefault("CITECHMCP_LIVE_RUNTIME_PROJECT", "PumpDemoLive");
+
+            var probe = new CitectHostEnvironment();
+            ResolvedPath userRoot = probe.ResolveUserRootPath();
+            string projectDir = userRoot != null && !string.IsNullOrWhiteSpace(userRoot.Path)
+                ? Path.Combine(userRoot.Path, projectName)
+                : null;
+            if (projectDir == null || !Directory.Exists(projectDir))
+            {
+                throw LiveSkip.Because(
+                    "LIVE-BLOCKED lane6: Project '" + projectName + "' folder not found under the real user root ("
+                    + (projectDir ?? "(user root unresolved)") + "); set CITECHMCP_LIVE_RUNTIME_PROJECT "
+                    + "to the serving disposal/demos Project and re-run.");
+            }
+
+            List<int> pidsBefore = RuntimePids();
+            Assert.True(pidsBefore.Count > 0, "RuntimePresent guard passed but no Runtime PIDs found.");
+            _output.WriteLine("V2 lane6 Runtime PIDs before: [" + string.Join(", ", pidsBefore.Select(p => p.ToString()).ToArray()) + "].");
+
+            using (LiveStdioClient client = LiveStdioClient.Start())
+            {
+                JObject status = client.CallTool("runtime_status", Args());
+                _output.WriteLine("V2 lane6 runtime_status (verbatim): " + status.ToString(Formatting.None));
+                Assert.True((bool)status["ok"] && (bool)status["data"]["running"]);
+
+                JObject stop = client.CallTool("runtime_stop", Args());
+                _output.WriteLine("V2 lane6 runtime_stop refusal (verbatim): " + stop.ToString(Formatting.None));
+                Assert.False((bool)stop["ok"]);
+                Assert.Equal("validation_failed", (string)stop["error"]["code"]);
+                Assert.Equal("runtime_not_owned", (string)stop["error"]["details"]["reason"]);
+
+                JObject start = client.CallTool("runtime_start", Args("project_name", projectName));
+                _output.WriteLine("V2 lane6 runtime_start refusal (verbatim): " + start.ToString(Formatting.None));
+                Assert.False((bool)start["ok"]);
+                Assert.Equal("runtime_already_running", (string)start["error"]["details"]["reason"]);
+            }
+
+            List<int> pidsAfter = RuntimePids();
+            _output.WriteLine("V2 lane6 Runtime PIDs after: [" + string.Join(", ", pidsAfter.Select(p => p.ToString()).ToArray()) + "].");
+            Assert.Equal(pidsBefore, pidsAfter);
+        }
+
         private void AssertMtimeAdvanced(DateTime? before, DateTime? after, string label)
         {
             bool advanced = after.HasValue && (!before.HasValue || after.Value > before.Value);
@@ -1229,6 +2234,318 @@ namespace CitechMcp.Tests
                     return Op("kind", "place_primitive", "primitive_type", "line_pipe", "x", 420, "y", 120, "width", 100, "height", 0);
                 default:
                     throw new ArgumentOutOfRangeException("primitiveType", primitiveType, "Unknown primitive type.");
+            }
+        }
+
+        /// <summary>
+        /// Minimal subprocess MCP stdio client for the ticket #32
+        /// Runtime lanes (fresh server PROCESS per lane phase: the
+        /// Runtime Write Gate flag and runtime_start ownership are
+        /// per-process facts, so in-process contexts cannot prove
+        /// them). Adapted from the ProtocolStdioTests StdioSession
+        /// pattern. Dispose closes stdin and kills ONLY this client
+        /// process if it does not exit promptly.
+        /// </summary>
+        private sealed class LiveStdioClient : IDisposable
+        {
+            private const int ResponseTimeoutMs = 180000;
+
+            private readonly Process _process;
+            private readonly List<string> _stdoutLines = new List<string>();
+            private readonly List<string> _stderrLines = new List<string>();
+            private readonly object _gate = new object();
+            private int _seq;
+
+            private LiveStdioClient(Process process)
+            {
+                _process = process;
+                Thread stdoutReader = new Thread(delegate ()
+                {
+                    string line;
+                    while ((line = _process.StandardOutput.ReadLine()) != null)
+                    {
+                        lock (_gate)
+                        {
+                            _stdoutLines.Add(line);
+                        }
+                    }
+                });
+                stdoutReader.IsBackground = true;
+                stdoutReader.Start();
+
+                Thread stderrReader = new Thread(delegate ()
+                {
+                    string line;
+                    while ((line = _process.StandardError.ReadLine()) != null)
+                    {
+                        lock (_gate)
+                        {
+                            _stderrLines.Add(line);
+                            if (_stderrLines.Count > 400)
+                            {
+                                _stderrLines.RemoveRange(0, _stderrLines.Count - 400);
+                            }
+                        }
+                    }
+                });
+                stderrReader.IsBackground = true;
+                stderrReader.Start();
+            }
+
+            public static LiveStdioClient Start(params string[] arguments)
+            {
+                string exe = LocateServerExe();
+                if (exe == null)
+                {
+                    throw LiveSkip.Because(
+                        "LiveCitect Runtime lane skipped: CitechMcp.Server.exe not found. "
+                        + "Build the solution first: dotnet build -p:Platform=x86");
+                }
+
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = string.Join(" ", arguments.Select(Quote).ToArray()),
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                // Real roots on purpose: these lanes target the
+                // actually-serving Runtime, never a temp registry.
+                startInfo.EnvironmentVariables.Remove("CITECHMCP_CITECT_HOME");
+                startInfo.EnvironmentVariables.Remove("CITECHMCP_USER_ROOT");
+
+                var process = new Process { StartInfo = startInfo };
+                process.Start();
+                var client = new LiveStdioClient(process);
+                client.SendInitialize();
+                return client;
+            }
+
+            private static string Quote(string argument)
+            {
+                return "\"" + argument.Replace("\"", "\\\"") + "\"";
+            }
+
+            private void SendRaw(string line)
+            {
+                _process.StandardInput.WriteLine(line);
+                _process.StandardInput.Flush();
+            }
+
+            private void SendInitialize()
+            {
+                var request = new JObject
+                {
+                    { "jsonrpc", "2.0" },
+                    { "id", 1 },
+                    { "method", "initialize" },
+                    {
+                        "params", new JObject
+                        {
+                            { "protocolVersion", "2024-11-05" },
+                            { "capabilities", new JObject() },
+                            { "clientInfo", new JObject { { "name", "CitechMcp.Live32" }, { "version", "test" } } }
+                        }
+                    }
+                };
+                _seq = 1;
+                SendRaw(request.ToString(Formatting.None));
+                WaitForId(1);
+                SendRaw("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}");
+            }
+
+            /// <summary>Calls a tool and returns the parsed envelope; image bytes (if any) via <paramref name="imageBytes"/>.</summary>
+            public JObject CallTool(string toolName, Dictionary<string, object> arguments)
+            {
+                byte[] image;
+                return CallTool(toolName, arguments, out image);
+            }
+
+            public JObject CallTool(string toolName, Dictionary<string, object> arguments, out byte[] imageBytes)
+            {
+                imageBytes = null;
+                int id = ++_seq;
+                var request = new JObject
+                {
+                    { "jsonrpc", "2.0" },
+                    { "id", id },
+                    { "method", "tools/call" },
+                    {
+                        "params", new JObject
+                        {
+                            { "name", toolName },
+                            { "arguments", arguments == null ? new JObject() : JObject.FromObject(arguments) }
+                        }
+                    }
+                };
+                SendRaw(request.ToString(Formatting.None));
+                JObject frame = WaitForId(id);
+                JArray content = frame["result"] != null ? frame["result"]["content"] as JArray : null;
+                JObject envelope = null;
+                if (content != null)
+                {
+                    foreach (JToken block in content)
+                    {
+                        if (string.Equals((string)block["type"], "text", StringComparison.Ordinal))
+                        {
+                            envelope = JObject.Parse((string)block["text"]);
+                        }
+                        else if (string.Equals((string)block["type"], "image", StringComparison.Ordinal))
+                        {
+                            string dataText = (string)block["data"];
+                            imageBytes = Convert.FromBase64String(dataText);
+                        }
+                    }
+                }
+
+                if (envelope == null)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "Tool '" + toolName + "' returned no text envelope. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                return envelope;
+            }
+
+            /// <summary>Value of an ok runtime_read_tags entry for <paramref name="tag"/>, or null when unreadable.</summary>
+            public static string EntryValue(JObject envelope, string tag)
+            {
+                if (envelope == null || !(bool)envelope["ok"])
+                {
+                    return null;
+                }
+
+                JArray tags = envelope["data"] != null ? envelope["data"]["tags"] as JArray : null;
+                if (tags == null)
+                {
+                    return null;
+                }
+
+                foreach (JObject entry in tags)
+                {
+                    if (string.Equals((string)entry["name"], tag, StringComparison.OrdinalIgnoreCase)
+                        && (bool)entry["ok"])
+                    {
+                        return (string)entry["value"];
+                    }
+                }
+
+                return null;
+            }
+
+            private JObject WaitForId(int id)
+            {
+                long deadline = Environment.TickCount + ResponseTimeoutMs;
+                while (Environment.TickCount < deadline)
+                {
+                    List<string> snapshot;
+                    lock (_gate)
+                    {
+                        snapshot = new List<string>(_stdoutLines);
+                    }
+
+                    foreach (string line in snapshot)
+                    {
+                        JObject frame;
+                        try
+                        {
+                            frame = JObject.Parse(line);
+                        }
+                        catch (JsonException)
+                        {
+                            continue;
+                        }
+
+                        JToken idToken = frame["id"];
+                        if (idToken != null && idToken.Type == JTokenType.Integer && (int)idToken == id)
+                        {
+                            return frame;
+                        }
+                    }
+
+                    if (_process.HasExited)
+                    {
+                        break;
+                    }
+
+                    Thread.Sleep(50);
+                }
+
+                string stderrTail;
+                lock (_gate)
+                {
+                    stderrTail = string.Join("\n", _stderrLines.ToArray());
+                }
+
+                throw new Xunit.Sdk.XunitException(
+                    "Timed out waiting for response id=" + id + " (tool lane).\nStderr (tail):\n" + stderrTail);
+            }
+
+            public void Dispose()
+            {
+                try
+                {
+                    if (!_process.HasExited)
+                    {
+                        try { _process.StandardInput.Close(); } catch { }
+                        if (!_process.WaitForExit(20000))
+                        {
+                            // Only ever this client's own server process.
+                            _process.Kill();
+                            _process.WaitForExit(5000);
+                        }
+                    }
+                }
+                catch
+                {
+                    // Best-effort client cleanup only.
+                }
+                finally
+                {
+                    _process.Dispose();
+                }
+            }
+
+            private static string LocateServerExe()
+            {
+                string directory = AppDomain.CurrentDomain.BaseDirectory;
+                string solutionRoot = null;
+                for (int depth = 0; depth < 12 && directory != null; depth++)
+                {
+                    if (File.Exists(Path.Combine(directory, "CitechMcp.sln")))
+                    {
+                        solutionRoot = directory;
+                        break;
+                    }
+
+                    DirectoryInfo parent = Directory.GetParent(directory);
+                    directory = parent != null ? parent.FullName : null;
+                }
+
+                if (solutionRoot == null)
+                {
+                    return null;
+                }
+
+                string[] candidates =
+                {
+                    Path.Combine(solutionRoot, "src", "CitechMcp.Server", "bin", "x86", "Debug", "net48", "CitechMcp.Server.exe"),
+                    Path.Combine(solutionRoot, "src", "CitechMcp.Server", "bin", "Debug", "net48", "CitechMcp.Server.exe"),
+                    Path.Combine(solutionRoot, "src", "CitechMcp.Server", "bin", "x86", "Release", "net48", "CitechMcp.Server.exe"),
+                    Path.Combine(solutionRoot, "src", "CitechMcp.Server", "bin", "Release", "net48", "CitechMcp.Server.exe")
+                };
+                foreach (string candidate in candidates)
+                {
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+
+                return null;
             }
         }
 
@@ -5930,6 +7247,90 @@ namespace CitechMcp.Tests
             /// to keep the pack-rebuilt index (compile must reach UNIT
             /// validation instead of fataling F4019).
             /// </summary>
+            /// <summary>
+            /// Ticket #32 lane 1 induced-ii carrier (temp copy only):
+            /// raw-append a Trend row whose EXPR is a plain identifier
+            /// naming a missing tag, bypassing the tool's strict
+            /// plain-identifier validation so the COMPILER must surface
+            /// it. Deletes Trend.NDX (pack rebuilds it, ADR 0011).
+            /// </summary>
+            public void AppendBadTrendRowViaEngine(string trendName, string missingExpr)
+            {
+                string path = Directory.GetFiles(_projectDirectory)
+                    .FirstOrDefault(f => string.Equals(Path.GetFileName(f), "trend.dbf", StringComparison.OrdinalIgnoreCase));
+                Assert.True(path != null, "Trend.dbf not found in temp project: " + _projectDirectory);
+                DbfTableFile table = DbfTableFile.ReadFromFile(path);
+                byte[] raw = table.CreateBlankRecordBytes();
+                ApplyIfPresent(table, raw, "NAME", trendName);
+                ApplyIfPresent(table, raw, "EXPR", missingExpr);
+                ApplyIfPresent(table, raw, "SAMPLEPER", "00:00:02");
+                ApplyIfPresent(table, raw, "PERIOD", "24:00:00");
+                ApplyIfPresent(table, raw, "TYPE", "TRN_PERIODIC");
+                ApplyIfPresent(table, raw, "CLUSTER", ClusterName);
+                table.Records.Add(new DbfRecord(table.Records.Count, false, raw, table.DecodeRecord(raw)));
+                File.WriteAllBytes(path, table.ToBytes());
+
+                string ndx = Directory.GetFiles(_projectDirectory)
+                    .FirstOrDefault(f => string.Equals(Path.GetFileName(f), "trend.NDX", StringComparison.OrdinalIgnoreCase));
+                if (ndx != null)
+                {
+                    File.Delete(ndx);
+                }
+
+                _output.WriteLine(
+                    "Live induced trend row appended: NAME='" + trendName + "', EXPR='" + missingExpr
+                    + "' (raw engine, temp copy; Trend.NDX removed for pack rebuild).");
+            }
+
+            /// <summary>
+            /// Ticket #32 lane 2 evidence: verbatim raw Errlog rows
+            /// evidencing a `.ci` file (E_TABLE or E_PAGE carrying a
+            /// .ci path/stem), read straight from the temp project's
+            /// Errlog.dbf so the live row shape (ADR 0015 Lane E:
+            /// E_REC='0', line inside E_CONTEXT as Line[N]) is recorded
+            /// without production-reader interpretation.
+            /// </summary>
+            public string DumpRawErrlogCiRows()
+            {
+                string path = Directory.GetFiles(_projectDirectory)
+                    .FirstOrDefault(f => string.Equals(Path.GetFileName(f), "errlog.DBF", StringComparison.OrdinalIgnoreCase));
+                if (path == null)
+                {
+                    return "(errlog.DBF absent in temp project)";
+                }
+
+                DbfTableFile table = DbfTableFile.ReadFromFile(path);
+                var parts = new List<string>();
+                foreach (DbfRecord record in table.Records)
+                {
+                    if (record.IsDeleted)
+                    {
+                        continue;
+                    }
+
+                    string eTable = Convert.ToString(record.Values["E_TABLE"]) ?? string.Empty;
+                    string ePage = Convert.ToString(record.Values["E_PAGE"]) ?? string.Empty;
+                    if (eTable.IndexOf(".ci", StringComparison.OrdinalIgnoreCase) < 0
+                        && ePage.IndexOf(".ci", StringComparison.OrdinalIgnoreCase) < 0
+                        && eTable.IndexOf("Live32Loop", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+
+                    parts.Add(
+                        "E_TYPE='" + Convert.ToString(record.Values["E_TYPE"]).Trim()
+                        + "' E_REC='" + Convert.ToString(record.Values["E_REC"]).Trim()
+                        + "' E_PAGE='" + Convert.ToString(record.Values["E_PAGE"]).Trim()
+                        + "' E_FIELD='" + Convert.ToString(record.Values["E_FIELD"]).Trim()
+                        + "' E_TABLE='" + eTable.Trim()
+                        + "' E_ERROR='" + Convert.ToString(record.Values["E_ERROR"]).Trim()
+                        + "' E_CONTEXT='" + Convert.ToString(record.Values["E_CONTEXT"]).Trim()
+                        + "' E_TAG='" + Convert.ToString(record.Values["E_TAG"]).Trim() + "'");
+                }
+
+                return parts.Count == 0 ? "(no .ci Errlog rows)" : string.Join("\n", parts.ToArray());
+            }
+
             public void AppendBadTagRowViaEngine(bool removeVariableNdx = true)
             {
                 string path = FindVariableDbf();

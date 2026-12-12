@@ -131,6 +131,35 @@ namespace CitechMcp.Tests
             }
         }
 
+        [Fact]
+        public void RuntimeStatusCallThenCleanExit()
+        {
+            // Ticket #32 regression: startup used to hang after stdin
+            // closed once a CtAPI probe had faulted the adapter worker
+            // (the host had to kill the server). runtime_status is data
+            // in every environment (not-running, load failure, or a
+            // wedged connect bounded by the adapter's own 15s probe
+            // budget), and the server must still exit 0 promptly.
+            using (StdioSession session = StdioSession.Start())
+            {
+                session.SendInitialize(1, "2025-06-18");
+                session.WaitForId(1);
+                session.SendRaw("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"runtime_status\",\"arguments\":{}}}");
+                JObject call = session.WaitForId(2);
+                JObject envelope = JObject.Parse((string)call["result"]["content"][0]["text"]);
+                Assert.True((bool)envelope["ok"]);
+                JObject data = (JObject)envelope["data"];
+                Assert.NotNull(data["running"]);
+                Assert.NotNull(data["connected"]);
+                Assert.NotNull(data["servers"]);
+
+                int exitCode = session.CloseAndWaitForExit(ExitTimeoutMs);
+                Assert.Equal(0, exitCode);
+            }
+        }
+
         [Theory]
         [InlineData("2024-11-05")]
         [InlineData("2025-03-26")]

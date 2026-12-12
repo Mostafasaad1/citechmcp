@@ -62,7 +62,18 @@ namespace CitechMcp.Server
                 + "registered tools: " + registry.Definitions.Count + "; "
                 + "runtime writes: " + (allowRuntimeWrites ? "ALLOWED (--allow-runtime-writes)" : "disabled (read-only; gated tools fail closed)") + ".");
 
-            return new McpStdioServer(registry, context, logger).Run();
+            int exitCode = new McpStdioServer(registry, context, logger).Run();
+
+            // Ticket #32 live evidence: after a CtAPI timeout faults the
+            // adapter's MTA worker, the abandoned thread stays wedged in a
+            // native ctapi call and the process does not terminate when
+            // Main merely returns (the transport already logged its stop;
+            // the server only died when the host killed it after 90s).
+            // The transport is stopped and the logger writes synchronously
+            // per line, so exit explicitly instead of returning into a
+            // runtime shutdown that waits on the wedged worker.
+            Environment.Exit(exitCode);
+            return exitCode;
         }
 
         /// <summary>
