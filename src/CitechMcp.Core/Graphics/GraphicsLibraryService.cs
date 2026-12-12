@@ -602,7 +602,12 @@ namespace CitechMcp.Core.Graphics
         /// bridge-returned bytes are re-validated here (image magic
         /// bytes + positive dimensions): empty/corrupt captures fail
         /// <c>preview_failed</c>; modal and project-mismatch failures
-        /// propagate from the bridge with their frozen codes. On
+        /// propagate from the bridge with their frozen codes. The
+        /// optional <c>mode</c> argument (ticket #25) defaults to
+        /// <c>thumbnail</c> (exact V1 behavior); <c>full</c> asks the
+        /// bridge for the whole-client-area <c>PrintWindow</c> lane
+        /// with silent thumbnail fallback — an unknown mode fails
+        /// <c>validation_failed</c> before any bridge call. On
         /// success the envelope data carries
         /// <c>{page_name, source_project, mime_type, width, height,
         /// capture_source}</c> and the raw bytes ride on the result as
@@ -614,6 +619,9 @@ namespace CitechMcp.Core.Graphics
             ValidateSingleSegmentProjectName(projectName);
             string pageName = TopologyToolArguments.RequireString(arguments, "page_name");
             ValidatePageName(projectName, pageName);
+            // Ticket #25: mode is validated before chain/bridge contact,
+            // so an unknown mode is validation_failed with zero bridge calls.
+            string mode = PreviewModes.Normalize(TopologyToolArguments.OptionalString(arguments, "mode"));
 
             ChainResult chain = BuildChain(projectName);
             List<string> warnings = new List<string>(chain.Warnings);
@@ -632,7 +640,7 @@ namespace CitechMcp.Core.Graphics
             }
 
             IGraphicsBuilderBridge bridge = RequireBridge();
-            PreviewCapture capture = bridge.CapturePreview(chain.Own.Name, identity.Name);
+            PreviewCapture capture = bridge.CapturePreview(chain.Own.Name, identity.Name, mode);
 
             string captureSource = capture != null ? capture.CaptureSource : null;
             byte[] imageBytes = capture != null ? capture.ImageBytes : null;

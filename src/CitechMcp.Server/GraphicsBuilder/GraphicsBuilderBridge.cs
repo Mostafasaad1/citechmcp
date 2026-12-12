@@ -45,10 +45,12 @@ namespace CitechMcp.Server.GraphicsBuilder
     /// <see cref="ApplyMutation"/> (placement/drawing/selection/
     /// property-puts on the evidenced member surface of ADR 0008;
     /// live placement proof deferred to hardening while a user Builder
-    /// session runs), <see cref="CapturePreview"/> (ticket #16:
-    /// <c>PageGetThumbnail</c> SAFEARRAY lane, then
-    /// <c>PageThumbnailToClipboard</c> clipboard lane; no evidenced
-    /// cropped full-resolution member exists — see the method remarks),
+    /// session runs), <see cref="CapturePreview"/> (ticket #16 lanes:
+    /// <c>PageGetThumbnail</c> SAFEARRAY, then
+    /// <c>PageThumbnailToClipboard</c> clipboard; ticket #25
+    /// <c>mode:"full"</c> prepends the restore-first whole-client-area
+    /// <c>PrintWindow</c> lane of ADR 0015 Lane A with silent thumbnail
+    /// fallback — see the method remarks),
     /// <see cref="DetectModalDialog"/>.
     /// </summary>
     public sealed class GraphicsBuilderBridge : IGraphicsBuilderBridge, IDisposable
@@ -160,6 +162,25 @@ namespace CitechMcp.Server.GraphicsBuilder
         private readonly TimeSpan _projectSelectSettleTimeout;
         private readonly int _projectSelectPollIntervalMs;
         private readonly Func<byte[]> _clipboardReader;
+        private readonly Func<byte[]> _fullWindowCapture;
+
+        // STA-only context for the default (production) full-window
+        // capture delegate: Func<byte[]> carries no arguments (the
+        // clipboardReader pattern), so CapturePreview publishes the
+        // project/page here on the STA thread immediately before
+        // invoking the delegate; the default delegate reads them plus
+        // the bound Builder PID to run the Win32 PrintWindow lane.
+        private string _fullWindowCaptureProjectName;
+        private string _fullWindowCapturePageName;
+
+        /// <summary>
+        /// PID of the CtDraw32 process this bridge bound/launched
+        /// (0 when unknown — e.g. several Builder processes exist and
+        /// the bound one cannot be told apart by process list alone).
+        /// Written only on the STA thread (<see cref="EnsureBoundOnSta"/>);
+        /// read by the default full-window capture delegate.
+        /// </summary>
+        private volatile int _boundBuilderProcessId;
 
         private readonly object _stateGate = new object();
         private readonly Dictionary<string, GenieSchema> _schemaCache =
@@ -201,7 +222,8 @@ namespace CitechMcp.Server.GraphicsBuilder
             TimeSpan? previewTimeout = null,
             Func<byte[]> clipboardReader = null,
             TimeSpan? projectSelectSettleTimeout = null,
-            int projectSelectPollIntervalMs = 250)
+            int projectSelectPollIntervalMs = 250,
+            Func<byte[]> fullWindowCapture = null)
         {
             _host = host ?? throw new ArgumentNullException("host");
             _logger = logger;
@@ -217,6 +239,17 @@ namespace CitechMcp.Server.GraphicsBuilder
             _projectSelectSettleTimeout = projectSelectSettleTimeout ?? TimeSpan.FromSeconds(ProjectSelectSettleTimeoutSeconds);
             _projectSelectPollIntervalMs = projectSelectPollIntervalMs > 0 ? projectSelectPollIntervalMs : 1;
             _clipboardReader = clipboardReader ?? delegate { return ClipboardImageReader.ReadDibAsBmp(); };
+            // Ticket #25: production default is the Win32 PrintWindow lane
+            // (BuilderWindowCapture), which needs the project/page context
+            // CapturePreview publishes on the STA thread just before
+            // invoking this delegate (see field remarks).
+            _fullWindowCapture = fullWindowCapture ?? delegate
+            {
+                return BuilderWindowCapture.CaptureFullWindowPng(
+                    _fullWindowCaptureProjectName,
+                    _fullWindowCapturePageName,
+                    _boundBuilderProcessId);
+            };
             _watchdog.EnsurePolling();
         }
 
@@ -1344,11 +1377,28 @@ namespace CitechMcp.Server.GraphicsBuilder
         /// recorded for the hardening ticket; until a member is proven,
         /// lane (3) simply does not exist and <c>preview_failed</c>
         /// covers its absence.
+        ///
+        /// Ticket #25 (<c>mode:"full"</c>, ADR 0015 Lane A) prepends a
+        /// Win32 lane before lanes (1)–(2): after attach/open, the
+        /// injected full-window capture delegate (production:
+        /// <see cref="BuilderWindowCapture"/> — restore-first
+        /// <c>PrintWindow(PW_RENDERFULLCONTENT)</c> on the bound
+        /// Builder's <c>ctDraw</c> main window, whole client area at
+        /// actual client-rect size, saved as PNG) must yield a
+        /// decode-validated PNG (<c>capture_source=full_window</c>). ANY
+        /// full-lane failure — delegate throws or returns null (no
+        /// window, stays iconic, 0-size, <c>PrintWindow</c> false), or
+        /// the bytes are empty/corrupt/blank — silently falls through
+        /// to lanes (1)–(2) in their exact V1 order; the call never
+        /// errors solely because the full lane failed. Thumbnail mode
+        /// never invokes the delegate. Unknown modes fail
+        /// <c>validation_failed</c> before the modal check/STA work.
         /// </summary>
-        public PreviewCapture CapturePreview(string projectName, string pageName)
+        public PreviewCapture CapturePreview(string projectName, string pageName, string mode)
         {
             RequireProjectName(projectName);
             RequirePageName(pageName);
+            bool fullMode = PreviewModes.Normalize(mode) == PreviewModes.Full;
             ThrowIfModalDialog();
 
             return RunSta<PreviewCapture>("CapturePreview", _previewTimeout, delegate
@@ -1358,6 +1408,30 @@ namespace CitechMcp.Server.GraphicsBuilder
 
                 var laneAttempts = new List<string>();
                 var laneFailures = new List<string>();
+
+                // Lane 0 (mode:"full" only, ticket #25): restore-first
+                // whole-client-area PrintWindow capture. Any failure —
+                // thrown, null, empty/corrupt/blank — falls through to
+                // the V1 thumbnail lanes below, never an error by itself.
+                if (fullMode)
+                {
+                    laneAttempts.Add(PreviewCaptureSources.FullWindow);
+                    try
+                    {
+                        _fullWindowCaptureProjectName = projectName;
+                        _fullWindowCapturePageName = pageName;
+                        byte[] fullBytes = _fullWindowCapture();
+                        PreviewCapture capture = TryDecodePreview(fullBytes, PreviewCaptureSources.FullWindow, laneFailures);
+                        if (capture != null)
+                        {
+                            return capture;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        laneFailures.Add(PreviewCaptureSources.FullWindow + ": " + ex.Message);
+                    }
+                }
 
                 // Lane 1: COM thumbnail SAFEARRAY.
                 laneAttempts.Add(PreviewCaptureSources.ComThumbnail);
@@ -1402,10 +1476,13 @@ namespace CitechMcp.Server.GraphicsBuilder
                     { "lanes_attempted", laneAttempts.Cast<object>().ToList() },
                     { "lane_failures", laneFailures.Cast<object>().ToList() }
                 };
+                string laneSummary = fullMode
+                    ? "full-window, COM thumbnail, and clipboard thumbnail lanes all failed"
+                    : "COM thumbnail and clipboard thumbnail lanes both failed; no full-resolution capture member is evidenced in the Builder COM surface";
                 throw new ToolException(
                     ToolErrorCode.PreviewFailed,
                     "Graphics Builder returned no usable preview image for Graphics Page '" + pageName
-                    + "' in Project '" + projectName + "' (COM thumbnail and clipboard thumbnail lanes both failed; no full-resolution capture member is evidenced in the Builder COM surface).",
+                    + "' in Project '" + projectName + "' (" + laneSummary + ").",
                     details);
             });
         }
@@ -1571,6 +1648,11 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 _application = _invoker.BindActiveApplication();
                 _launchedByUs = false;
+                // Ticket #25: remember the bound Builder PID when it can
+                // be told apart (exactly one CtDraw32 process) so the
+                // full-window capture prefers this bridge's own window.
+                // Best-effort only: 0 = unknown, title rule applies.
+                _boundBuilderProcessId = SoleBuilderProcessId(BuilderProcessIdsSnapshot());
                 LogInfo("Attached to the running Graphics Builder instance.");
             }
             catch (ComInvocationException)
@@ -1580,10 +1662,55 @@ namespace CitechMcp.Server.GraphicsBuilder
                     throw;
                 }
 
+                HashSet<int> beforeLaunch = BuilderProcessIdsSnapshot();
                 _application = _invoker.LaunchApplication();
                 _launchedByUs = true;
+                HashSet<int> afterLaunch = BuilderProcessIdsSnapshot();
+                afterLaunch.ExceptWith(beforeLaunch);
+                _boundBuilderProcessId = SoleBuilderProcessId(afterLaunch);
+                if (_boundBuilderProcessId == 0)
+                {
+                    _boundBuilderProcessId = SoleBuilderProcessId(BuilderProcessIdsSnapshot());
+                }
+
                 LogInfo("Launched a new visible Graphics Builder instance.");
             }
+        }
+
+        /// <summary>Snapshot of running CtDraw32 PIDs (best-effort; empty on failure).</summary>
+        private static HashSet<int> BuilderProcessIdsSnapshot()
+        {
+            var ids = new HashSet<int>();
+            try
+            {
+                foreach (Process process in Process.GetProcessesByName(ModalDialogWatchdog.BuilderProcessName))
+                {
+                    try { ids.Add(process.Id); }
+                    finally { process.Dispose(); }
+                }
+            }
+            catch (Exception)
+            {
+                // PID preference is best-effort (ticket #25): an empty
+                // snapshot just falls back to the window-title rule.
+            }
+
+            return ids;
+        }
+
+        private static int SoleBuilderProcessId(HashSet<int> ids)
+        {
+            if (ids == null || ids.Count != 1)
+            {
+                return 0;
+            }
+
+            foreach (int id in ids)
+            {
+                return id;
+            }
+
+            return 0;
         }
 
         /// <summary>

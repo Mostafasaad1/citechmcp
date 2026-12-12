@@ -366,9 +366,13 @@ namespace CitechMcp.Tests.Fakes
             get { return CallLog.FindAll(entry => entry == "CapturePreview").Count; }
         }
 
-        public PreviewCapture CapturePreview(string projectName, string pageName)
+        /// <summary>Mode passed to the most recent <see cref="CapturePreview"/> call (ticket #25).</summary>
+        public string LastPreviewMode { get; set; }
+
+        public PreviewCapture CapturePreview(string projectName, string pageName, string mode)
         {
             CallLog.Add("CapturePreview");
+            LastPreviewMode = mode;
             ThrowIfModalDialog();
             ThrowIfProjectMismatch(projectName);
             if (PreviewFailure != null)

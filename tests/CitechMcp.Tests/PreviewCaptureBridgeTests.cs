@@ -26,7 +26,7 @@ namespace CitechMcp.Tests
         private readonly FakeCitectHostEnvironment _host = new FakeCitectHostEnvironment();
         private readonly FakeComInvoker _invoker = new FakeComInvoker();
 
-        private GraphicsBuilderBridge CreateBridge(Func<ModalDialogInfo> modalProbe = null, Func<byte[]> clipboardReader = null)
+        private GraphicsBuilderBridge CreateBridge(Func<ModalDialogInfo> modalProbe = null, Func<byte[]> clipboardReader = null, Func<byte[]> fullWindowCapture = null)
         {
             return new GraphicsBuilderBridge(
                 _host,
@@ -40,7 +40,8 @@ namespace CitechMcp.Tests
                 null,
                 null,
                 null,
-                clipboardReader ?? (delegate { return null; }));
+                clipboardReader ?? (delegate { return null; }),
+                fullWindowCapture: fullWindowCapture);
         }
 
         [Fact]
@@ -58,7 +59,7 @@ namespace CitechMcp.Tests
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
-                PreviewCapture capture = bridge.CapturePreview("qq", "Home");
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Thumbnail);
 
                 Assert.Equal("com_thumbnail", capture.CaptureSource);
                 Assert.Equal("image/png", capture.MimeType);
@@ -88,7 +89,7 @@ namespace CitechMcp.Tests
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
-                PreviewCapture capture = bridge.CapturePreview("qq", "Home");
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Thumbnail);
 
                 Assert.Equal("com_thumbnail", capture.CaptureSource);
                 Assert.Equal(1, _invoker.CallCount("PageOpen"));
@@ -111,7 +112,7 @@ namespace CitechMcp.Tests
 
             using (GraphicsBuilderBridge bridge = CreateBridge(clipboardReader: delegate { return bmp; }))
             {
-                PreviewCapture capture = bridge.CapturePreview("qq", "Home");
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Thumbnail);
 
                 Assert.Equal("clipboard_thumbnail", capture.CaptureSource);
                 Assert.Equal("image/bmp", capture.MimeType);
@@ -134,7 +135,7 @@ namespace CitechMcp.Tests
 
             using (GraphicsBuilderBridge bridge = CreateBridge(clipboardReader: delegate { return goodPng; }))
             {
-                PreviewCapture capture = bridge.CapturePreview("qq", "Home");
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Thumbnail);
 
                 Assert.Equal("clipboard_thumbnail", capture.CaptureSource);
                 Assert.Equal(goodPng, capture.ImageBytes);
@@ -151,7 +152,7 @@ namespace CitechMcp.Tests
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
-                ToolException ex = Assert.Throws<ToolException>(() => bridge.CapturePreview("qq", "Home"));
+                ToolException ex = Assert.Throws<ToolException>(() => bridge.CapturePreview("qq", "Home", PreviewModes.Thumbnail));
 
                 Assert.Equal("preview_failed", ex.Code.ToWireString());
                 Dictionary<string, object> details = Assert.IsType<Dictionary<string, object>>(ex.Details);
@@ -172,7 +173,7 @@ namespace CitechMcp.Tests
 
             using (GraphicsBuilderBridge bridge = CreateBridge(modalProbe: delegate { return dialog; }))
             {
-                ToolException ex = Assert.Throws<ToolException>(() => bridge.CapturePreview("qq", "Home"));
+                ToolException ex = Assert.Throws<ToolException>(() => bridge.CapturePreview("qq", "Home", PreviewModes.Thumbnail));
 
                 Assert.Equal("builder_modal_dialog", ex.Code.ToWireString());
                 Assert.Equal(0, _invoker.CallCount("PageGetThumbnail"));
@@ -188,12 +189,224 @@ namespace CitechMcp.Tests
 
             using (GraphicsBuilderBridge bridge = CreateBridge())
             {
-                ToolException ex = Assert.Throws<ToolException>(() => bridge.CapturePreview("qq", "Home"));
+                ToolException ex = Assert.Throws<ToolException>(() => bridge.CapturePreview("qq", "Home", PreviewModes.Thumbnail));
 
                 Assert.Equal("builder_project_mismatch", ex.Code.ToWireString());
                 Assert.Equal(0, _invoker.CallCount("PageOpen"));
                 Assert.Equal(0, _invoker.CallCount("PageGetThumbnail"));
                 Assert.Equal(0, _invoker.CallCount("PageThumbnailToClipboard"));
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Ticket #25: mode:"full" PrintWindow lane (injected delegate;
+        // production Win32 lane returns null for no-window/iconic/0-size,
+        // exercised here as a null-returning delegate) with silent
+        // fallback to the exact V1 thumbnail lane order.
+        // ------------------------------------------------------------------
+
+        [Fact]
+        public void FullModeReturnsFullWindowCaptureWithoutThumbnailLanes()
+        {
+            byte[] fullPng = TestImages.MakePng(8, 5);
+            int fullCalls = 0;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { fullCalls++; return fullPng; }))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Full);
+
+                Assert.Equal("full_window", capture.CaptureSource);
+                Assert.Equal("image/png", capture.MimeType);
+                Assert.Equal(8, capture.Width);
+                Assert.Equal(5, capture.Height);
+                Assert.Equal(fullPng, capture.ImageBytes);
+                Assert.Equal(1, fullCalls);
+                Assert.Equal(0, _invoker.CallCount("PageGetThumbnail"));
+                Assert.Equal(0, _invoker.CallCount("PageThumbnailToClipboard"));
+            }
+        }
+
+        [Fact]
+        public void FullModeUnavailableWindowFallsBackToComThumbnail()
+        {
+            // The production delegate returns null when there is no
+            // ctDraw window (headless), the window stays iconic, or the
+            // client rect is 0-sized (ADR 0015 Lane A failure modes).
+            byte[] png = TestImages.MakePng(6, 4);
+            int fullCalls = 0;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageGetThumbnail", png);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { fullCalls++; return null; }))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Full);
+
+                Assert.Equal("com_thumbnail", capture.CaptureSource);
+                Assert.Equal(png, capture.ImageBytes);
+                Assert.Equal(1, fullCalls);
+                Assert.Equal(1, _invoker.CallCount("PageGetThumbnail"));
+            }
+        }
+
+        [Fact]
+        public void FullModeBlankCaptureFallsBackToComThumbnail()
+        {
+            byte[] blankPng = TestImages.MakePng(4, 4, blank: true);
+            byte[] goodPng = TestImages.MakePng(4, 4);
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageGetThumbnail", goodPng);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { return blankPng; }))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Full);
+
+                Assert.Equal("com_thumbnail", capture.CaptureSource);
+                Assert.Equal(goodPng, capture.ImageBytes);
+            }
+        }
+
+        [Fact]
+        public void FullModeThrowingCaptureFallsBackToComThumbnail()
+        {
+            byte[] png = TestImages.MakePng(6, 4);
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageGetThumbnail", png);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { throw new InvalidOperationException("PrintWindow unavailable"); }))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Full);
+
+                Assert.Equal("com_thumbnail", capture.CaptureSource);
+                Assert.Equal(png, capture.ImageBytes);
+            }
+        }
+
+        [Fact]
+        public void ThumbnailModeNeverInvokesFullCapture()
+        {
+            byte[] png = TestImages.MakePng(6, 4);
+            int fullCalls = 0;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageGetThumbnail", png);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { fullCalls++; return TestImages.MakePng(8, 5); }))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Thumbnail);
+
+                Assert.Equal("com_thumbnail", capture.CaptureSource);
+                Assert.Equal(0, fullCalls);
+            }
+        }
+
+        [Fact]
+        public void AbsentModeDefaultsToThumbnailAndNeverInvokesFullCapture()
+        {
+            byte[] png = TestImages.MakePng(6, 4);
+            int fullCalls = 0;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageGetThumbnail", png);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { fullCalls++; return TestImages.MakePng(8, 5); }))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", null);
+
+                Assert.Equal("com_thumbnail", capture.CaptureSource);
+                Assert.Equal(0, fullCalls);
+            }
+        }
+
+        [Fact]
+        public void FullModeAllLanesFailingReportsFullWindowFirst()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageGetThumbnail", new byte[0]);
+            _invoker.OnThrows("PageThumbnailToClipboard", DispEException, "no clipboard");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { return null; }))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    () => bridge.CapturePreview("qq", "Home", PreviewModes.Full));
+
+                Assert.Equal("preview_failed", ex.Code.ToWireString());
+                Dictionary<string, object> details = Assert.IsType<Dictionary<string, object>>(ex.Details);
+                var lanes = Assert.IsType<List<object>>(details["lanes_attempted"]);
+                Assert.Equal("full_window", lanes[0].ToString());
+                Assert.Contains("com_thumbnail", lanes.Select(o => o.ToString()));
+                Assert.Contains("clipboard_thumbnail", lanes.Select(o => o.ToString()));
+                var failures = Assert.IsType<List<object>>(details["lane_failures"]);
+                Assert.Equal(3, failures.Count);
+            }
+        }
+
+        [Fact]
+        public void FullModeModalFailsFastBeforeFullCapture()
+        {
+            var dialog = new ModalDialogInfo { Title = "Citect Graphics Builder", Text = "Save changes?" };
+            int fullCalls = 0;
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                modalProbe: delegate { return dialog; },
+                fullWindowCapture: delegate { fullCalls++; return TestImages.MakePng(8, 5); }))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    () => bridge.CapturePreview("qq", "Home", PreviewModes.Full));
+
+                Assert.Equal("builder_modal_dialog", ex.Code.ToWireString());
+                Assert.Equal(0, fullCalls);
+                Assert.Equal(0, _invoker.CallCount("PageGetThumbnail"));
+                Assert.Equal(0, _invoker.CallCount("PageThumbnailToClipboard"));
+            }
+        }
+
+        [Fact]
+        public void FullModeProjectMismatchFailsBeforeFullCapture()
+        {
+            int fullCalls = 0;
+            _invoker.OnReturns("ProjectSelected", "Example");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { fullCalls++; return TestImages.MakePng(8, 5); }))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    () => bridge.CapturePreview("qq", "Home", PreviewModes.Full));
+
+                Assert.Equal("builder_project_mismatch", ex.Code.ToWireString());
+                Assert.Equal(0, fullCalls);
+                Assert.Equal(0, _invoker.CallCount("PageGetThumbnail"));
+                Assert.Equal(0, _invoker.CallCount("PageThumbnailToClipboard"));
+            }
+        }
+
+        [Fact]
+        public void UnknownModeFailsValidationBeforeAnyLane()
+        {
+            int fullCalls = 0;
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { fullCalls++; return TestImages.MakePng(8, 5); }))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    () => bridge.CapturePreview("qq", "Home", "huge"));
+
+                Assert.Equal("validation_failed", ex.Code.ToWireString());
+                Assert.Equal(0, fullCalls);
+                Assert.Equal(0, _invoker.CallCount("ProjectSelected"));
+                Assert.Equal(0, _invoker.CallCount("PageGetThumbnail"));
             }
         }
     }

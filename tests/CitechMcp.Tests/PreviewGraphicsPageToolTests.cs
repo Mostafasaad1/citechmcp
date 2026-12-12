@@ -74,16 +74,19 @@ namespace CitechMcp.Tests
             }
         }
 
-        private ToolResult Preview(string pageName = Page)
+        private ToolResult Preview(string pageName = Page, string mode = null)
         {
-            return _registry.Dispatch(
-                PreviewGraphicsPageTool.ToolName,
-                new Dictionary<string, object>
-                {
-                    { "project_name", Project },
-                    { "page_name", pageName }
-                },
-                _context);
+            var arguments = new Dictionary<string, object>
+            {
+                { "project_name", Project },
+                { "page_name", pageName }
+            };
+            if (mode != null)
+            {
+                arguments["mode"] = mode;
+            }
+
+            return _registry.Dispatch(PreviewGraphicsPageTool.ToolName, arguments, _context);
         }
 
         private static Dictionary<string, object> DataOf(ToolResult result)
@@ -194,6 +197,122 @@ namespace CitechMcp.Tests
             _bridge.PreviewBytes = TestImages.MakePng(2, 2);
 
             ToolResult result = Preview();
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.BuilderProjectMismatch, result.Error.Code);
+            Assert.Equal("builder_project_mismatch", result.Error.WireCode);
+        }
+
+        // ------------------------------------------------------------------
+        // Ticket #25: optional mode argument (thumbnail default = V1;
+        // full = whole-client-area lane with thumbnail fallback inside
+        // the bridge — the fake names the serving lane).
+        // ------------------------------------------------------------------
+
+        [Fact]
+        public void FullModeReturnsFullWindowCapture()
+        {
+            byte[] png = TestImages.MakePng(6, 4);
+            _bridge.PreviewBytes = png;
+            _bridge.PreviewWidth = 6;
+            _bridge.PreviewHeight = 4;
+            _bridge.PreviewMimeType = "image/png";
+            _bridge.PreviewCaptureSource = PreviewCaptureSources.FullWindow;
+
+            ToolResult result = Preview(mode: PreviewModes.Full);
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal("full_window", data["capture_source"]);
+            Assert.Equal("image/png", data["mime_type"]);
+            Assert.Equal(6, data["width"]);
+            Assert.Equal(4, data["height"]);
+            Assert.Equal(png, result.ImageBytes);
+            Assert.Equal(PreviewModes.Full, _bridge.LastPreviewMode);
+            Assert.Equal(1, _bridge.PreviewCallCount);
+        }
+
+        [Fact]
+        public void FullModeFallbackSourceFlowsThroughUnchanged()
+        {
+            // Bridge-side fallback (full lane failed -> com_thumbnail)
+            // surfaces verbatim: the envelope names the serving lane.
+            byte[] png = TestImages.MakePng(6, 4);
+            _bridge.PreviewBytes = png;
+            _bridge.PreviewWidth = 6;
+            _bridge.PreviewHeight = 4;
+            _bridge.PreviewCaptureSource = PreviewCaptureSources.ComThumbnail;
+
+            ToolResult result = Preview(mode: PreviewModes.Full);
+
+            Assert.True(result.Ok);
+            Assert.Equal("com_thumbnail", DataOf(result)["capture_source"]);
+            Assert.Equal(PreviewModes.Full, _bridge.LastPreviewMode);
+        }
+
+        [Fact]
+        public void ThumbnailModePassesThumbnailToBridge()
+        {
+            _bridge.PreviewBytes = TestImages.MakePng(6, 4);
+            _bridge.PreviewWidth = 6;
+            _bridge.PreviewHeight = 4;
+            _bridge.PreviewCaptureSource = PreviewCaptureSources.ComThumbnail;
+
+            ToolResult result = Preview(mode: PreviewModes.Thumbnail);
+
+            Assert.True(result.Ok);
+            Assert.Equal("com_thumbnail", DataOf(result)["capture_source"]);
+            Assert.Equal(PreviewModes.Thumbnail, _bridge.LastPreviewMode);
+        }
+
+        [Fact]
+        public void DefaultModePassesThumbnailToBridge()
+        {
+            _bridge.PreviewBytes = TestImages.MakePng(6, 4);
+            _bridge.PreviewWidth = 6;
+            _bridge.PreviewHeight = 4;
+            _bridge.PreviewCaptureSource = PreviewCaptureSources.ComThumbnail;
+
+            ToolResult result = Preview();
+
+            Assert.True(result.Ok);
+            Assert.Equal(PreviewModes.Thumbnail, _bridge.LastPreviewMode);
+        }
+
+        [Fact]
+        public void InvalidModeFailsValidationBeforeAnyBridgeCall()
+        {
+            _bridge.PreviewBytes = TestImages.MakePng(6, 4);
+
+            ToolResult result = Preview(mode: "huge");
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+            Assert.Equal("validation_failed", result.Error.WireCode);
+            Assert.Equal(0, _bridge.PreviewCallCount);
+            Assert.Empty(_bridge.CallLog);
+        }
+
+        [Fact]
+        public void FullModeModalPropagates()
+        {
+            _bridge.ModalDialog = new ModalDialogInfo { Title = "Save changes?", Text = "Save before preview?" };
+
+            ToolResult result = Preview(mode: PreviewModes.Full);
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.BuilderModalDialog, result.Error.Code);
+            Assert.Equal("builder_modal_dialog", result.Error.WireCode);
+        }
+
+        [Fact]
+        public void FullModeProjectMismatchPropagates()
+        {
+            _bridge.OpenProjectOverride = "OtherProj";
+            _bridge.PreviewBytes = TestImages.MakePng(2, 2);
+            _bridge.PreviewCaptureSource = PreviewCaptureSources.FullWindow;
+
+            ToolResult result = Preview(mode: PreviewModes.Full);
 
             Assert.False(result.Ok);
             Assert.Equal(ToolErrorCode.BuilderProjectMismatch, result.Error.Code);

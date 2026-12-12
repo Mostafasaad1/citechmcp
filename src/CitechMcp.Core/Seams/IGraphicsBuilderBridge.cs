@@ -107,16 +107,23 @@ namespace CitechMcp.Core.Seams
         /// **Project**, open/activate the page, then try the evidenced
         /// lanes in order — COM <c>PageGetThumbnail(Project, Page)</c>
         /// SAFEARRAY first, then <c>PageThumbnailToClipboard(Size)</c>
-        /// clipboard thumbnail). No cropped full-resolution lane is
-        /// implemented: no TLB/help member evidences copying a whole
-        /// **Graphics Page** as a full-resolution image (the clipboard
-        /// copy members copy selected objects/metafiles, <c>PagePrint</c>
-        /// prints). Returns the decode-validated capture with lane
-        /// provenance; modal and project-mismatch failures propagate
-        /// with their frozen codes, and <c>preview_failed</c> is thrown
-        /// when no lane yields a non-blank decodable image.
+        /// clipboard thumbnail). <paramref name="mode"/> <c>"full"</c>
+        /// (ticket #25, ADR 0015 Lane A) prepends the whole-client-area
+        /// restore-first <c>PrintWindow</c> lane
+        /// (<see cref="PreviewCaptureSources.FullWindow"/>): on ANY
+        /// full-lane failure (no <c>ctDraw</c> window, stays iconic,
+        /// 0-size client, blank/undecodable pixels, <c>PrintWindow</c>
+        /// failure) it silently falls back to the thumbnail lanes
+        /// above — never an error solely because the full lane failed.
+        /// <c>"thumbnail"</c> (or null/absent) is the exact V1 lane
+        /// order. Unknown modes fail <c>validation_failed</c>. Returns
+        /// the decode-validated capture with lane provenance naming
+        /// the lane that actually served; modal and project-mismatch
+        /// failures propagate with their frozen codes in both modes,
+        /// and <c>preview_failed</c> is thrown when no lane yields a
+        /// non-blank decodable image.
         /// </summary>
-        PreviewCapture CapturePreview(string projectName, string pageName);
+        PreviewCapture CapturePreview(string projectName, string pageName, string mode);
 
         /// <summary>Run <c>ProjectCompile</c> and return the parsed <b>Compile Report</b>.</summary>
         CompileReport ProjectCompile(string projectName);

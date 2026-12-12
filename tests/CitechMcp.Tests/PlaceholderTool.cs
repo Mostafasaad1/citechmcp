@@ -101,7 +101,7 @@ namespace CitechMcp.Tests
                         data["mutated_object_type"] = mutated.ObjectType;
                     }
 
-                    PreviewCapture preview = context.GraphicsBuilder.CapturePreview(projectName, pageName);
+                    PreviewCapture preview = context.GraphicsBuilder.CapturePreview(projectName, pageName, PreviewModes.Thumbnail);
                     data["preview_byte_count"] = preview == null || preview.ImageBytes == null ? 0 : preview.ImageBytes.Length;
                 }
 

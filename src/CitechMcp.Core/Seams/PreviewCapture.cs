@@ -1,3 +1,7 @@
+using System;
+using System.Collections.Generic;
+using CitechMcp.Core.Tools;
+
 namespace CitechMcp.Core.Seams
 {
     /// <summary>
@@ -11,6 +15,70 @@ namespace CitechMcp.Core.Seams
 
         /// <summary><c>PageThumbnailToClipboard(Size)</c> + clipboard DIB lane (TLB + Extensibility help).</summary>
         public const string ClipboardThumbnail = "clipboard_thumbnail";
+
+        /// <summary>Whole Builder client-area <c>PrintWindow</c> lane (<c>mode:"full"</c>, ticket #25, ADR 0015 Lane A).</summary>
+        public const string FullWindow = "full_window";
+    }
+
+    /// <summary>
+    /// Capture modes for <c>preview_graphics_page</c> (ticket #25):
+    /// <c>thumbnail</c> is the exact V1 behavior and the default when
+    /// <c>mode</c> is absent; <c>full</c> tries the whole-client-area
+    /// <c>PrintWindow</c> lane first and silently falls back to the
+    /// thumbnail lanes on any failure.
+    /// </summary>
+    public static class PreviewModes
+    {
+        /// <summary>V1 thumbnail lanes only (<c>com_thumbnail</c>, then <c>clipboard_thumbnail</c>).</summary>
+        public const string Thumbnail = "thumbnail";
+
+        /// <summary>Restore-first whole-client-area <c>PrintWindow</c> lane, then thumbnail fallback.</summary>
+        public const string Full = "full";
+
+        /// <summary>
+        /// Canonicalizes a caller-supplied <paramref name="mode"/>:
+        /// null (absent) defaults to <see cref="Thumbnail"/>; the two
+        /// documented values match case-insensitively after trimming;
+        /// anything else (including an explicit empty string) fails
+        /// <c>validation_failed</c> before any bridge contact.
+        /// </summary>
+        public static string Normalize(string mode)
+        {
+            if (mode == null)
+            {
+                return Thumbnail;
+            }
+
+            string trimmed = mode.Trim();
+            if (string.Equals(trimmed, Thumbnail, StringComparison.OrdinalIgnoreCase))
+            {
+                return Thumbnail;
+            }
+
+            if (string.Equals(trimmed, Full, StringComparison.OrdinalIgnoreCase))
+            {
+                return Full;
+            }
+
+            string message = "Argument 'mode' must be \"thumbnail\" or \"full\" but was '" + mode + "'.";
+            throw new ToolException(
+                ToolErrorCode.ValidationFailed,
+                message,
+                new Dictionary<string, object>
+                {
+                    { "mode", mode },
+                    {
+                        "issues", new List<object>
+                        {
+                            new Dictionary<string, object>
+                            {
+                                { "field", "mode" },
+                                { "message", message }
+                            }
+                        }
+                    }
+                });
+        }
     }
 
     /// <summary>
@@ -29,7 +97,7 @@ namespace CitechMcp.Core.Seams
     {
         public byte[] ImageBytes { get; set; }
 
-        /// <summary>Lane provenance: <c>com_thumbnail</c> or <c>clipboard_thumbnail</c> (or null when unknown/fake).</summary>
+        /// <summary>Lane provenance: <c>full_window</c>, <c>com_thumbnail</c> or <c>clipboard_thumbnail</c> (or null when unknown/fake).</summary>
         public string CaptureSource { get; set; }
 
         /// <summary>Media type of <see cref="ImageBytes"/> (for example <c>image/png</c>), or null when unknown (the tool sniffs it).</summary>

@@ -15,10 +15,10 @@ namespace CitechMcp.Core.Tools
             return new ToolDefinition(
                 ToolName,
                 "Capture a visual preview image of a Graphics Page through the attached Graphics Builder (view-only navigation: the page is opened/activated in the same-Project Builder session; nothing is mutated, saved, or write-locked, and no Studio Lockout applies). "
-                + "Arguments: project_name, page_name (required). "
-                + "The page must exist (live PAGES row or .ctg file across the Project/Include chain) or the call fails not_found before Builder is attached. "
-                + "Capture lanes in order: COM PageGetThumbnail SAFEARRAY, then clipboard thumbnail (PageThumbnailToClipboard); no cropped full-resolution lane is evidenced in the Builder COM surface, so when neither lane yields a non-blank decodable image the call fails preview_failed. A blocking modal dialog fails fast with builder_modal_dialog. "
-                + "Returns page_name, source_project, mime_type, width, height, capture_source (com_thumbnail|clipboard_thumbnail) in the standard envelope data, PLUS a real MCP image content block carrying the image bytes.",
+                + "Arguments: project_name, page_name (required); mode (optional, \"thumbnail\" default = exact V1 behavior, or \"full\"). "
+                + "The page must exist (live PAGES row or .ctg file across the Project/Include chain) or the call fails not_found before Builder is attached. An unknown mode fails validation_failed before Builder is attached. "
+                + "Thumbnail capture lanes in order: COM PageGetThumbnail SAFEARRAY, then clipboard thumbnail (PageThumbnailToClipboard). Mode \"full\" first tries a whole Builder client-area PrintWindow capture (PW_RENDERFULLCONTENT after restoring the minimized window; capture_source full_window, sized to the live client rect — never cropped to canvas) and silently falls back to those same thumbnail lanes on any full-lane failure (window minimized/offscreen/headless/blank), never erroring solely because the full lane failed. When no lane yields a non-blank decodable image the call fails preview_failed. A blocking modal dialog fails fast with builder_modal_dialog. "
+                + "Returns page_name, source_project, mime_type, width, height, capture_source (full_window|com_thumbnail|clipboard_thumbnail) in the standard envelope data, PLUS a real MCP image content block carrying the image bytes.",
                 new Dictionary<string, object>
                 {
                     { "type", "object" },
@@ -26,7 +26,8 @@ namespace CitechMcp.Core.Tools
                         "properties", new Dictionary<string, object>
                         {
                             { "project_name", new Dictionary<string, object> { { "type", "string" } } },
-                            { "page_name", new Dictionary<string, object> { { "type", "string" } } }
+                            { "page_name", new Dictionary<string, object> { { "type", "string" } } },
+                            { "mode", new Dictionary<string, object> { { "type", "string" } } }
                         }
                     },
                     { "required", new List<object> { "project_name", "page_name" } },
