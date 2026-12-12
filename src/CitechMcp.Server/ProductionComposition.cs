@@ -39,6 +39,7 @@ namespace CitechMcp.Server
     /// one <c>FileCitectIniStore</c> instance, exposes it on
     /// <see cref="ToolContext.CitectIniStore"/>, and hands the same instance
     /// to the Runtime adapter.
+    /// Ticket #39 adds <c>search_graphics_library</c> (52 → 53).
     /// </summary>
     internal static class ProductionComposition
     {
@@ -83,6 +84,7 @@ namespace CitechMcp.Server
             registry.Register(RestoreBackupTool.CreateDefinition());
             registry.Register(ListGraphicsPagesTool.CreateDefinition());
             registry.Register(ListGraphicsLibraryTool.CreateDefinition());
+            registry.Register(SearchGraphicsLibraryTool.CreateDefinition());
             registry.Register(InspectGenieTool.CreateDefinition());
             registry.Register(InspectGraphicsPageTool.CreateDefinition());
             registry.Register(CreateGraphicsPageTool.CreateDefinition());
