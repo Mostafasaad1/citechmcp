@@ -921,6 +921,61 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Write_RuntimeLockoutBlocksUpsertAndDeleteWithBytesUnchanged()
+        {
+            byte[] before = ReadProjectFile("computer.DBF");
+            _host.RuntimeRunning = true;
+
+            ToolResult result = Upsert("computer", new Dictionary<string, object>
+            {
+                { "NAME", "LocalComputer" }, { "COMMENT", "should not persist" }
+            });
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, result.Error.Code);
+            Assert.Equal("runtime_lockout", result.Error.WireCode);
+            Dictionary<string, object> details = ErrorDetailsOf(result);
+            Assert.Equal(ProjectName, details["project_name"]);
+            Assert.Equal("runtime_running", details["reason"]);
+            Assert.Equal(before, ReadProjectFile("computer.DBF"));
+            Assert.False(Directory.Exists(Path.Combine(_backupsDirectory, ProjectName)));
+
+            // Reads are not blocked by Runtime Lockout.
+            Assert.True(List("computer").Ok);
+
+            ToolResult deleted = Call("delete_record", Args(
+                "table", "computer", "project_name", ProjectName,
+                "key", new Dictionary<string, object> { { "NAME", "LocalComputer" } }));
+            Assert.False(deleted.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, deleted.Error.Code);
+            Assert.Equal("runtime_lockout", deleted.Error.WireCode);
+            Assert.Equal(before, ReadProjectFile("computer.DBF"));
+            Assert.False(Directory.Exists(Path.Combine(_backupsDirectory, ProjectName)));
+        }
+
+        [Fact]
+        public void Write_GuardOrderSystemThenStudioThenRuntime()
+        {
+            byte[] before = ReadProjectFile("computer.DBF");
+            _host.RuntimeRunning = true;
+
+            // System Project block precedes Runtime Lockout.
+            ToolResult frozen = Upsert("computer", new Dictionary<string, object>
+            {
+                { "NAME", "LocalComputer" }, { "COMMENT", "nope" }
+            }, projectName: "System");
+            Assert.Equal(ToolErrorCode.SystemProjectReadonly, frozen.Error.Code);
+
+            // Studio Lockout precedes Runtime Lockout.
+            _host.StudioRunning = true;
+            ToolResult studioFirst = Upsert("computer", new Dictionary<string, object>
+            {
+                { "NAME", "LocalComputer" }, { "COMMENT", "nope" }
+            });
+            Assert.Equal(ToolErrorCode.StudioLockout, studioFirst.Error.Code);
+            Assert.Equal(before, ReadProjectFile("computer.DBF"));
+        }
+
+        [Fact]
         public void Write_SystemProjectBlocksBeforeStudioLockout()
         {
             byte[] before = ReadProjectFile("computer.DBF");

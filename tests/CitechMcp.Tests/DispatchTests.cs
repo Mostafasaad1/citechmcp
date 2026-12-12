@@ -214,10 +214,12 @@ namespace CitechMcp.Tests
         [InlineData(ToolErrorCode.BackupNotFound, "backup_not_found")]
         [InlineData(ToolErrorCode.PreviewFailed, "preview_failed")]
         [InlineData(ToolErrorCode.InternalError, "internal_error")]
+        [InlineData(ToolErrorCode.RuntimeLockout, "runtime_lockout")]
         public void FrozenV1Codes_MapToSnakeCaseWireStrings(ToolErrorCode code, string wire)
         {
             Assert.Equal(wire, code.ToWireString());
-            Assert.Equal(13, Enum.GetValues(typeof(ToolErrorCode)).Cast<ToolErrorCode>().Count());
+            // 13 frozen V1 codes plus the sole additive V2 code (ticket #19).
+            Assert.Equal(14, Enum.GetValues(typeof(ToolErrorCode)).Cast<ToolErrorCode>().Count());
         }
     }
 }

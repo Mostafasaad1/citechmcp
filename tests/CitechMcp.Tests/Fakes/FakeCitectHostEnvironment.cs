@@ -38,6 +38,8 @@ namespace CitechMcp.Tests.Fakes
 
         public bool GraphicsBuilderRunning { get; set; }
 
+        public bool RuntimeRunning { get; set; }
+
         public string ResolveCitectHome()
         {
             return CitectHome;
@@ -86,6 +88,11 @@ namespace CitechMcp.Tests.Fakes
         public bool IsGraphicsBuilderRunning()
         {
             return GraphicsBuilderRunning;
+        }
+
+        public bool IsCitectRuntimeRunning()
+        {
+            return RuntimeRunning;
         }
     }
 }

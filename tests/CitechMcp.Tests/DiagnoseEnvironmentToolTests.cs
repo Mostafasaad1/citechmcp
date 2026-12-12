@@ -61,6 +61,8 @@ namespace CitechMcp.Tests
             Assert.Equal("8.20.0000", data["citect_version"]);
             Assert.Equal(true, data["studio_running"]);
             Assert.Equal(false, data["graphics_builder_running"]);
+            Assert.Equal(false, data["runtime_running"]);
+            Assert.Equal(false, data["runtime_lockout_active"]);
             Assert.Equal(true, data["studio_lockout_active"]);
             Assert.Contains("Citect Studio (CitectIDE.exe) only", (string)data["studio_lockout_note"]);
             Assert.Contains("Graphics Builder", (string)data["studio_lockout_note"]);
@@ -86,6 +88,24 @@ namespace CitechMcp.Tests
             Assert.Null(data["citect_version"]);
             Assert.Equal(false, data["studio_running"]);
             Assert.Equal(false, data["studio_lockout_active"]);
+            Assert.Equal(false, data["runtime_running"]);
+            Assert.Equal(false, data["runtime_lockout_active"]);
+        }
+
+        [Fact]
+        public void DiagnoseReportsRuntimeRunningDistinctFromStudio()
+        {
+            _host.StudioRunning = false;
+            _host.RuntimeRunning = true;
+
+            ToolResult result = _registry.Dispatch("diagnose_environment", new Dictionary<string, object>(), CreateContext());
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = AsDictionary(result.Data);
+            Assert.Equal(true, data["runtime_running"]);
+            Assert.Equal(true, data["runtime_lockout_active"]);
+            Assert.Equal(false, data["studio_running"]);
+            Assert.Equal(false, data["studio_lockout_active"]);
         }
 
         [Fact]
@@ -95,6 +115,8 @@ namespace CitechMcp.Tests
             Assert.Equal("diagnose_environment", definition.Name);
             Assert.Contains("Studio Lockout", definition.Description);
             Assert.Contains("Citect Studio only", definition.Description);
+            Assert.Contains("runtime_running", definition.Description);
+            Assert.Contains("Runtime Lockout", definition.Description);
 
             Dictionary<string, object> schema = AsDictionary(definition.InputSchema);
             Assert.Equal("object", schema["type"]);

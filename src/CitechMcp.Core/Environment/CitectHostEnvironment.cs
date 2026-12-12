@@ -28,6 +28,7 @@ namespace CitechMcp.Core.Environment
 
         private const string StudioProcessName = "CitectIDE";
         private const string GraphicsBuilderProcessName = "CtDraw32";
+        private const string RuntimeProcessName = "Citect32";
 
         private readonly object _gate = new object();
         private readonly string _cliCitectHome;
@@ -203,6 +204,11 @@ namespace CitechMcp.Core.Environment
         public bool IsGraphicsBuilderRunning()
         {
             return IsProcessRunning(GraphicsBuilderProcessName);
+        }
+
+        public bool IsCitectRuntimeRunning()
+        {
+            return IsProcessRunning(RuntimeProcessName);
         }
 
         private void EnsureResolved()

@@ -2014,6 +2014,21 @@ namespace CitechMcp.Core.Tags
                     });
             }
 
+            // Runtime Lockout (ticket #19): system-block -> studio_lockout ->
+            // runtime_lockout -> per-Project write lock -> validation ->
+            // backup -> swap -> index rebuild.
+            if (_context.HostEnvironment.IsCitectRuntimeRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.RuntimeLockout,
+                    "Citect Runtime is running; configuration-table writes are blocked (Runtime Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "runtime_running" }
+                    });
+            }
+
             ProjectLockOwnerInfo owner;
             ProjectWriteLock writeLock = ProjectWriteLock.TryAcquire(ResolveLocksDirectory(), projectName, out owner);
             if (writeLock == null)

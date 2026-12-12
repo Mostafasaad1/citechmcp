@@ -353,6 +353,25 @@ namespace CitechMcp.Tests
         }
 
         // --------------------------------------------------------------
+        // Runtime Lockout exemption (ticket #19)
+        // --------------------------------------------------------------
+
+        [Fact]
+        public void Mutate_RuntimeRunningDoesNotBlock()
+        {
+            // Graphics writes operate through the Builder session itself
+            // and must NOT check runtime_lockout.
+            _host.RuntimeRunning = true;
+
+            ToolResult result = Call(MutateArgs(PlaceGenieOp("Pump01")));
+            Data(result);
+
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.Equal("Motor1", applied.ItemName);
+            Assert.True(_bridge.BatchCallCount >= 1);
+        }
+
+        // --------------------------------------------------------------
         // Pre-validation (zero Builder calls)
         // --------------------------------------------------------------
 

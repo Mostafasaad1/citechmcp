@@ -350,6 +350,48 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Restore_Table_RuntimeLockoutBlocks_AndLeavesTargetUntouched()
+        {
+            Dictionary<string, object> upserted = UpsertCluster("runtime test");
+            string toolBackupPath = Assert.Single(
+                Assert.IsType<List<object>>(upserted["backups"]).Select(b => (string)b).ToList());
+            byte[] targetBefore = File.ReadAllBytes(ProjectFile("cluster.DBF"));
+            int backupsBefore = BackupFileCount(BackupScope(Project));
+
+            _host.RuntimeRunning = true;
+            ToolResult result = Restore(Project, StemOf(toolBackupPath));
+
+            Assert.False(result.Ok);
+            Assert.Equal("runtime_lockout", result.Error.WireCode);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, result.Error.Code);
+            Dictionary<string, object> details = ErrorDetailsOf(result);
+            Assert.Equal(Project, details["project_name"]);
+            Assert.Equal("runtime_running", details["reason"]);
+            Assert.Equal(targetBefore, File.ReadAllBytes(ProjectFile("cluster.DBF")));
+            Assert.Equal(backupsBefore, BackupFileCount(BackupScope(Project)));
+            Assert.Empty(_graphics.CallLog);
+        }
+
+        [Fact]
+        public void Restore_Registry_RuntimeLockoutBlocks_AndLeavesMasterUntouched()
+        {
+            byte[] masterBefore = File.ReadAllBytes(MasterPath());
+            string backupPath = FabricateBackup(
+                RegistryScope, null, "MASTER.DBF.20260101-010203004.abcdef03.bak", masterBefore);
+            int backupsBefore = BackupFileCount(BackupScope(RegistryScope));
+
+            _host.RuntimeRunning = true;
+            ToolResult result = Restore(RegistryScope, StemOf(backupPath));
+
+            Assert.False(result.Ok);
+            Assert.Equal("runtime_lockout", result.Error.WireCode);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, result.Error.Code);
+            Assert.Equal(masterBefore, File.ReadAllBytes(MasterPath()));
+            Assert.Equal(backupsBefore, BackupFileCount(BackupScope(RegistryScope)));
+            Assert.Empty(_graphics.CallLog);
+        }
+
+        [Fact]
         public void Restore_Table_WriteLockHeldFailsFast()
         {
             Dictionary<string, object> upserted = UpsertCluster("lock test");
@@ -408,6 +450,30 @@ namespace CitechMcp.Tests
             Assert.Equal(1, _graphics.ReloadCallCount);
             Assert.Equal(new[] { "Home" }, _graphics.ReloadedPages.ToArray());
             Assert.Equal("Home", _graphics.ActivePage);
+        }
+
+        [Fact]
+        public void Restore_Page_RuntimeRunningDoesNotBlock()
+        {
+            // Documented graphics exemption (ticket #19): page restores are
+            // Builder-mediated and are NOT runtime-guarded, unlike table
+            // restores above.
+            byte[] currentPage = Encoding.ASCII.GetBytes("current page v2");
+            byte[] restoredPage = Encoding.ASCII.GetBytes("restored page v1 -- longer");
+            File.WriteAllBytes(ProjectFile("Home.ctg"), currentPage);
+            string backupPath = FabricateBackup(
+                Project, "pages", "Home.ctg.20260102-030405006.abcdef01.bak", restoredPage);
+
+            _graphics.ActiveProject = Project;
+            _graphics.ActivePage = "Home";
+            _host.RuntimeRunning = true;
+
+            Dictionary<string, object> data = DataOf(Restore(Project, StemOf(backupPath)));
+
+            Assert.Equal(restoredPage, File.ReadAllBytes(ProjectFile("Home.ctg")));
+            Assert.Equal("page", data["kind"]);
+            Assert.Contains("ReloadGraphicsPage", _graphics.CallLog);
+            Assert.Equal(1, _graphics.ReloadCallCount);
         }
 
         [Fact]

@@ -65,6 +65,7 @@ namespace CitechMcp.Core.Build
             string projectName = RequireProjectName(arguments);
             ThrowIfSystemProject(projectName);
             ThrowIfStudioRunning(projectName);
+            ThrowIfRuntimeRunning(projectName);
 
             using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
             {
@@ -99,9 +100,12 @@ namespace CitechMcp.Core.Build
             ThrowIfSystemProject(projectName);
             if (packFirst)
             {
-                // Studio Lockout guards the Pack phase only; Compile itself
-                // is never lockout-blocked.
+                // Studio Lockout and Runtime Lockout guard the Pack phase
+                // only (ticket #19: runtime_lockout), in the order
+                // system-block -> studio_lockout -> runtime_lockout ->
+                // write lock; Compile itself is never lockout-blocked.
                 ThrowIfStudioRunning(projectName);
+                ThrowIfRuntimeRunning(projectName);
             }
 
             using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
@@ -529,6 +533,28 @@ namespace CitechMcp.Core.Build
                     {
                         { "project_name", projectName },
                         { "reason", "studio_running" }
+                    });
+            }
+        }
+
+        private void ThrowIfRuntimeRunning(string projectName)
+        {
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Pack/Compile tools require a host environment, which is not configured.");
+            }
+
+            if (_context.HostEnvironment.IsCitectRuntimeRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.RuntimeLockout,
+                    "Citect Runtime is running; Pack rewrites configuration tables and is blocked (Runtime Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "runtime_running" }
                     });
             }
         }

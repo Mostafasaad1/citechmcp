@@ -834,6 +834,27 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Create_RuntimeRunning_LockoutNoDestinationNoRow()
+        {
+            RegisterDefaultStarter();
+            byte[] masterBefore = MasterBytes();
+            _host.RuntimeRunning = true;
+
+            ToolResult result = Call("create_project", Args("project_name", "RuntimeBlockedProj"));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, result.Error.Code);
+            Assert.Equal("runtime_lockout", result.Error.WireCode);
+            Dictionary<string, object> details = ErrorDetailsOf(result);
+            Assert.Equal("RuntimeBlockedProj", details["project_name"]);
+            Assert.Equal("runtime_running", details["reason"]);
+            Assert.False(Directory.Exists(ProjectDir("RuntimeBlockedProj")));
+            Assert.Equal(masterBefore, MasterBytes());
+            // Runtime check precedes both write locks: no lock files taken.
+            Assert.False(File.Exists(Path.Combine(_locksDirectory, "__citechmcp_registry__.lock")));
+            Assert.False(File.Exists(Path.Combine(_locksDirectory, "RuntimeBlockedProj.lock")));
+        }
+
+        [Fact]
         public void Create_RegistryLockHeld_FailsAfterCloneAndRollsBackDestination()
         {
             RegisterDefaultStarter();
@@ -1073,6 +1094,25 @@ namespace CitechMcp.Tests
                 "includes", new List<object> { "SA_Include" }));
             Assert.False(result.Ok);
             Assert.Equal(ToolErrorCode.StudioLockout, result.Error.Code);
+            Assert.Equal(before, ReadIncludeBytes(ProjectDir("Example")));
+            Assert.True(Call("inspect_project", Args("project_name", "Example")).Ok);
+        }
+
+        [Fact]
+        public void SetIncludes_RuntimeLockoutBlocksWriteButReadsStillWork()
+        {
+            byte[] before = ReadIncludeBytes(ProjectDir("Example"));
+            _host.RuntimeRunning = true;
+
+            ToolResult result = Call("set_project_includes", Args(
+                "project_name", "Example",
+                "includes", new List<object> { "SA_Include" }));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, result.Error.Code);
+            Assert.Equal("runtime_lockout", result.Error.WireCode);
+            Dictionary<string, object> details = ErrorDetailsOf(result);
+            Assert.Equal("Example", details["project_name"]);
+            Assert.Equal("runtime_running", details["reason"]);
             Assert.Equal(before, ReadIncludeBytes(ProjectDir("Example")));
             Assert.True(Call("inspect_project", Args("project_name", "Example")).Ok);
         }

@@ -254,6 +254,18 @@ namespace CitechMcp.Tests
 
             Assert.True(resolver.IsCitectStudioRunning());
             Assert.False(resolver.IsGraphicsBuilderRunning());
+            Assert.False(resolver.IsCitectRuntimeRunning());
+        }
+
+        [Fact]
+        public void RuntimeProbeUsesCitect32ProcessName()
+        {
+            CitectHostEnvironment resolver = CreateResolver(
+                processProbe: delegate (string name) { return name == "Citect32"; });
+
+            Assert.True(resolver.IsCitectRuntimeRunning());
+            Assert.False(resolver.IsCitectStudioRunning());
+            Assert.False(resolver.IsGraphicsBuilderRunning());
         }
 
         [Fact]

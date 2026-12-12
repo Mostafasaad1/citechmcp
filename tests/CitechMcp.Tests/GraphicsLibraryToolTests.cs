@@ -621,6 +621,27 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void CreateGraphicsPage_RuntimeRunningDoesNotBlock()
+        {
+            // Ticket #19 graphics exemption: create_graphics_page operates
+            // through the Builder session itself and must NOT check
+            // runtime_lockout.
+            _host.RuntimeRunning = true;
+
+            ToolResult result = Call("create_graphics_page", new Dictionary<string, object>
+            {
+                { "project_name", MainProject },
+                { "page_name", "RuntimePage" },
+                { "template_name", "Standard" }
+            });
+
+            Dictionary<string, object> data = Data(result);
+            FakeGraphicsBuilderBridge.CreatedGraphicsPageRequest created = Assert.Single(_bridge.CreatedPages);
+            Assert.Equal("RuntimePage", created.PageName);
+            Assert.Equal("builder_active_page", data["verified_via"]);
+        }
+
+        [Fact]
         public void CreateGraphicsPageDottedTemplateResolvesIntoIncludeChain()
         {
             ToolResult result = Call("create_graphics_page", new Dictionary<string, object>

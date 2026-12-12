@@ -237,10 +237,15 @@ namespace CitechMcp.Core.Projects
             }
 
             // Guard order (mirrors the Topology write chain): System Project
-            // block on the proposed name, then Studio Lockout, both before
-            // any filesystem mutation.
+            // block on the proposed name, then Studio Lockout, then Runtime
+            // Lockout, all before any filesystem mutation. Registry-lock
+            // interaction (ticket #19 decision): the Runtime check runs
+            // BEFORE both the per-Project lock and the shared registry lock
+            // are acquired, so a Runtime-running refusal never touches the
+            // registry lock, the destination directory, or MASTER.DBF.
             ThrowIfSystemProject(projectName);
             ThrowIfStudioRunning(projectName);
+            ThrowIfRuntimeRunning(projectName);
 
             string userRoot = ResolveUserRootOrThrow();
             RegistrySnapshot preCheck = LoadRegistry(userRoot);
@@ -1889,10 +1894,35 @@ namespace CitechMcp.Core.Projects
             }
         }
 
+        private void ThrowIfRuntimeRunning(string projectName)
+        {
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Project lifecycle write tools require a host environment, which is not configured.");
+            }
+
+            if (_context.HostEnvironment.IsCitectRuntimeRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.RuntimeLockout,
+                    "Citect Runtime is running; configuration-table writes are blocked (Runtime Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "runtime_running" }
+                    });
+            }
+        }
+
         private ProjectWriteLock AcquireWriteLockOrThrow(string projectName)
         {
+            // Guard order: system-block -> studio_lockout -> runtime_lockout
+            // -> per-Project write lock (ticket #19).
             ThrowIfSystemProject(projectName);
             ThrowIfStudioRunning(projectName);
+            ThrowIfRuntimeRunning(projectName);
             return AcquireProjectLockOnlyOrThrow(projectName);
         }
 

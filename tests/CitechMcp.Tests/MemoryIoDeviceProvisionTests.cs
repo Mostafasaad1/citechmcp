@@ -661,6 +661,21 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Guard_RuntimeRunningBlocked()
+        {
+            Dictionary<string, string> before = HashesOf(AffectedFiles);
+            _host.RuntimeRunning = true;
+
+            ToolResult result = Provision();
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, result.Error.Code);
+            Assert.Equal("runtime_lockout", result.Error.WireCode);
+            Assert.Equal("runtime_running", ErrorDetailsOf(result)["reason"]);
+            AssertHashesUnchanged(before);
+        }
+
+        [Fact]
         public void Guard_HeldWriteLockFailsFastThenSucceedsAfterRelease()
         {
             string lockPath = Path.Combine(_locksDirectory, ProjectName + ".lock");

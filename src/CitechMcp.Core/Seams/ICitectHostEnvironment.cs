@@ -43,5 +43,8 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>True while Graphics Builder (<c>CtDraw32.exe</c>) is running. This alone does not trigger Studio Lockout.</summary>
         bool IsGraphicsBuilderRunning();
+
+        /// <summary>True while Citect Runtime (<c>Citect32.exe</c>) is running. This alone triggers Runtime Lockout for Core DBF writes (ticket #19).</summary>
+        bool IsCitectRuntimeRunning();
     }
 }

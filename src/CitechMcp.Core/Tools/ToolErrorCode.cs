@@ -5,6 +5,8 @@ namespace CitechMcp.Core.Tools
     /// <summary>
     /// Frozen V1 error-code enum from the CitechMCP specification. Wire
     /// strings are snake_case and must never change within V1.
+    /// <see cref="RuntimeLockout"/> is the sole additive V2 code (ticket #19);
+    /// every V1 member keeps its wire string and relative placement.
     /// </summary>
     public enum ToolErrorCode
     {
@@ -20,7 +22,8 @@ namespace CitechMcp.Core.Tools
         BuilderProjectMismatch,
         BackupNotFound,
         PreviewFailed,
-        InternalError
+        InternalError,
+        RuntimeLockout
     }
 
     public static class ToolErrorCodeExtensions
@@ -43,6 +46,7 @@ namespace CitechMcp.Core.Tools
                 case ToolErrorCode.BackupNotFound: return "backup_not_found";
                 case ToolErrorCode.PreviewFailed: return "preview_failed";
                 case ToolErrorCode.InternalError: return "internal_error";
+                case ToolErrorCode.RuntimeLockout: return "runtime_lockout";
                 default: throw new ArgumentOutOfRangeException(nameof(code), code, "Unknown tool error code.");
             }
         }

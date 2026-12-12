@@ -42,11 +42,12 @@ namespace CitechMcp.Core.Backups
     ///
     /// Restore is itself a guarded write. Table restores run the DBF guard
     /// chain (System Project block except registry scope, <b>Studio
-    /// Lockout</b>, per-Project/registry write lock, schema sanity against
+    /// Lockout</b>, <b>Runtime Lockout</b> (ticket #19), per-Project/registry
+    /// write lock, schema sanity against
     /// the current target — skipped when the target is recreated — a
     /// pre-restore <b>Snapshot Backup</b>, atomic swap of the backup bytes,
     /// stale <c>.ndx</c> removal). Page restores deliberately do <b>not</b>
-    /// apply <b>Studio Lockout</b>: the lockout guards Studio's configuration
+    /// apply <b>Studio Lockout</b> or <b>Runtime Lockout</b>: the lockouts guard Studio's/Runtime's configuration
     /// table cache, while a <c>.ctg</c> swap is a Graphics Builder-session
     /// operation (mirroring Compile, which Studio presence does not block);
     /// the Builder attach/modal/reload checks are its guards instead. Page
@@ -174,9 +175,14 @@ namespace CitechMcp.Core.Backups
             if (string.Equals(entry.Kind, SnapshotBackupStore.TableKind, StringComparison.Ordinal))
             {
                 // Table (and registry) restores rewrite configuration tables,
-                // so Studio Lockout applies. Page restores swap a .ctg file
-                // inside the Builder session instead; see class remarks.
+                // so Studio Lockout and Runtime Lockout apply, in the order
+                // system-block -> studio_lockout -> runtime_lockout ->
+                // write lock (ticket #19). Page restores swap a .ctg file
+                // inside the Builder session instead and are deliberately
+                // NOT runtime-guarded (documented graphics exemption);
+                // see class remarks.
                 ThrowIfStudioRunning(projectName);
+                ThrowIfRuntimeRunning(projectName);
             }
 
             using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName, backupId, isRegistry))
@@ -642,6 +648,28 @@ namespace CitechMcp.Core.Backups
                     {
                         { "project_name", projectName },
                         { "reason", "studio_running" }
+                    });
+            }
+        }
+
+        private void ThrowIfRuntimeRunning(string projectName)
+        {
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Backup lifecycle tools require a host environment, which is not configured.");
+            }
+
+            if (_context.HostEnvironment.IsCitectRuntimeRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.RuntimeLockout,
+                    "Citect Runtime is running; configuration-table writes are blocked (Runtime Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "runtime_running" }
                     });
             }
         }

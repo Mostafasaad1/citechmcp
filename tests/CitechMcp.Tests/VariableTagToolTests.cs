@@ -1093,5 +1093,31 @@ namespace CitechMcp.Tests
             Assert.Equal(ToolErrorCode.StudioLockout, result.Error.Code);
             Assert.Equal(before, MainVariableBytes());
         }
+
+        [Fact]
+        public void BulkAndDelete_RuntimeLockout_BlocksWithBytesUnchanged()
+        {
+            byte[] before = SnapshotMain();
+            _host.RuntimeRunning = true;
+
+            ToolResult bulk = Bulk(ValidTag("RuntimeBlockedTag"));
+            Assert.False(bulk.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, bulk.Error.Code);
+            Assert.Equal("runtime_lockout", bulk.Error.WireCode);
+            Dictionary<string, object> bulkDetails = ErrorDetailsOf(bulk);
+            Assert.Equal(MainProject, bulkDetails["project_name"]);
+            Assert.Equal("runtime_running", bulkDetails["reason"]);
+            Assert.Equal(before, MainVariableBytes());
+
+            ToolResult deleted = Delete("Pump01_Run");
+            Assert.False(deleted.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, deleted.Error.Code);
+            Assert.Equal("runtime_lockout", deleted.Error.WireCode);
+            Assert.Equal(before, MainVariableBytes());
+
+            // Reads still work and no backup was taken for the blocked writes.
+            Assert.True(Query().Ok);
+            Assert.False(Directory.Exists(Path.Combine(_backupsDirectory, MainProject)));
+        }
     }
 }

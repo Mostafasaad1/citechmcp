@@ -270,6 +270,26 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Pack_RuntimeRunning_BlockedBeforeAnyBridgeCall()
+        {
+            byte[] variableBefore = File.ReadAllBytes(Path.Combine(_projectDirectory, "VARIABLE.DBF"));
+            _host.RuntimeRunning = true;
+
+            ToolResult result = Dispatch("pack_project", Args(Project));
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, result.Error.Code);
+            Assert.Equal("runtime_lockout", result.Error.WireCode);
+            Dictionary<string, object> details = ErrorDetailsOf(result);
+            Assert.Equal(Project, details["project_name"]);
+            Assert.Equal("runtime_running", details["reason"]);
+            Assert.Empty(_graphics.CallLog);
+            Assert.Equal(variableBefore, File.ReadAllBytes(Path.Combine(_projectDirectory, "VARIABLE.DBF")));
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "VARIABLE.NDX")));
+            Assert.False(Directory.Exists(Path.Combine(_backupsDirectory, Project)));
+        }
+
+        [Fact]
         public void Pack_WriteLockHeld_FailsFastBeforeAnyBridgeCall()
         {
             ProjectLockOwnerInfo owner;
@@ -361,6 +381,35 @@ namespace CitechMcp.Tests
             Assert.False(result.Ok);
             Assert.Equal("studio_lockout", result.Error.WireCode);
             Assert.Empty(_graphics.CallLog);
+            Assert.False(Directory.Exists(Path.Combine(_backupsDirectory, Project)));
+        }
+
+        [Fact]
+        public void Compile_RuntimeRunning_DoesNotBlockCompileWithoutPack()
+        {
+            _host.RuntimeRunning = true;
+
+            ToolResult result = Dispatch("compile_project", Args(Project, packFirst: false));
+
+            Assert.True(result.Ok);
+            Assert.Equal(true, DataOf(result)["success"]);
+            Assert.Equal(new[] { "ProjectCompile" }, _graphics.CallLog.ToArray());
+        }
+
+        [Fact]
+        public void Compile_PackFirstTrue_RuntimeRunning_BlocksPackPhaseBeforeAnyBridgeCall()
+        {
+            byte[] variableBefore = File.ReadAllBytes(Path.Combine(_projectDirectory, "VARIABLE.DBF"));
+            _host.RuntimeRunning = true;
+
+            ToolResult result = Dispatch("compile_project", Args(Project, packFirst: true));
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, result.Error.Code);
+            Assert.Equal("runtime_lockout", result.Error.WireCode);
+            Assert.Empty(_graphics.CallLog);
+            Assert.Equal(0, _graphics.CompileCallCount);
+            Assert.Equal(variableBefore, File.ReadAllBytes(Path.Combine(_projectDirectory, "VARIABLE.DBF")));
             Assert.False(Directory.Exists(Path.Combine(_backupsDirectory, Project)));
         }
 

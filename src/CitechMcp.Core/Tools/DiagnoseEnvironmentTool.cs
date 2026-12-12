@@ -9,11 +9,14 @@ namespace CitechMcp.Core.Tools
     /// resolved Citect SCADA 2018 install and user-data roots with the
     /// source tier that produced each path (cli / environment / registry /
     /// standard), the installed version when discoverable, whether
-    /// Citect Studio and Graphics Builder are running, and the discovered
-    /// <b>Starter Projects</b>. <b>Studio Lockout</b> is triggered by
-    /// Citect Studio only; a running Graphics Builder alone does not
-    /// block DBF writes. Diagnosis always succeeds as a report — missing
-    /// installs surface as warnings, not a tool error.
+    /// Citect Studio, Graphics Builder, and Citect Runtime are running,
+    /// and the discovered <b>Starter Projects</b>. <b>Studio Lockout</b> is
+    /// triggered by Citect Studio only; a running Graphics Builder alone
+    /// does not block DBF writes. <b>Runtime Lockout</b> (ticket #19) is
+    /// triggered by Citect Runtime only and is reported distinctly via
+    /// <c>runtime_running</c>/<c>runtime_lockout_active</c>. Diagnosis
+    /// always succeeds as a report — missing installs surface as warnings,
+    /// not a tool error.
     /// </summary>
     public static class DiagnoseEnvironmentTool
     {
@@ -28,8 +31,8 @@ namespace CitechMcp.Core.Tools
             return new ToolDefinition(
                 ToolName,
                 "Diagnose the local Citect SCADA 2018 environment: resolved install and user-data paths with the source tier (cli/environment/registry/standard) for each, "
-                + "installed version when discoverable, whether Citect Studio and Graphics Builder are running, and discovered Starter Projects. "
-                + "Studio Lockout is triggered by Citect Studio only — a running Graphics Builder alone does not block writes. Takes no arguments.",
+                + "installed version when discoverable (citect_version), whether Citect Studio (studio_running/studio_lockout_active), Graphics Builder (graphics_builder_running), and Citect Runtime (runtime_running/runtime_lockout_active) are running, and discovered Starter Projects (starter_projects). "
+                + "Studio Lockout is triggered by Citect Studio only — a running Graphics Builder alone does not block writes. Runtime Lockout is triggered by Citect Runtime only — configuration-table writes are refused while Runtime runs, while Graphics Builder tools remain available. Takes no arguments.",
                 new Dictionary<string, object>
                 {
                     { "type", "object" },
@@ -55,6 +58,7 @@ namespace CitechMcp.Core.Tools
             ResolvedPath userRoot = host.ResolveUserRootPath();
             bool studioRunning = host.IsCitectStudioRunning();
             bool graphicsBuilderRunning = host.IsGraphicsBuilderRunning();
+            bool runtimeRunning = host.IsCitectRuntimeRunning();
 
             if (citectHome == null || string.IsNullOrWhiteSpace(citectHome.Path))
             {
@@ -85,6 +89,8 @@ namespace CitechMcp.Core.Tools
                 { "graphics_builder_running", graphicsBuilderRunning },
                 { "studio_lockout_active", studioRunning },
                 { "studio_lockout_note", StudioLockoutNote },
+                { "runtime_running", runtimeRunning },
+                { "runtime_lockout_active", runtimeRunning },
                 { "starter_projects", starters }
             };
 

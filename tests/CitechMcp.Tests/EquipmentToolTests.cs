@@ -1201,5 +1201,30 @@ namespace CitechMcp.Tests
             Dictionary<string, object> data = DataOf(ok);
             Assert.Equal(new object[] { "Plant.AfterGuardChild" }, Assert.IsType<List<object>>(data["created"]));
         }
+
+        [Fact]
+        public void BulkAndDelete_RuntimeLockout_BlocksWithBytesUnchanged()
+        {
+            SnapshotMain();
+            _host.RuntimeRunning = true;
+
+            ToolResult bulk = Bulk(ValidEquip("Plant.RuntimeBlockedChild"));
+            Assert.False(bulk.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, bulk.Error.Code);
+            Assert.Equal("runtime_lockout", bulk.Error.WireCode);
+            Dictionary<string, object> bulkDetails = ErrorDetailsOf(bulk);
+            Assert.Equal(MainProject, bulkDetails["project_name"]);
+            Assert.Equal("runtime_running", bulkDetails["reason"]);
+            AssertBytesUnchanged();
+
+            ToolResult deleted = Delete("Solo");
+            Assert.False(deleted.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, deleted.Error.Code);
+            Assert.Equal("runtime_lockout", deleted.Error.WireCode);
+            AssertBytesUnchanged();
+
+            Assert.True(Query().Ok);
+            Assert.False(Directory.Exists(Path.Combine(_backupsDirectory, MainProject)));
+        }
     }
 }

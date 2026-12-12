@@ -2772,6 +2772,21 @@ namespace CitechMcp.Core.Topology
                     });
             }
 
+            // (2b) Runtime Lockout (ticket #19): guard order is system-block
+            // -> studio_lockout -> runtime_lockout -> per-Project write lock
+            // -> validation -> backup -> swap -> index rebuild.
+            if (_context.HostEnvironment.IsCitectRuntimeRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.RuntimeLockout,
+                    "Citect Runtime is running; configuration-table writes are blocked (Runtime Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "runtime_running" }
+                    });
+            }
+
             // (3) Per-Project write lock, fail-fast when held.
             ProjectLockOwnerInfo owner;
             ProjectWriteLock writeLock = ProjectWriteLock.TryAcquire(ResolveLocksDirectory(), projectName, out owner);
