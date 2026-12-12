@@ -182,6 +182,33 @@ Graphics libraries / pages evidence (ticket #14; installed projects read-only)
   current name; PageClose closes. LibraryFirstObject(Project, Library,
   Type=3, Object) enumerates templates in a style.
 
+- pgdynobj.DBF (Include project, now captured verbatim for ticket #26):
+  57227 bytes, 8 records, 0 deleted. SHA-256
+  94CF46A01E1A66926242D0131035BA5B5F517CCEB52B8D51668058EF24CD900E
+  (matches source). Header length 2114, record length 6889, fields (all C)
+  in header order: PAGE 64, TYPE 16, AN 6, GROUP 6, SZX 254, SZXMINPC 6,
+  SZXMAXPC 6, SZXORG 6, SZXMODE 6, SZY 254, SZYMINPC 6, SZYMAXPC 6, SZYORG 6,
+  SZYMODE 6, ROT 254, ROTSL 254, ROTMINPC 6, ROTMAXPC 6, ROTXORG 6, ROTYORG 6,
+  ROTMODE 6, ROTSLMODE 6, MVX 254, MVXSL 254, MVXMINPT 6, MVXMAXPT 6,
+  MVXMODE 6, MVXSLMODE 6, MVY 254, MVYSL 254, MVYMINPT 6, MVYMAXPT 6,
+  MVYMODE 6, MVYSLMODE 6, VISIBLE 254, VISMODE 6, COL_A 254, COL_B 254,
+  COL_C 254, COL_D 254, COL_E 254, COL_ARR 254, COL_EXP 254, COLMODE 6,
+  TXT_A 254, TXT_B 254, TXT_C 254, TXT_D 254, TXT_E 254, TXT_STR 254,
+  TXTMODE 6, FIL 254, FILMINPC 6, FILMAXPC 6, FILMODE 6, DISABLED 254,
+  DISMODE 6, GREY_STYLE 16, DESC 128, COMMENT 48, AREA 16, PRIV 16,
+  MSG_LOG 32, DEVICE 16, SET_ARR 254. The same header (2114/6889,
+  PAGE,TYPE,AN first) was read-only-verified identical in Example
+  (22427 records) and qq (9115 records). No NAME field exists.
+- pgdynobj ReIndex key probe (ticket #26, TEMP copy of the file above,
+  vendor Bin\ReIndex.exe with the production citect.ini; read-only
+  source untouched): PAGE -> exit 0, pgdynobj.NDX recreated at 2048
+  bytes byte-identical to the shipped Include pgdynobj.ndx
+  (SHA-256 EF13C1E19322C7AD8A836567F80B4335F64911E19D9CA85953A5015FEBDA9F9E);
+  NAME -> exit 5 (no such column); TYPE and AN -> exit 0 but 1024-byte
+  indexes that do not match the shipped index, proving ReIndex accepts
+  any existing column and PAGE is the vendor key. DBF bytes unchanged
+  in every probe run.
+
 Alarm tables (full verbatim copies, ticket #20; installed projects read-only)
 -------------------------------------------------------------------------------
 - digalm.DBF (Example, now captured verbatim): 173988 bytes, 75 records,

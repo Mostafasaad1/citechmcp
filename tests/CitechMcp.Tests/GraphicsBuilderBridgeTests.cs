@@ -783,6 +783,87 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void CopyGraphicsPageUsesPageOpenThenPageSaveAs()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            object[] pageOpenArgs = null;
+            object[] pageSaveAsArgs = null;
+            _invoker.On("PageOpen", delegate(object[] args)
+            {
+                pageOpenArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            _invoker.On("PageSaveAs", delegate(object[] args)
+            {
+                pageSaveAsArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            _invoker.OnReturns("PageName", "CopyDst");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.CopyGraphicsPage("qq", "SrcPage", "CopyDst");
+
+                Assert.Equal(1, _invoker.CallCount("PageOpen"));
+                Assert.Equal(1, _invoker.CallCount("PageSaveAs"));
+                Assert.Equal(0, _invoker.CallCount("PageNew"));
+                Assert.Equal("qq", pageOpenArgs[0]);
+                Assert.Equal("SrcPage", pageOpenArgs[1]);
+                Assert.Equal("qq", pageSaveAsArgs[0]);
+                Assert.Equal("CopyDst", pageSaveAsArgs[1]);
+                IReadOnlyList<string> calls = _invoker.Calls;
+                int openIndex = -1;
+                int saveIndex = -1;
+                for (int i = 0; i < calls.Count; i++)
+                {
+                    if (calls[i] == "PageOpen") openIndex = i;
+                    if (calls[i] == "PageSaveAs") saveIndex = i;
+                }
+
+                Assert.True(openIndex >= 0 && saveIndex > openIndex, "PageOpen must precede PageSaveAs.");
+                Assert.True(bridge.VerifyActivePage("qq", "CopyDst"));
+            }
+        }
+
+        [Fact]
+        public void CloseGraphicsPageClosesActivePageViaPageClose()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnSequence("PageName",
+                delegate { return new ComInvocationResult("Home", null); },
+                delegate { return new ComInvocationResult(string.Empty, null); });
+            object[] pageCloseArgs = null;
+            _invoker.On("PageClose", delegate(object[] args)
+            {
+                pageCloseArgs = args;
+                return new ComInvocationResult(0, null);
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.CloseGraphicsPage("qq", "Home");
+
+                Assert.Equal(1, _invoker.CallCount("PageClose"));
+                Assert.NotNull(pageCloseArgs);
+                Assert.Empty(pageCloseArgs);
+            }
+        }
+
+        [Fact]
+        public void CloseGraphicsPageNotActiveIsNoOpWithoutPageClose()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "OtherPage");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.CloseGraphicsPage("qq", "Home");
+
+                Assert.Equal(0, _invoker.CallCount("PageClose"));
+            }
+        }
+
+        [Fact]
         public void CreateGraphicsPageOnWrongProjectFailsMismatchWithoutPageNew()
         {
             _invoker.OnReturns("ProjectSelected", "Example");

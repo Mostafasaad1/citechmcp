@@ -33,6 +33,16 @@ namespace CitechMcp.Tests.Fakes
 
             public string TemplateName { get; set; }
         }
+
+        /// <summary>One recorded <see cref="CopyGraphicsPage"/> call.</summary>
+        public sealed class CopiedGraphicsPageRequest
+        {
+            public string ProjectName { get; set; }
+
+            public string SourcePageName { get; set; }
+
+            public string TargetPageName { get; set; }
+        }
         public FakeGraphicsBuilderBridge()
         {
             PageObjects = new List<GraphicsPageObject>();
@@ -41,6 +51,8 @@ namespace CitechMcp.Tests.Fakes
             PackedProjects = new List<string>();
             ReloadedPages = new List<string>();
             CreatedPages = new List<CreatedGraphicsPageRequest>();
+            CopiedPages = new List<CopiedGraphicsPageRequest>();
+            ClosedPages = new List<string>();
             CallLog = new List<string>();
             PreviewBytes = new byte[0];
             CompileReportToReturn = new CompileReport
@@ -69,6 +81,18 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>Successful <see cref="CreateGraphicsPage"/> requests, in call order.</summary>
         public List<CreatedGraphicsPageRequest> CreatedPages { get; }
 
+        /// <summary>Successful <see cref="CopyGraphicsPage"/> requests, in call order.</summary>
+        public List<CopiedGraphicsPageRequest> CopiedPages { get; }
+
+        /// <summary><b>Graphics Page</b> names passed to <see cref="CloseGraphicsPage"/>, in call order.</summary>
+        public List<string> ClosedPages { get; }
+
+        /// <summary>Optional side effect invoked inside a successful copy (project, source, target); tests use it to simulate PageSaveAs file/row writes.</summary>
+        public Action<string, string, string> CopyGraphicsPageHook { get; set; }
+
+        /// <summary>Optional side effect invoked inside a successful create; tests use it to simulate PageSaveAs replacing page files.</summary>
+        public Action<CreatedGraphicsPageRequest> CreateGraphicsPageHook { get; set; }
+
         public byte[] PreviewBytes { get; set; }
 
         public CompileReport CompileReportToReturn { get; set; }
@@ -93,6 +117,12 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>When set, CreateGraphicsPage throws this after logging the attempt.</summary>
         public Exception CreatePageFailure { get; set; }
 
+        /// <summary>When set, CopyGraphicsPage throws this after logging the attempt.</summary>
+        public Exception CopyPageFailure { get; set; }
+
+        /// <summary>When set, CloseGraphicsPage throws this after logging the attempt.</summary>
+        public Exception ClosePageFailure { get; set; }
+
         /// <summary>When set, ProbeGenieSchema throws this after counting/logging the attempt.</summary>
         public Exception ProbeFailure { get; set; }
 
@@ -114,6 +144,16 @@ namespace CitechMcp.Tests.Fakes
         public int CreatePageCallCount
         {
             get { return CallLog.FindAll(entry => entry == "CreateGraphicsPage").Count; }
+        }
+
+        public int CopyPageCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "CopyGraphicsPage").Count; }
+        }
+
+        public int ClosePageCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "CloseGraphicsPage").Count; }
         }
 
         public int ProbeCallCount
@@ -338,14 +378,60 @@ namespace CitechMcp.Tests.Fakes
 
             ActiveProject = projectName;
             ActivePage = pageName;
-            CreatedPages.Add(new CreatedGraphicsPageRequest
+            var request = new CreatedGraphicsPageRequest
             {
                 ProjectName = projectName,
                 PageName = pageName,
                 TemplateProjectName = templateProjectName,
                 TemplateStyle = templateStyle,
                 TemplateName = templateName
+            };
+            CreatedPages.Add(request);
+            if (CreateGraphicsPageHook != null)
+            {
+                CreateGraphicsPageHook(request);
+            }
+        }
+
+        public void CopyGraphicsPage(string projectName, string sourcePageName, string targetPageName)
+        {
+            CallLog.Add("CopyGraphicsPage");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (CopyPageFailure != null)
+            {
+                throw CopyPageFailure;
+            }
+
+            ActiveProject = projectName;
+            ActivePage = targetPageName;
+            CopiedPages.Add(new CopiedGraphicsPageRequest
+            {
+                ProjectName = projectName,
+                SourcePageName = sourcePageName,
+                TargetPageName = targetPageName
             });
+            if (CopyGraphicsPageHook != null)
+            {
+                CopyGraphicsPageHook(projectName, sourcePageName, targetPageName);
+            }
+        }
+
+        public void CloseGraphicsPage(string projectName, string pageName)
+        {
+            CallLog.Add("CloseGraphicsPage");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (ClosePageFailure != null)
+            {
+                throw ClosePageFailure;
+            }
+
+            ClosedPages.Add(pageName);
+            if (string.Equals(ActivePage, pageName, StringComparison.OrdinalIgnoreCase))
+            {
+                ActivePage = null;
+            }
         }
 
         /// <summary>Lane provenance reported by the fake preview capture (ticket #16).</summary>

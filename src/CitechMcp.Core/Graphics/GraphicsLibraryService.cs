@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using CitechMcp.Core.Backups;
+using CitechMcp.Core.Build;
 using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Seams;
@@ -33,6 +34,20 @@ namespace CitechMcp.Core.Graphics
     /// guards DBF writes only). It still enforces the System Project
     /// block, the per-Project write lock, the no-overwrite identity
     /// rule, and a <b>Snapshot Backup</b> of <c>PAGES.DBF</c> first.
+    ///
+    /// Ticket #26 adds same-Project `copy_graphics_page` (COM-first
+    /// `PageOpen`+`PageSaveAs`, ADR 0015 Lane B; Builder-mediated, so
+    /// no Studio/Runtime Lockout like create), `overwrite:true` on
+    /// create (backup of the page-owned pair + `PAGES.DBF`, then the
+    /// existing create lane silently replaces), and
+    /// `delete_graphics_page` as a coordinated Core fallback —
+    /// `PageDelete` is live-dead (0x80020009 in 7/7 spike attempts) and
+    /// is never called: close the active page if open, Snapshot
+    /// Backup the pair + `PAGES.DBF`, remove only the pair, logically
+    /// delete the PAGES row via the DBF engine, and rebuild/drop the
+    /// stale `pages.NDX`/`pgdynobj.NDX` indexes. Delete is a Core
+    /// file+DBF mutation, so unlike the Builder-mediated lanes it
+    /// takes Studio Lockout and Runtime Lockout.
     /// </summary>
     public sealed class GraphicsLibraryService
     {
@@ -841,7 +856,9 @@ namespace CitechMcp.Core.Graphics
         /// Creates a <b>Graphics Page</b> from a <b>Template</b> (or
         /// blank) under strict identity rules: the page name must not
         /// already exist as a live PAGES row or a <c>.ctg</c> file
-        /// (orphans included, case-insensitive; no overwrite in V1).
+        /// (orphans included, case-insensitive), unless the additive
+        /// <c>overwrite:true</c> (ticket #26) asks to rebuild it after
+        /// backing up the page-owned pair + `PAGES.DBF`.
         /// <paramref name="templateName"/> forms: <c>&lt;style&gt;</c>
         /// (a <c>.ctt</c> stem in the own <b>Project</b>/chain; the
         /// bridge picks the style's default template),
@@ -864,6 +881,9 @@ namespace CitechMcp.Core.Graphics
                 templateRaw = null;
             }
 
+            // Ticket #26: optional overwrite (default false = exact V1).
+            bool overwrite = TopologyToolArguments.GetBool(arguments, "overwrite", false);
+
             ThrowIfSystemProject(projectName);
 
             using (ProjectWriteLock writeLock = AcquireCreateLockOnlyOrThrow(projectName))
@@ -881,11 +901,19 @@ namespace CitechMcp.Core.Graphics
                 List<PagesRowInfo> ownRows = LoadOwnPagesRowsForCreate(own, out pagesPresent, out pagesParseError);
                 bool hasRow = ownRows.Any(r => string.Equals(r.Name, pageName, StringComparison.OrdinalIgnoreCase));
                 bool hasFile = ownFiles.ContainsKey(pageName);
-                if (hasRow || hasFile)
+                List<PageOwnedFile> ownedFiles = FindPageOwnedFiles(own.Directory, pageName);
+                bool hasCtfFile = ownedFiles.Any(f => string.Equals(f.Extension, ".ctf", StringComparison.OrdinalIgnoreCase));
+                // Ticket #26: with overwrite=true an existing page is
+                // rebuilt (backed up first, below); without it the V1
+                // refusal is unchanged. A .ctF-only orphan counts as
+                // existing only on the overwrite lane (V1 identity
+                // remains row/.ctg).
+                bool overwritten = overwrite && (hasRow || hasFile || hasCtfFile);
+                if ((hasRow || hasFile) && !overwrite)
                 {
                     throw TopologyToolArguments.Validation(
                         "Graphics Page '" + pageName + "' already exists in Project '" + own.Name
-                        + "' (live PAGES row: " + hasRow + "; .ctg file: " + hasFile + "); creation was refused (no overwrite in V1).",
+                        + "' (live PAGES row: " + hasRow + "; .ctg file: " + hasFile + "); creation was refused (pass overwrite:true to rebuild it after a Snapshot Backup).",
                         TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
                         {
                             { "project_name", own.Name },
@@ -905,6 +933,17 @@ namespace CitechMcp.Core.Graphics
                 string operationId = Guid.NewGuid().ToString("N");
                 string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
                 List<string> backups = new List<string>();
+                if (overwritten)
+                {
+                    // Ticket #26 overwrite guard: Snapshot Backup the
+                    // page-owned pair (.ctg/.ctF when present) plus
+                    // PAGES.DBF under ONE operation_id BEFORE the
+                    // PageNew+PageSaveAs lane silently replaces them
+                    // (ADR 0015 Lane B). The write lock is held across
+                    // checks/backup/bridge/verify.
+                    BackupPageOwnedFiles(own, ownedFiles, operationId, operationTimestamp, backups);
+                }
+
                 string backup = BackupPagesDbf(own, operationId, operationTimestamp, warnings);
                 if (backup != null)
                 {
@@ -972,10 +1011,396 @@ namespace CitechMcp.Core.Graphics
                     { "backups", backups.Cast<object>().ToList() },
                     { "has_file", postFile },
                     { "has_pages_row", postRow },
+                    { "verified_via", verifiedVia },
+                    { "overwritten", overwritten }
+                };
+                return ToolResult.Success(data, warnings);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // copy_graphics_page / delete_graphics_page (ticket #26)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Copies a <b>Graphics Page</b> to a new identity in the same
+        /// **Project** through the spike-proven COM lane
+        /// (`PageOpen`+`PageSaveAs`, ADR 0015 Lane B) behind the bridge
+        /// seam's `CopyGraphicsPage`. Same-Project only: the source
+        /// must exist in the OWN **Project** (live PAGES row and/or
+        /// `.ctg` file; an Include-only source is `not_found` with the
+        /// chain resolution in the details) and the target must not
+        /// exist (row, `.ctg`, or `.ctF`, case-insensitive). Holds the
+        /// per-**Project** write lock and backs up `PAGES.DBF` first
+        /// under the returned `operation_id`; System Projects are
+        /// blocked. No **Studio Lockout**/**Runtime Lockout**:
+        /// Builder-mediated lane, consistent with create/mutate.
+        /// </summary>
+        public ToolResult CopyGraphicsPage(IReadOnlyDictionary<string, object> arguments)
+        {
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+            string sourcePageName = TopologyToolArguments.RequireString(arguments, "source_page_name");
+            ValidatePageName(projectName, sourcePageName, "source_page_name");
+            string targetPageName = TopologyToolArguments.RequireString(arguments, "target_page_name");
+            ValidatePageName(projectName, targetPageName, "target_page_name");
+
+            ThrowIfSystemProject(projectName);
+
+            using (ProjectWriteLock writeLock = AcquireCreateLockOnlyOrThrow(projectName))
+            {
+                ChainResult chain = BuildChain(projectName);
+                ChainProject own = chain.Own;
+                List<string> warnings = new List<string>(chain.Warnings);
+
+                Dictionary<string, string> ownFiles = ScanPageFiles(own.Directory);
+                bool pagesPresent;
+                string pagesParseError;
+                List<PagesRowInfo> ownRows = LoadOwnPagesRowsForCreate(own, out pagesPresent, out pagesParseError);
+                PagesRowInfo sourceRow = ownRows.FirstOrDefault(r =>
+                    string.Equals(r.Name, sourcePageName, StringComparison.OrdinalIgnoreCase));
+                string sourceFileName;
+                bool hasSourceFile = ownFiles.TryGetValue(sourcePageName, out sourceFileName);
+                if (sourceRow == null && !hasSourceFile)
+                {
+                    // Distinguish an Include-only source (exists in the
+                    // chain but not in the own Project) for the details.
+                    PageIdentity chainIdentity = FindPageIdentity(chain, sourcePageName, new List<string>());
+                    var notFoundDetails = new Dictionary<string, object>
+                    {
+                        { "project_name", own.Name },
+                        { "source_page_name", sourcePageName },
+                        { "target_page_name", targetPageName },
+                        { "chain_projects", chain.Projects.Select(p => (object)p.Name).ToList() }
+                    };
+                    if (chainIdentity != null)
+                    {
+                        notFoundDetails["reason"] = "source_not_in_own_project";
+                        notFoundDetails["source_project"] = chainIdentity.SourceProject;
+                        throw new ToolException(
+                            ToolErrorCode.NotFound,
+                            "Graphics Page '" + sourcePageName + "' exists only in Include Project '" + chainIdentity.SourceProject
+                            + "', not in Project '" + own.Name
+                            + "'; copy_graphics_page is same-Project only (no cross-Project copy in V2).",
+                            notFoundDetails);
+                    }
+
+                    notFoundDetails["reason"] = "page_not_found";
+                    throw new ToolException(
+                        ToolErrorCode.NotFound,
+                        "Graphics Page '" + sourcePageName + "' was not found (no live PAGES row or .ctg file) in Project '" + own.Name + "'.",
+                        notFoundDetails);
+                }
+
+                string canonicalSource = sourceRow != null
+                    ? sourceRow.Name
+                    : Path.GetFileNameWithoutExtension(sourceFileName);
+
+                bool hasTargetRow = ownRows.Any(r => string.Equals(r.Name, targetPageName, StringComparison.OrdinalIgnoreCase));
+                bool hasTargetFile = ownFiles.ContainsKey(targetPageName);
+                bool hasTargetCtf = FindPageOwnedFiles(own.Directory, targetPageName)
+                    .Any(f => string.Equals(f.Extension, ".ctf", StringComparison.OrdinalIgnoreCase));
+                if (hasTargetRow || hasTargetFile || hasTargetCtf)
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Graphics Page '" + targetPageName + "' already exists in Project '" + own.Name
+                        + "' (live PAGES row: " + hasTargetRow + "; .ctg file: " + hasTargetFile
+                        + "; .ctF file: " + hasTargetCtf + "); copy was refused.",
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "project_name", own.Name },
+                            { "source_page_name", canonicalSource },
+                            { "target_page_name", targetPageName },
+                            { "page_name", targetPageName },
+                            { "reason", "page_exists" },
+                            { "has_pages_row", hasTargetRow },
+                            { "has_file", hasTargetFile },
+                            { "has_ctf_file", hasTargetCtf },
+                            {
+                                "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                    "Target Graphics Page '" + targetPageName + "' already exists (live PAGES row or page file, case-insensitive).", "target_page_name"))
+                            }
+                        }));
+                }
+
+                string operationId = Guid.NewGuid().ToString("N");
+                string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+                List<string> backups = new List<string>();
+                string backup = BackupPagesDbf(own, operationId, operationTimestamp, warnings);
+                if (backup != null)
+                {
+                    backups.Add(backup);
+                }
+
+                IGraphicsBuilderBridge bridge = RequireBridge();
+                bridge.CopyGraphicsPage(own.Name, canonicalSource, targetPageName);
+
+                // Post-copy verification mirrors create: filesystem
+                // (target .ctg/PAGES row) first, then the Builder's
+                // active page (PageSaveAs leaves the target active).
+                Dictionary<string, string> postFiles = ScanPageFiles(own.Directory);
+                bool postFile = postFiles.ContainsKey(targetPageName);
+                bool postRow = false;
+                LoadedPages postPages;
+                if (TryLoadPagesRows(own, null, out postPages))
+                {
+                    postRow = postPages.Rows.Any(r => string.Equals(r.Name, targetPageName, StringComparison.OrdinalIgnoreCase));
+                }
+
+                string verifiedVia = (postFile || postRow)
+                    ? "filesystem"
+                    : bridge.VerifyActivePage(own.Name, targetPageName) ? "builder_active_page" : null;
+                if (verifiedVia == null)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.InternalError,
+                        "Graphics Page '" + canonicalSource + "' was copied to '" + targetPageName + "' in Project '" + own.Name
+                        + "' but the target could not be verified afterwards (no .ctg/PAGES row on disk and Builder does not report it active).",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", own.Name },
+                            { "source_page_name", canonicalSource },
+                            { "target_page_name", targetPageName },
+                            { "reason", "copy_unverified" },
+                            { "operation_id", operationId },
+                            { "backups", backups.Cast<object>().ToList() }
+                        });
+                }
+
+                Dictionary<string, object> data = new Dictionary<string, object>
+                {
+                    { "source_page_name", canonicalSource },
+                    { "target_page_name", targetPageName },
+                    { "source_project", own.Name },
+                    { "project_name", own.Name },
+                    { "operation_id", operationId },
+                    { "backups", backups.Cast<object>().ToList() },
+                    { "has_file", postFile },
+                    { "has_pages_row", postRow },
                     { "verified_via", verifiedVia }
                 };
                 return ToolResult.Success(data, warnings);
             }
+        }
+
+        /// <summary>
+        /// Deletes a <b>Graphics Page</b> from its OWN **Project** via
+        /// the coordinated fallback (ticket #26): `PageDelete` COM is
+        /// live-dead (ADR 0015 Lane B, 0x80020009 in 7/7 attempts) and
+        /// is never called. Sequence under the per-**Project** write
+        /// lock: System block + **Studio Lockout** + **Runtime
+        /// Lockout** first (Core file+DBF mutation, unlike the
+        /// Builder-mediated lanes); refuse `not_found` before any
+        /// backup/write when neither a live PAGES row nor a page file
+        /// exists; close the page first when the attached Builder
+        /// session has it active (refusing, files intact, when the
+        /// close fails); Snapshot Backup the `.ctg`/`.ctF` pair and
+        /// `PAGES.DBF` under ONE `operation_id`; remove only the pair;
+        /// logically delete the PAGES row via the Core DBF engine
+        /// (atomic swap); delete stale `pages.NDX`/`pgdynobj.NDX` and
+        /// rebuild through the vendor ReIndex seam (`pages`-&gt;`NAME`,
+        /// `pgdynobj`-&gt;`PAGE`, probe-proven) with the index choice
+        /// recorded in warnings. Orphan-only pages (file without row,
+        /// row without file, `.ctF`-only) delete what exists and say
+        /// so. Shared `.ctf`/`.rdb` files are never touched.
+        /// </summary>
+        public ToolResult DeleteGraphicsPage(IReadOnlyDictionary<string, object> arguments)
+        {
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+            string pageName = TopologyToolArguments.RequireString(arguments, "page_name");
+            ValidatePageName(projectName, pageName);
+
+            using (ProjectWriteLock writeLock = AcquireDeleteLockOrThrow(projectName))
+            {
+                ChainResult chain = BuildChain(projectName);
+                ChainProject own = chain.Own;
+                List<string> warnings = new List<string>(chain.Warnings);
+
+                List<PageOwnedFile> ownedFiles = FindPageOwnedFiles(own.Directory, pageName);
+                PageOwnedFile ctgFile = ownedFiles.FirstOrDefault(f =>
+                    string.Equals(f.Extension, ".ctg", StringComparison.OrdinalIgnoreCase));
+                bool hasCtfFile = ownedFiles.Any(f =>
+                    string.Equals(f.Extension, ".ctf", StringComparison.OrdinalIgnoreCase));
+
+                LoadedPages pagesLoaded;
+                TryLoadOwnPagesStrict(own, out pagesLoaded);
+                List<PagesRowInfo> liveRows = pagesLoaded != null ? pagesLoaded.Rows : new List<PagesRowInfo>();
+                PagesRowInfo liveRow = liveRows.FirstOrDefault(r =>
+                    string.Equals(r.Name, pageName, StringComparison.OrdinalIgnoreCase));
+                bool hasRow = liveRow != null;
+                bool hasFile = ctgFile != null;
+
+                if (!hasRow && !hasFile && !hasCtfFile)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.NotFound,
+                        "Graphics Page '" + pageName + "' was not found (no live PAGES row, .ctg file, or .ctF file) in Project '" + own.Name + "'.",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", own.Name },
+                            { "page_name", pageName },
+                            { "reason", "page_not_found" }
+                        });
+                }
+
+                string canonicalName = hasRow
+                    ? liveRow.Name
+                    : Path.GetFileNameWithoutExtension((hasFile ? ctgFile : ownedFiles[0]).FileName);
+
+                if (hasFile && !hasRow)
+                {
+                    warnings.Add("orphan_file: Graphics Page '" + canonicalName
+                        + "' has a .ctg file but no live PAGES row in Project '" + own.Name
+                        + "'; the page file was deleted and no PAGES row was removed.");
+                }
+                else if (hasRow && !hasFile)
+                {
+                    warnings.Add("missing_file: Graphics Page '" + canonicalName
+                        + "' has a live PAGES row but no .ctg file in Project '" + own.Name
+                        + "'; the PAGES row was logically deleted.");
+                }
+                else if (!hasRow && !hasFile && hasCtfFile)
+                {
+                    warnings.Add("orphan_ctf_file: Graphics Page '" + canonicalName
+                        + "' has only a .ctF file (no .ctg file, no live PAGES row) in Project '" + own.Name
+                        + "'; the .ctF file was deleted.");
+                }
+
+                bool closedActivePage = CloseActivePageIfOpen(own, canonicalName, warnings);
+
+                string operationId = Guid.NewGuid().ToString("N");
+                string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+                List<string> backups = new List<string>();
+                BackupPageOwnedFiles(own, ownedFiles, operationId, operationTimestamp, backups);
+                string pagesBackup = BackupPagesDbf(own, operationId, operationTimestamp, warnings);
+                if (pagesBackup != null)
+                {
+                    backups.Add(pagesBackup);
+                }
+
+                var deletedFiles = new List<string>();
+                bool deletedPagesRow = false;
+                try
+                {
+                    foreach (PageOwnedFile owned in ownedFiles)
+                    {
+                        File.Delete(owned.FilePath);
+                        deletedFiles.Add(owned.FileName);
+                    }
+
+                    if (hasRow && pagesLoaded != null)
+                    {
+                        int removed = LogicallyDeletePagesRows(pagesLoaded, canonicalName);
+                        if (removed > 0)
+                        {
+                            WritePagesTableAtomically(pagesLoaded, own.Directory);
+                            deletedPagesRow = true;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.InternalError,
+                        "Graphics Page '" + canonicalName + "' deletion failed partway in Project '" + own.Name
+                        + "': " + ex.Message
+                        + " Snapshot Backups under operation_id '" + operationId + "' allow restore.",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", own.Name },
+                            { "page_name", canonicalName },
+                            { "reason", "delete_failed" },
+                            { "operation_id", operationId },
+                            { "backups", backups.Cast<object>().ToList() },
+                            { "deleted_files", deletedFiles.Cast<object>().ToList() }
+                        });
+                }
+
+                HandleIndexesAfterDelete(own, pagesLoaded, deletedPagesRow, warnings);
+
+                Dictionary<string, object> data = new Dictionary<string, object>
+                {
+                    { "page_name", canonicalName },
+                    { "project_name", own.Name },
+                    { "deleted_files", deletedFiles.Cast<object>().ToList() },
+                    { "backups", backups.Cast<object>().ToList() },
+                    { "operation_id", operationId },
+                    { "deleted_pages_row", deletedPagesRow },
+                    { "closed_active_page", closedActivePage },
+                    { "warnings", warnings.Cast<object>().ToList() }
+                };
+                return ToolResult.Success(data, warnings);
+            }
+        }
+
+        /// <summary>
+        /// Closes <paramref name="canonicalName"/> when the attached
+        /// Builder session currently shows it active. The check uses
+        /// the existing `VerifyActivePage` surface (production: binds
+        /// the running Builder instance per the bridge's established
+        /// attach semantics; fake: the simulated active page). A
+        /// failed close refuses the delete (clear error, before any
+        /// backup or file change).
+        /// </summary>
+        private bool CloseActivePageIfOpen(ChainProject own, string canonicalName, List<string> warnings)
+        {
+            IGraphicsBuilderBridge bridge = _context != null ? _context.GraphicsBuilder : null;
+            if (bridge == null)
+            {
+                return false;
+            }
+
+            if (!bridge.VerifyActivePage(own.Name, canonicalName))
+            {
+                return false;
+            }
+
+            try
+            {
+                bridge.CloseGraphicsPage(own.Name, canonicalName);
+            }
+            catch (ToolException ex)
+            {
+                var details = new Dictionary<string, object>
+                {
+                    { "project_name", own.Name },
+                    { "page_name", canonicalName },
+                    { "reason", "page_active_close_failed" }
+                };
+                Dictionary<string, object> inner = ex.Details as Dictionary<string, object>;
+                if (inner != null)
+                {
+                    foreach (KeyValuePair<string, object> pair in inner)
+                    {
+                        if (!details.ContainsKey(pair.Key))
+                        {
+                            details[pair.Key] = pair.Value;
+                        }
+                    }
+                }
+
+                throw new ToolException(
+                    ex.Code,
+                    "Graphics Page '" + canonicalName + "' is active in Graphics Builder and could not be closed (PageClose); delete was refused before any file change: " + ex.Message,
+                    details);
+            }
+            catch (Exception ex)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Graphics Page '" + canonicalName + "' is active in Graphics Builder and could not be closed (PageClose); delete was refused before any file change: " + ex.Message,
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", own.Name },
+                        { "page_name", canonicalName },
+                        { "reason", "page_active_close_failed" }
+                    });
+            }
+
+            warnings.Add("page_closed: Graphics Page '" + canonicalName
+                + "' was active in Graphics Builder and was closed (PageClose) before deletion.");
+            return true;
         }
 
         private sealed class TemplateResolution
@@ -1622,7 +2047,7 @@ namespace CitechMcp.Core.Graphics
         /// file stem (it becomes one) and fit the 64-byte PAGES NAME
         /// field in system ANSI.
         /// </summary>
-        private static void ValidatePageName(string projectName, string pageName)
+        private static void ValidatePageName(string projectName, string pageName, string argumentName = "page_name")
         {
             List<object> issues = new List<object>();
             string name = pageName ?? string.Empty;
@@ -1630,7 +2055,7 @@ namespace CitechMcp.Core.Graphics
             if (!CitectHostEnvironment.IsSinglePathSegment(name))
             {
                 issues.Add(TopologyToolArguments.Issue(
-                    "Argument 'page_name' must be a single Graphics Page name without path separators.", "page_name"));
+                    "Argument '" + argumentName + "' must be a single Graphics Page name without path separators.", argumentName));
             }
 
             bool illegal = false;
@@ -1646,13 +2071,13 @@ namespace CitechMcp.Core.Graphics
             if (illegal)
             {
                 issues.Add(TopologyToolArguments.Issue(
-                    "Argument 'page_name' contains a character that is illegal in a Windows/Citect Graphics Page name (it becomes a .ctg file stem).", "page_name"));
+                    "Argument '" + argumentName + "' contains a character that is illegal in a Windows/Citect Graphics Page name (it becomes a .ctg file stem).", argumentName));
             }
 
             if (name.EndsWith(".", StringComparison.Ordinal))
             {
                 issues.Add(TopologyToolArguments.Issue(
-                    "Argument 'page_name' must not end with a dot.", "page_name"));
+                    "Argument '" + argumentName + "' must not end with a dot.", argumentName));
             }
 
             string stem = name.Split('.')[0].Trim();
@@ -1662,7 +2087,7 @@ namespace CitechMcp.Core.Graphics
                 if (string.Equals(stem, candidate, StringComparison.OrdinalIgnoreCase))
                 {
                     issues.Add(TopologyToolArguments.Issue(
-                        "Argument 'page_name' is a reserved Windows device name.", "page_name"));
+                        "Argument '" + argumentName + "' is a reserved Windows device name.", argumentName));
                     break;
                 }
             }
@@ -1673,25 +2098,31 @@ namespace CitechMcp.Core.Graphics
                 if (encoded.Length > 64)
                 {
                     issues.Add(TopologyToolArguments.Issue(
-                        "Argument 'page_name' is " + encoded.Length + " byte(s) in system ANSI but the PAGES.DBF NAME field width is 64.", "page_name"));
+                        "Argument '" + argumentName + "' is " + encoded.Length + " byte(s) in system ANSI but the PAGES.DBF NAME field width is 64.", argumentName));
                 }
             }
             catch (EncoderFallbackException)
             {
                 issues.Add(TopologyToolArguments.Issue(
-                    "Argument 'page_name' contains a character that cannot be encoded in system ANSI (CP1252).", "page_name"));
+                    "Argument '" + argumentName + "' contains a character that cannot be encoded in system ANSI (CP1252).", argumentName));
             }
 
             if (issues.Count > 0)
             {
+                var details = new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { argumentName, pageName },
+                    { "issues", issues }
+                };
+                if (!string.Equals(argumentName, "page_name", StringComparison.Ordinal))
+                {
+                    details["page_name"] = pageName;
+                }
+
                 throw TopologyToolArguments.Validation(
-                    "Argument 'page_name' is not a legal Citect Graphics Page name.",
-                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
-                    {
-                        { "project_name", projectName },
-                        { "page_name", pageName },
-                        { "issues", issues }
-                    }));
+                    "Argument '" + argumentName + "' is not a legal Citect Graphics Page name.",
+                    TopologyToolArguments.DetailsWithIssues(details));
             }
         }
 
@@ -1787,6 +2218,369 @@ namespace CitechMcp.Core.Graphics
             }
 
             return writeLock;
+        }
+
+        // ------------------------------------------------------------------
+        // Ticket #26 lifecycle helpers (page-owned pair, DBF swap, indexes)
+        // ------------------------------------------------------------------
+
+        private sealed class PageOwnedFile
+        {
+            public string FilePath;
+            public string FileName;
+            public string Extension;
+        }
+
+        /// <summary>
+        /// The page-owned file set for one page identity (ADR 0015
+        /// Lane B): `&lt;page&gt;.ctg` + `&lt;page&gt;.ctF` with a
+        /// case-insensitive stem match. Nothing else is ever returned —
+        /// shared `.ctf` faceplates of other pages and `.rdb` runtime
+        /// files cannot match another page's stem here and are never
+        /// candidates for backup or deletion.
+        /// </summary>
+        private static List<PageOwnedFile> FindPageOwnedFiles(string projectDirectory, string pageName)
+        {
+            var files = new List<PageOwnedFile>();
+            if (string.IsNullOrWhiteSpace(projectDirectory) || !Directory.Exists(projectDirectory))
+            {
+                return files;
+            }
+
+            foreach (string file in Directory.GetFiles(projectDirectory))
+            {
+                string extension = Path.GetExtension(file);
+                if (!string.Equals(extension, ".ctg", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(extension, ".ctf", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!string.Equals(Path.GetFileNameWithoutExtension(file), pageName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                files.Add(new PageOwnedFile
+                {
+                    FilePath = file,
+                    FileName = Path.GetFileName(file),
+                    Extension = extension
+                });
+            }
+
+            files.Sort(delegate (PageOwnedFile left, PageOwnedFile right)
+            {
+                int byKind = string.Equals(left.Extension, ".ctg", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                int byKindRight = string.Equals(right.Extension, ".ctg", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                int byRank = byKind.CompareTo(byKindRight);
+                return byRank != 0
+                    ? byRank
+                    : string.Compare(left.FileName, right.FileName, StringComparison.OrdinalIgnoreCase);
+            });
+            return files;
+        }
+
+        /// <summary>
+        /// Snapshot Backups the already-discovered page-owned files
+        /// into the `pages\` contract directory, pruning per source
+        /// file, all under the caller's single operation_id.
+        /// </summary>
+        private void BackupPageOwnedFiles(
+            ChainProject own,
+            List<PageOwnedFile> ownedFiles,
+            string operationId,
+            string operationTimestamp,
+            List<string> backups)
+        {
+            string pagesDirectory = Path.Combine(
+                ResolveBackupsRoot(), own.Name.Trim(), SnapshotBackupStore.PagesDirectoryName);
+            foreach (PageOwnedFile owned in ownedFiles)
+            {
+                string candidate = SnapshotBackupStore.CopySnapshot(
+                    owned.FilePath, pagesDirectory, owned.FileName, operationId, operationTimestamp);
+                SnapshotBackupStore.PruneSource(pagesDirectory, owned.FileName);
+                backups.Add(candidate);
+            }
+        }
+
+        /// <summary>
+        /// Loads the own-Project PAGES table for mutation. A present
+        /// but unreadable PAGES.DBF (or one without a NAME field)
+        /// refuses with `validation_failed` — row state must be known
+        /// before any file is deleted. An absent PAGES.DBF loads as
+        /// null (orphan-file-only deletes still proceed file-side).
+        /// </summary>
+        private bool TryLoadOwnPagesStrict(ChainProject own, out LoadedPages loaded)
+        {
+            LoadedPages result;
+            if (TryLoadPagesRows(own, null, out result))
+            {
+                loaded = result;
+                return true;
+            }
+
+            string filePath = FindFileCaseInsensitive(own.Directory, PagesDbfFileName);
+            if (filePath != null)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Table 'PAGES.DBF' in Project '" + own.Name + "' is not a readable dBASE III file with a NAME field; page deletion was refused because the PAGES row state would be unreliable.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", own.Name },
+                        { "dbf_file", Path.GetFileName(filePath) },
+                        { "reason", "pages_table_unreadable" },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "PAGES.DBF could not be read (missing NAME field or malformed dBASE III).", "dbf_file"))
+                        }
+                    }));
+            }
+
+            loaded = null;
+            return false;
+        }
+
+        /// <summary>Logically deletes every live PAGES row for the page (dBASE deletion flag) and returns the count.</summary>
+        private static int LogicallyDeletePagesRows(LoadedPages loaded, string pageName)
+        {
+            int removed = 0;
+            foreach (DbfRecord record in loaded.Table.Records)
+            {
+                if (record.IsDeleted)
+                {
+                    continue;
+                }
+
+                string name = FieldString(record.Values, "NAME");
+                if (!string.Equals(name, pageName, StringComparison.OrdinalIgnoreCase) || name.Length == 0)
+                {
+                    continue;
+                }
+
+                byte[] raw = (byte[])record.RawBytes.Clone();
+                DbfTableFile.SetRecordDeleted(raw, true);
+                record.RawBytes = raw;
+                record.IsDeleted = true;
+                removed++;
+            }
+
+            if (removed > 0 && loaded.Rows != null)
+            {
+                loaded.Rows.RemoveAll(r => string.Equals(r.Name, pageName, StringComparison.OrdinalIgnoreCase));
+            }
+
+            return removed;
+        }
+
+        /// <summary>Atomic PAGES.DBF swap (temp file + File.Replace), mirroring the Core DBF writers.</summary>
+        private static void WritePagesTableAtomically(LoadedPages loaded, string projectDirectory)
+        {
+            byte[] bytes = loaded.Table.ToBytes();
+            string tempPath = Path.Combine(
+                projectDirectory,
+                loaded.ActualFileName + ".citechmcp-tmp-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (FileStream stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
+
+                if (File.Exists(loaded.FilePath))
+                {
+                    File.Replace(tempPath, loaded.FilePath, null);
+                }
+                else
+                {
+                    File.Move(tempPath, loaded.FilePath);
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Best-effort temp cleanup; the swapped target is durable.
+                }
+            }
+        }
+
+        private static List<string> DeleteStaleNdx(string projectDirectory, string stem)
+        {
+            var deleted = new List<string>();
+            if (string.IsNullOrWhiteSpace(projectDirectory) || !Directory.Exists(projectDirectory)
+                || string.IsNullOrWhiteSpace(stem))
+            {
+                return deleted;
+            }
+
+            string expected = stem + ".ndx";
+            foreach (string file in Directory.GetFiles(projectDirectory))
+            {
+                if (string.Equals(Path.GetFileName(file), expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Delete(file);
+                    deleted.Add(Path.GetFileName(file));
+                }
+            }
+
+            return deleted;
+        }
+
+        /// <summary>
+        /// Post-delete index freshness (ticket #26): stale `pages.NDX`
+        /// (only when the PAGES row set changed) and stale
+        /// `pgdynobj.NDX` are deleted first — a stale index is never
+        /// left pointing at the deleted page — then rebuilt through
+        /// the vendor ReIndex seam (`pages`-&gt;`NAME` already mapped;
+        /// `pgdynobj`-&gt;`PAGE` probe-proven, see ProjectIndexHelper).
+        /// Every outcome is recorded in warnings: rebuilt, removed
+        /// without a rebuilder, or rebuild-failed (Builder rebuilds
+        /// `pgdynobj.NDX` on open; pack rebuilds `pages.NDX`).
+        /// `pgdynobj.DBF` rows themselves are not touched by the
+        /// fallback (only its index freshness is owned here).
+        /// </summary>
+        private void HandleIndexesAfterDelete(
+            ChainProject own,
+            LoadedPages pagesLoaded,
+            bool pagesRowDeleted,
+            List<string> warnings)
+        {
+            var requests = new List<IndexRebuildRequest>();
+            IProjectIndexRebuilder rebuilder = _context != null ? _context.IndexRebuilder : null;
+
+            if (pagesRowDeleted && pagesLoaded != null)
+            {
+                DeleteStaleNdx(own.Directory, Path.GetFileNameWithoutExtension(pagesLoaded.ActualFileName));
+                string keyColumn;
+                if (rebuilder != null && ProjectIndexHelper.TryGetKeyColumn("pages", out keyColumn))
+                {
+                    requests.Add(new IndexRebuildRequest(pagesLoaded.ActualFileName, keyColumn));
+                }
+                else
+                {
+                    warnings.Add("pages_index_removed: stale pages.NDX was removed after the PAGES row deletion and was not rebuilt"
+                        + (rebuilder == null ? " (no index rebuilder configured)" : " (no known ReIndex key column)")
+                        + "; pack_project rebuilds it.");
+                }
+            }
+
+            string pgdynobjPath = FindFileCaseInsensitive(own.Directory, "pgdynobj.DBF");
+            if (pgdynobjPath != null)
+            {
+                DeleteStaleNdx(own.Directory, "pgdynobj");
+                string keyColumn;
+                if (rebuilder != null && ProjectIndexHelper.TryGetKeyColumn("pgdynobj", out keyColumn))
+                {
+                    requests.Add(new IndexRebuildRequest(Path.GetFileName(pgdynobjPath), keyColumn));
+                }
+                else
+                {
+                    warnings.Add("pgdynobj_index_removed: stale pgdynobj.NDX was removed after the page deletion and was not rebuilt"
+                        + (rebuilder == null ? " (no index rebuilder configured)" : " (no known ReIndex key column)")
+                        + "; Graphics Builder rebuilds it on open.");
+                }
+            }
+            else if (DeleteStaleNdx(own.Directory, "pgdynobj").Count > 0)
+            {
+                warnings.Add("pgdynobj_index_removed: stale pgdynobj.NDX had no pgdynobj.DBF beside it and was removed; Graphics Builder rebuilds it on open.");
+            }
+
+            if (requests.Count == 0 || rebuilder == null)
+            {
+                return;
+            }
+
+            IndexRebuildResult result;
+            try
+            {
+                result = rebuilder.RebuildIndexes(own.Directory, requests);
+            }
+            catch (Exception ex)
+            {
+                foreach (IndexRebuildRequest request in requests)
+                {
+                    warnings.Add("index_rebuild_failed: '" + request.DbfFileName + "' rebuild threw (" + ex.Message
+                        + "); the stale index was removed and will be rebuilt on next Builder open/pack.");
+                }
+
+                return;
+            }
+
+            if (result == null)
+            {
+                return;
+            }
+
+            foreach (string rebuilt in result.RebuiltIndexes)
+            {
+                warnings.Add("index_rebuilt: '" + rebuilt + "' was rebuilt after the page deletion.");
+            }
+
+            foreach (IndexRebuildFailure failure in result.Failures)
+            {
+                warnings.Add("index_rebuild_failed: '" + failure.DbfFileName + "' (" + failure.Reason
+                    + "); the stale index was removed and will be rebuilt on next Builder open/pack.");
+            }
+        }
+
+        private void ThrowIfStudioLockout(string projectName)
+        {
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Graphics Page writes require a host environment, which is not configured.");
+            }
+
+            if (_context.HostEnvironment.IsCitectStudioRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.StudioLockout,
+                    "Citect Studio is running; Graphics Page deletion is blocked (Studio Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "studio_running" }
+                    });
+            }
+        }
+
+        private void ThrowIfRuntimeLockout(string projectName)
+        {
+            if (_context.HostEnvironment.IsCitectRuntimeRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.RuntimeLockout,
+                    "Citect Runtime is running; Graphics Page deletion is blocked (Runtime Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "runtime_running" }
+                    });
+            }
+        }
+
+        /// <summary>
+        /// Delete guard pipeline: System block -&gt; Studio Lockout -&gt;
+        /// Runtime Lockout -&gt; per-Project write lock (the Core DBF
+        /// write order). Delete is a Core file+DBF mutation, unlike
+        /// the Builder-mediated create/copy lanes.
+        /// </summary>
+        private ProjectWriteLock AcquireDeleteLockOrThrow(string projectName)
+        {
+            ThrowIfSystemProject(projectName);
+            ThrowIfStudioLockout(projectName);
+            ThrowIfRuntimeLockout(projectName);
+            return AcquireCreateLockOnlyOrThrow(projectName);
         }
 
         private string BackupPagesDbf(ChainProject own, string operationId, string operationTimestamp, List<string> warnings)

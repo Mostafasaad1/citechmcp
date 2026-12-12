@@ -97,6 +97,9 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberLibraryNextObject = "LibraryNextObject";
         private const string MemberPageNew = "PageNew";
         private const string MemberPageSaveAs = "PageSaveAs";
+        // Ticket #26: PageClose closes the current page (Extensibility
+        // help PageClose.html: no arguments, returns 0 on success).
+        private const string MemberPageClose = "PageClose";
         private const string MemberProjectCompile = "ProjectCompile";
         private const string MemberProjectPackDatabase = "ProjectPackDatabase";
 
@@ -603,6 +606,113 @@ namespace CitechMcp.Server.GraphicsBuilder
                 }
 
                 MarkVerified(projectName, pageName);
+                return true;
+            });
+        }
+
+        /// <summary>
+        /// Copy a **Graphics Page** to a new identity in the same
+        /// **Project** through the spike-proven lane (ADR 0015 Lane B,
+        /// ticket #26): `PageOpen(Project, Source)` + `PageSaveAs(
+        /// Project, Target)` creates the target `.ctg`/`.ctF` pair and
+        /// one PAGES row with objects/ANs preserved. The target is
+        /// left active (and verified); the caller owns existence
+        /// guards, backups, and post-copy verification.
+        /// </summary>
+        public void CopyGraphicsPage(string projectName, string sourcePageName, string targetPageName)
+        {
+            RequireProjectName(projectName);
+            RequirePageName(sourcePageName);
+            RequirePageName(targetPageName);
+            ThrowIfModalDialog();
+            RunSta<bool>("CopyGraphicsPage", _pageTimeout, delegate
+            {
+                EnsureAttachedOnSta(projectName);
+                InvokeOnSta(MemberPageOpen, projectName, sourcePageName);
+                InvokeOnSta(MemberPageSaveAs, projectName, targetPageName);
+                string active = SafeReadPageNameOnSta();
+                if (!string.Equals(active, targetPageName, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ToolException(
+                        ToolErrorCode.InternalError,
+                        "Graphics Builder did not activate Page '" + targetPageName + "' in Project '" + projectName + "' after PageSaveAs copy from '" + sourcePageName + "' (active page: '" + (active ?? "(none)") + "').",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "source_page_name", sourcePageName },
+                            { "page_name", targetPageName },
+                            { "target_page_name", targetPageName },
+                            { "active_page", active }
+                        });
+                }
+
+                MarkVerified(projectName, targetPageName);
+                return true;
+            });
+        }
+
+        /// <summary>
+        /// Close the named page when it is active, via the help-proven
+        /// no-argument `PageClose` member (ticket #26 delete fallback;
+        /// `PageDelete` is live-dead per ADR 0015 Lane B and is never
+        /// invoked). A page that is not active is a no-op. After a
+        /// close the active page is re-read and must no longer be the
+        /// named page, otherwise the close is reported as unverified.
+        /// </summary>
+        public void CloseGraphicsPage(string projectName, string pageName)
+        {
+            RequireProjectName(projectName);
+            RequirePageName(pageName);
+            ThrowIfModalDialog();
+            RunSta<bool>("CloseGraphicsPage", _pageTimeout, delegate
+            {
+                EnsureAttachedOnSta(projectName);
+                string active = SafeReadPageNameOnSta();
+                if (!string.Equals(active, pageName, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Not the active page: nothing to close (the page
+                    // identity includes its Project, already verified).
+                    MarkVerified(projectName, active);
+                    return true;
+                }
+
+                ComInvocationResult result = InvokeOnSta(MemberPageClose);
+                object returnValue = result != null ? result.ReturnValue : null;
+                long code = 0;
+                bool hasCode = false;
+                if (returnValue is int) { code = (int)returnValue; hasCode = true; }
+                else if (returnValue is long) { code = (long)returnValue; hasCode = true; }
+                else if (returnValue is short) { code = (short)returnValue; hasCode = true; }
+
+                if (hasCode && code != 0)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.InternalError,
+                        "Graphics Builder PageClose returned " + code + " while closing Page '" + pageName + "' in Project '" + projectName + "'.",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "page_name", pageName },
+                            { "member", MemberPageClose },
+                            { "return_value", code }
+                        });
+                }
+
+                string after = SafeReadPageNameOnSta();
+                if (string.Equals(after, pageName, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ToolException(
+                        ToolErrorCode.InternalError,
+                        "Graphics Builder still reports Page '" + pageName + "' active in Project '" + projectName + "' after PageClose (close unverified).",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "page_name", pageName },
+                            { "active_page", after }
+                        });
+                }
+
+                MarkVerified(projectName, after);
                 return true;
             });
         }

@@ -102,6 +102,30 @@ namespace CitechMcp.Core.Seams
         void CreateGraphicsPage(string projectName, string pageName, string templateProjectName, string templateStyle, string templateName);
 
         /// <summary>
+        /// Copy a <b>Graphics Page</b> to a new identity in the same
+        /// <b>Project</b> (ticket #26, spike-proven lane, ADR 0015
+        /// Lane B): attach-verify the named <b>Project</b>, then
+        /// <c>PageOpen(Project, SourcePage)</c> followed by
+        /// <c>PageSaveAs(Project, TargetPage)</c>, which creates the
+        /// target <c>.ctg</c>/<c>.ctF</c> pair plus one PAGES row
+        /// (objects/<b>AN</b>s preserved). The target page is left
+        /// active. No copy/clone COM member exists, so this narrow
+        /// lane composes the two proven members; attach/mismatch and
+        /// modal failures propagate.
+        /// </summary>
+        void CopyGraphicsPage(string projectName, string sourcePageName, string targetPageName);
+
+        /// <summary>
+        /// Close the named <b>Graphics Page</b> in the Builder session
+        /// when it is the active page (ticket #26 delete fallback): the
+        /// help-proven no-argument <c>PageClose</c> member closes the
+        /// current page. When the named page is not active this is a
+        /// no-op. Failures (modal, mismatch, COM) propagate so the
+        /// caller can refuse file deletion under an open editor.
+        /// </summary>
+        void CloseGraphicsPage(string projectName, string pageName);
+
+        /// <summary>
         /// Capture a visual preview image of the <b>Graphics Page</b>
         /// (ticket #16, view-only navigation: attach-verify the named
         /// **Project**, open/activate the page, then try the evidenced

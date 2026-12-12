@@ -31,6 +31,14 @@ namespace CitechMcp.Core.Build
             }
 
             map["pages"] = "NAME";
+            // Ticket #26 pgdynobj probe (temp copy of the captured
+            // Include pgdynobj.DBF, vendor ReIndex.exe): PAGE exits 0
+            // and recreates a byte-identical pgdynobj.NDX, NAME exits 5
+            // (no such column; the header's first field is PAGE), and
+            // TYPE/AN exit 0 but produce different wrong-sized indexes
+            // (ReIndex accepts any existing column), so PAGE is the
+            // proven vendor key.
+            map["pgdynobj"] = "PAGE";
             // Phase N live probe: vendor ReIndex rejects EQUIP on its
             // logical identity NAME (exit 9) and accepts CLUSTER
             // (exit 0, index created) — the vendor DbaIndexManager key
