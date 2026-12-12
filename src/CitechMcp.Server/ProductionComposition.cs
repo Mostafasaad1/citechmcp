@@ -30,6 +30,10 @@ namespace CitechMcp.Server
     /// bridge seam (the production adapter owns ini preflight/switch,
     /// the documented launch form, polling, and session ownership) and
     /// are deliberately NOT behind the Runtime Write Gate.
+    /// Ticket #38 (V3, ADR-0019) adds <c>list_starter_styles</c>
+    /// (49 → 50) plus the additive <c>starter_style</c>/<c>includes</c>
+    /// parameters on <c>create_project</c> and the additive
+    /// <c>mode</c> parameter on <c>set_project_includes</c>.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -41,6 +45,7 @@ namespace CitechMcp.Server
             registry.Register(InspectProjectTool.CreateDefinition());
             registry.Register(CreateProjectTool.CreateDefinition());
             registry.Register(SetProjectIncludesTool.CreateDefinition());
+            registry.Register(ListStarterStylesTool.CreateDefinition());
             registry.Register(DescribeTableTool.CreateDefinition());
             registry.Register(ListRecordsTool.CreateDefinition());
             registry.Register(UpsertRecordTool.CreateDefinition());

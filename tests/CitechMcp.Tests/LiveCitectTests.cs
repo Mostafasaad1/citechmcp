@@ -388,11 +388,13 @@ namespace CitechMcp.Tests
             // V2 Graphics lifecycle tools (ticket #26) plus the 3 additive
             // V2 Runtime read-only tools (ticket #29) plus the 2 gated
             // V2 Runtime write tools (ticket #30) plus the 2 additive
-            // V2 Runtime lifecycle tools (ticket #31).
-            Assert.Equal(49, registry.Definitions.Count);
+            // V2 Runtime lifecycle tools (ticket #31) plus the additive
+            // V3 list_starter_styles tool (ticket #38).
+            Assert.Equal(50, registry.Definitions.Count);
             string[] names = registry.Definitions.Select(d => d.Name).ToArray();
             Assert.Contains("diagnose_environment", names);
             Assert.Contains("create_project", names);
+            Assert.Contains("list_starter_styles", names);
             Assert.Contains("provision_standalone_topology", names);
             Assert.Contains("provision_io_device", names);
             Assert.Contains("bulk_upsert_equipment", names);

@@ -80,6 +80,12 @@ namespace CitechMcp.Core.Projects
             "NAME", "TITLE", "PATH", "MAJOR_VER", "MINOR_VER", "DATE", "TIME", "PRIVILEGE", "STATUS"
         };
 
+        /// <summary>Canonical <b>Starter Style</b> order for discovery output (ADR-0019 + Spike B).</summary>
+        private static readonly string[] StarterStyleOrder =
+        {
+            "situational_awareness", "tab_style", "classic", "other"
+        };
+
         private readonly ToolContext _context;
 
         public ProjectEngineeringService(ToolContext context)
@@ -211,6 +217,509 @@ namespace CitechMcp.Core.Projects
         }
 
         // ------------------------------------------------------------------
+        // list_starter_styles
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Dynamically discovers installed <b>Starter Projects</b> through
+        /// <see cref="ICitectHostEnvironment.DiscoverStarterProjects"/> —
+        /// <c>.ctz</c> archives peeked in memory (zero temp extraction) and
+        /// registered starter folders — and groups them into canonical
+        /// <b>Starter Styles</b> per ADR-0019 + Spike B: <c>SA_Style_1_*</c>
+        /// → <c>situational_awareness</c>, <c>Tab_Style_1_*</c> →
+        /// <c>tab_style</c>, classic-named starters → <c>classic</c>,
+        /// everything else (including <c>SxW_Style_1_*</c>) → <c>other</c>.
+        /// A style with zero installed starters is omitted. The default
+        /// starter per style prefers a <c>_HD1080_titlebar</c> stem, else
+        /// the name-sorted first (preserving the V1
+        /// <c>Tab_Style_1_HD1080_titlebar</c> default).
+        /// </summary>
+        public ToolResult ListStarterStyles(IReadOnlyDictionary<string, object> arguments)
+        {
+            RequireHost();
+            Dictionary<string, List<StarterProject>> groups = GroupStartersByStyle();
+            RegistrySnapshot registry = LoadRegistryOrNull();
+
+            List<object> styles = new List<object>();
+            int totalStarters = 0;
+            foreach (string style in StarterStyleOrder)
+            {
+                List<StarterProject> starters;
+                if (!groups.TryGetValue(style, out starters) || starters.Count == 0)
+                {
+                    continue;
+                }
+
+                totalStarters += starters.Count;
+                List<StarterProject> sorted = starters
+                    .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(s => s.Name, StringComparer.Ordinal)
+                    .ToList();
+                StarterProject defaultStarter = PickDefaultStarter(sorted);
+                List<string> defaultIncludes = PeekStarterIncludes(defaultStarter);
+                List<string> transitiveIncludes = GetTransitiveIncludes(defaultIncludes, registry);
+                List<string> sampleTemplates = GetSampleTemplates(transitiveIncludes, registry);
+
+                styles.Add(new Dictionary<string, object>
+                {
+                    { "style", style },
+                    { "description", StarterStyleDescription(style) },
+                    { "default_starter", defaultStarter.Name },
+                    { "starters", sorted.Select(s => (object)s.Name).ToList() },
+                    { "default_includes", defaultIncludes.Cast<object>().ToList() },
+                    { "transitive_includes", transitiveIncludes.Cast<object>().ToList() },
+                    { "sample_templates", sampleTemplates.Cast<object>().ToList() }
+                });
+            }
+
+            Dictionary<string, object> data = new Dictionary<string, object>
+            {
+                { "styles", styles },
+                { "total_starters", totalStarters }
+            };
+            return ToolResult.Success(data);
+        }
+
+        private static string StarterStyleDescription(string style)
+        {
+            switch (style)
+            {
+                case "situational_awareness":
+                    return "Situational Awareness (SA Style) starter projects built on SA_Include-based Includes.";
+                case "tab_style":
+                    return "Tab Style starter projects built on Tab_Style_Include-based Includes.";
+                case "classic":
+                    return "Classic starter projects built on the classic Include-based Includes.";
+                default:
+                    return "Other installed Starter Projects (for example SxW Style) outside the canonical styles.";
+            }
+        }
+
+        /// <summary>Spike B grouping: SA → situational_awareness, Tab → tab_style, SxW/other → other, classic-named → classic.</summary>
+        private static string ClassifyStarterStyle(string starterName)
+        {
+            string name = (starterName ?? string.Empty).Trim();
+            if (name.StartsWith("SA_Style", StringComparison.OrdinalIgnoreCase))
+            {
+                return "situational_awareness";
+            }
+
+            if (name.StartsWith("Tab_Style", StringComparison.OrdinalIgnoreCase))
+            {
+                return "tab_style";
+            }
+
+            if (name.StartsWith("Classic", StringComparison.OrdinalIgnoreCase)
+                || name.IndexOf("_Classic", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "classic";
+            }
+
+            return "other";
+        }
+
+        private Dictionary<string, List<StarterProject>> GroupStartersByStyle()
+        {
+            Dictionary<string, List<StarterProject>> groups = new Dictionary<string, List<StarterProject>>(StringComparer.OrdinalIgnoreCase);
+            IReadOnlyList<StarterProject> discovered = _context.HostEnvironment.DiscoverStarterProjects()
+                ?? new List<StarterProject>();
+            HashSet<string> seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (StarterProject starter in discovered)
+            {
+                if (starter == null || string.IsNullOrWhiteSpace(starter.Name) || !seenNames.Add(starter.Name.Trim()))
+                {
+                    continue;
+                }
+
+                string style = ClassifyStarterStyle(starter.Name);
+                List<StarterProject> members;
+                if (!groups.TryGetValue(style, out members))
+                {
+                    members = new List<StarterProject>();
+                    groups[style] = members;
+                }
+
+                members.Add(starter);
+            }
+
+            return groups;
+        }
+
+        private static StarterProject PickDefaultStarter(List<StarterProject> sortedStarters)
+        {
+            foreach (StarterProject starter in sortedStarters)
+            {
+                if (starter.Name != null && starter.Name.IndexOf("HD1080_titlebar", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return starter;
+                }
+            }
+
+            return sortedStarters[0];
+        }
+
+        /// <summary>
+        /// Live <c>INCLUDE.DBF</c> <c>NAME</c> rows of one starter in stored
+        /// order: peeked in memory from the <c>.ctz</c> ZIP for archives,
+        /// read from disk for folder starters. Unreadable starters yield an
+        /// empty list rather than failing discovery.
+        /// </summary>
+        private List<string> PeekStarterIncludes(StarterProject starter)
+        {
+            try
+            {
+                if (starter == null || string.IsNullOrWhiteSpace(starter.FullPath))
+                {
+                    return new List<string>();
+                }
+
+                if (Directory.Exists(starter.FullPath))
+                {
+                    IncludeLoadResult loaded = LoadIncludes(starter.FullPath);
+                    return loaded.Rows.Select(r => r.Name).ToList();
+                }
+
+                if (File.Exists(starter.FullPath))
+                {
+                    using (ZipArchive archive = ZipFile.OpenRead(starter.FullPath))
+                    {
+                        ZipArchiveEntry entry = FindIncludeEntry(archive);
+                        if (entry == null)
+                        {
+                            return new List<string>();
+                        }
+
+                        using (Stream entryStream = entry.Open())
+                        using (MemoryStream buffer = new MemoryStream())
+                        {
+                            entryStream.CopyTo(buffer);
+                            return ReadIncludeNamesFromDbfBytes(buffer.ToArray());
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Discovery is best-effort; an unreadable starter peeks as empty.
+            }
+
+            return new List<string>();
+        }
+
+        private static ZipArchiveEntry FindIncludeEntry(ZipArchive archive)
+        {
+            ZipArchiveEntry fallback = null;
+            foreach (ZipArchiveEntry entry in archive.Entries)
+            {
+                string normalized = entry.FullName.Replace('\\', '/');
+                string fileName = normalized.Substring(normalized.LastIndexOf('/') + 1);
+                if (!string.Equals(fileName, IncludeDbfFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (normalized.IndexOf('/') < 0)
+                {
+                    return entry; // archive-root INCLUDE.DBF wins
+                }
+
+                if (fallback == null)
+                {
+                    fallback = entry;
+                }
+            }
+
+            return fallback;
+        }
+
+        private static List<string> ReadIncludeNamesFromDbfBytes(byte[] bytes)
+        {
+            List<string> names = new List<string>();
+            DbfTableFile table = DbfTableFile.Parse(bytes);
+            if (table.FindField("NAME") == null)
+            {
+                return names;
+            }
+
+            foreach (DbfRecord record in table.Records)
+            {
+                if (record.IsDeleted)
+                {
+                    continue;
+                }
+
+                string name = RecordFieldString(record, "NAME");
+                if (name.Length > 0)
+                {
+                    names.Add(name);
+                }
+            }
+
+            return names;
+        }
+
+        private RegistrySnapshot LoadRegistryOrNull()
+        {
+            try
+            {
+                return LoadRegistry(ResolveUserRootOrThrow());
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>DFS pre-order transitive resolution over installed Projects, visited-set deduped.</summary>
+        private List<string> GetTransitiveIncludes(List<string> defaultIncludes, RegistrySnapshot registry)
+        {
+            List<string> result = new List<string>();
+            HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string include in defaultIncludes)
+            {
+                VisitTransitiveInclude(include, registry, visited, result);
+            }
+
+            return result;
+        }
+
+        private void VisitTransitiveInclude(
+            string nameAsWritten,
+            RegistrySnapshot registry,
+            HashSet<string> visited,
+            List<string> result)
+        {
+            string trimmed = (nameAsWritten ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                return;
+            }
+
+            string canonical = trimmed;
+            RegistryRow row = null;
+            bool registered = registry != null && registry.TryFind(trimmed, out row);
+            if (registered)
+            {
+                canonical = row.Name;
+            }
+
+            if (!visited.Add(canonical))
+            {
+                return;
+            }
+
+            result.Add(canonical);
+            if (!registered)
+            {
+                return;
+            }
+
+            string directory = ResolveRowDirectory(row, registry.UserRoot);
+            if (directory == null || !Directory.Exists(directory))
+            {
+                return;
+            }
+
+            IncludeLoadResult includes = LoadIncludes(directory);
+            foreach (IncludeRow include in includes.Rows)
+            {
+                VisitTransitiveInclude(include.Name, registry, visited, result);
+            }
+        }
+
+        /// <summary>
+        /// Spike B sample algorithm: primary <c>.ctt</c> = first <c>.ctt</c>
+        /// file in the style's transitive DFS chain (project order, then
+        /// filename); sample = preferred template first, then remaining
+        /// live names in directory order, truncated to 5.
+        /// </summary>
+        private List<string> GetSampleTemplates(List<string> transitiveIncludes, RegistrySnapshot registry)
+        {
+            List<string> empty = new List<string>();
+            if (registry == null)
+            {
+                return empty;
+            }
+
+            foreach (string projectName in transitiveIncludes)
+            {
+                RegistryRow row;
+                if (!registry.TryFind(projectName, out row))
+                {
+                    continue;
+                }
+
+                string directory = ResolveRowDirectory(row, registry.UserRoot);
+                if (directory == null || !Directory.Exists(directory))
+                {
+                    continue;
+                }
+
+                List<string> files;
+                try
+                {
+                    files = Directory.GetFiles(directory, "*.ctt")
+                        .OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                }
+                catch
+                {
+                    continue;
+                }
+
+                foreach (string file in files)
+                {
+                    List<string> names = ReadCttTemplateNames(file);
+                    if (names.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    string preferred = SelectPreferredTemplate(names);
+                    List<string> sample = new List<string>();
+                    HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (preferred != null && seen.Add(preferred))
+                    {
+                        sample.Add(preferred);
+                    }
+
+                    foreach (string name in names)
+                    {
+                        if (sample.Count >= 5)
+                        {
+                            break;
+                        }
+
+                        if (seen.Add(name))
+                        {
+                            sample.Add(name);
+                        }
+                    }
+
+                    return sample;
+                }
+            }
+
+            return empty;
+        }
+
+        /// <summary>
+        /// Offline <c>.ctt</c> directory parse (Spike B): 16-byte header
+        /// with capacity <c>u32</c> at offset 12, then 42-byte records —
+        /// live flag at byte 0, 32-byte CP1252 name at +2 read to first NUL.
+        /// Only header + directory bytes are read; bodies are never touched.
+        /// </summary>
+        private static List<string> ReadCttTemplateNames(string path)
+        {
+            List<string> names = new List<string>();
+            try
+            {
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (stream.Length < 16)
+                    {
+                        return names;
+                    }
+
+                    byte[] header = new byte[16];
+                    if (ReadExactly(stream, header, 0, header.Length) < header.Length)
+                    {
+                        return names;
+                    }
+
+                    uint capacity = BitConverter.ToUInt32(header, 12);
+                    long slotsBySize = (stream.Length - 16) / 42;
+                    long slots = Math.Min((long)capacity, slotsBySize);
+                    byte[] record = new byte[42];
+                    for (long i = 0; i < slots; i++)
+                    {
+                        stream.Position = 16 + (i * 42);
+                        if (ReadExactly(stream, record, 0, record.Length) < record.Length || record[0] != 1)
+                        {
+                            continue;
+                        }
+
+                        int length = 0;
+                        while (length < 32 && record[2 + length] != 0)
+                        {
+                            length++;
+                        }
+
+                        if (length == 0)
+                        {
+                            continue;
+                        }
+
+                        string name = DbfTableFile.TextEncoding.GetString(record, 2, length).Trim();
+                        if (name.Length > 0)
+                        {
+                            names.Add(name);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                return new List<string>();
+            }
+
+            return names;
+        }
+
+        private static int ReadExactly(Stream stream, byte[] buffer, int offset, int count)
+        {
+            int read = 0;
+            while (read < count)
+            {
+                int chunk = stream.Read(buffer, offset + read, count - read);
+                if (chunk <= 0)
+                {
+                    break;
+                }
+
+                read += chunk;
+            }
+
+            return read;
+        }
+
+        /// <summary>Existing preferred-template rule: <c>blank@HD1080</c> exact → first <c>blank</c>/<c>blank@*</c> → first <c>*@HD1080</c> → first live.</summary>
+        private static string SelectPreferredTemplate(IReadOnlyList<string> templates)
+        {
+            if (templates == null || templates.Count == 0)
+            {
+                return null;
+            }
+
+            foreach (string candidate in templates)
+            {
+                if (string.Equals(candidate, "blank@HD1080", StringComparison.OrdinalIgnoreCase))
+                {
+                    return candidate;
+                }
+            }
+
+            foreach (string candidate in templates)
+            {
+                if (string.Equals(candidate, "blank", StringComparison.OrdinalIgnoreCase)
+                    || candidate.StartsWith("blank@", StringComparison.OrdinalIgnoreCase))
+                {
+                    return candidate;
+                }
+            }
+
+            foreach (string candidate in templates)
+            {
+                if (candidate.EndsWith("@HD1080", StringComparison.OrdinalIgnoreCase))
+                {
+                    return candidate;
+                }
+            }
+
+            return templates[0];
+        }
+
+        // ------------------------------------------------------------------
         // create_project
         // ------------------------------------------------------------------
 
@@ -236,6 +745,39 @@ namespace CitechMcp.Core.Projects
                 starterArgument = null;
             }
 
+            string starterStyleArgument = TopologyToolArguments.OptionalString(arguments, "starter_style");
+            if (string.IsNullOrWhiteSpace(starterStyleArgument))
+            {
+                starterStyleArgument = null;
+            }
+
+            // ADR-0019: starter_name and starter_style are mutually
+            // exclusive; passing both fails fast before any guard, lock,
+            // or filesystem mutation.
+            if (starterArgument != null && starterStyleArgument != null)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Pass either starter_name or starter_style, not both; no Project was created.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "starter_selection_conflict" },
+                        { "starter_name", starterArgument },
+                        { "starter_style", starterStyleArgument },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Arguments 'starter_name' and 'starter_style' are mutually exclusive; pass only one.", "starter_style"))
+                        }
+                    }));
+            }
+
+            List<string> additiveIncludes = null;
+            object includesValue;
+            if (arguments.TryGetValue("includes", out includesValue) && includesValue != null)
+            {
+                additiveIncludes = RequireStringArray(arguments, "includes");
+            }
+
             // Guard order (mirrors the Topology write chain): System Project
             // block on the proposed name, then Studio Lockout, then Runtime
             // Lockout, all before any filesystem mutation. Registry-lock
@@ -252,6 +794,12 @@ namespace CitechMcp.Core.Projects
             string destination = Path.Combine(userRoot, projectName);
             ValidateRegistryPathEncodable(preCheck, projectName, destination);
             ThrowIfDuplicate(preCheck, projectName, destination, checkOnDiskDirectory: true);
+
+            string resolvedStarterStyle = null;
+            if (starterStyleArgument != null)
+            {
+                starterArgument = ResolveStarterStyle(starterStyleArgument, out resolvedStarterStyle);
+            }
 
             ResolvedStarter starter = ResolveStarter(starterArgument);
 
@@ -279,6 +827,21 @@ namespace CitechMcp.Core.Projects
                     Directory.Move(stagingDirectory, destination);
                     destinationCreated = true;
                     stagingDirectory = null;
+
+                    // ADR-0019 additive includes: wired after the clone
+                    // lands (still under the per-Project lock, before
+                    // registration) so any validation failure rolls back
+                    // through the catch below - deleting the just-cloned
+                    // directory with MASTER.DBF untouched.
+                    if (additiveIncludes != null && additiveIncludes.Count > 0)
+                    {
+                        string includeBackup = WireAdditiveIncludes(
+                            projectName, destination, additiveIncludes, preCheck, operationId, operationTimestamp);
+                        if (includeBackup != null)
+                        {
+                            backups.Add(includeBackup);
+                        }
+                    }
 
                     using (ProjectWriteLock registryLock = AcquireRegistryLockOnlyOrThrow())
                     {
@@ -355,6 +918,7 @@ namespace CitechMcp.Core.Projects
                 { "directory", destination },
                 { "path", destination.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\\" },
                 { "starter_name", starter.Name },
+                { "starter_style", resolvedStarterStyle },
                 { "starter_path", starter.FullPath },
                 { "starter_kind", starter.Kind },
                 { "operation_id", operationId },
@@ -371,12 +935,16 @@ namespace CitechMcp.Core.Projects
         // ------------------------------------------------------------------
 
         /// <summary>
-        /// Atomically replaces the user Include list of one Project through
+        /// Atomically sets the user Include list of one Project through
         /// the guarded-write pipeline. Every proposed target must be a
         /// registered Project whose directory exists; duplicates
         /// (case-insensitive), self-include and cycles in the proposed graph
         /// (targets' current Include lists) are rejected with
         /// <c>include_broken</c>. Canonical registered casing is stored.
+        /// ADR-0019 adds optional <c>mode</c>: <c>replace</c> (default,
+        /// V1/V2 behavior), <c>add</c> (append non-duplicates onto the
+        /// existing rows), or <c>remove</c> (drop matching rows; a target
+        /// that is not currently included fails <c>not_found</c>).
         /// </summary>
         public ToolResult SetProjectIncludes(IReadOnlyDictionary<string, object> arguments)
         {
@@ -384,6 +952,26 @@ namespace CitechMcp.Core.Projects
             string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
             ValidateSingleSegmentProjectName(projectName);
             List<string> proposedRaw = RequireStringArray(arguments, "includes");
+
+            string modeArgument = TopologyToolArguments.OptionalString(arguments, "mode");
+            string mode = string.IsNullOrWhiteSpace(modeArgument)
+                ? "replace"
+                : modeArgument.Trim().ToLowerInvariant();
+            if (mode != "replace" && mode != "add" && mode != "remove")
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument 'mode' must be 'replace', 'add', or 'remove'.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "invalid_mode" },
+                        { "mode", modeArgument },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Argument 'mode' must be 'replace', 'add', or 'remove'.", "mode"))
+                        }
+                    }));
+            }
 
             using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
             {
@@ -468,7 +1056,41 @@ namespace CitechMcp.Core.Projects
                         });
                 }
 
-                if (proposedTrimmed.Any(n => string.Equals(n, canonicalProjectName, StringComparison.OrdinalIgnoreCase)))
+                // --- Existing INCLUDE.DBF (add/remove compute from it) ----
+                IncludeLoadResult existing = LoadIncludes(projectDirectory);
+                if (!existing.TablePresent)
+                {
+                    throw IncludeBrokenException(
+                        canonicalProjectName,
+                        "include_table_missing",
+                        "Project '" + canonicalProjectName + "' has no INCLUDE.DBF table to replace; refusing to synthesize one.",
+                        new Dictionary<string, object>
+                        {
+                            { "dbf_file", IncludeDbfFileName },
+                            { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue("INCLUDE.DBF was not found in the Project directory.", "includes")) }
+                        });
+                }
+
+                if (existing.Table == null)
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Table 'INCLUDE.DBF' is not a readable dBASE III file: " + existing.ParseError,
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "project_name", canonicalProjectName },
+                            { "dbf_file", existing.ActualFileName },
+                            { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(existing.ParseError)) }
+                        }));
+                }
+
+                List<string> existingCanonical = new List<string>();
+                foreach (IncludeRow existingRow in existing.Rows)
+                {
+                    RegistryRow existingTarget;
+                    existingCanonical.Add(registry.TryFind(existingRow.Name, out existingTarget) ? existingTarget.Name : existingRow.Name);
+                }
+
+                if (mode != "remove" && proposedTrimmed.Any(n => string.Equals(n, canonicalProjectName, StringComparison.OrdinalIgnoreCase)))
                 {
                     List<string> cyclePath = new List<string> { canonicalProjectName, canonicalProjectName };
                     throw IncludeBrokenException(
@@ -483,68 +1105,137 @@ namespace CitechMcp.Core.Projects
                         });
                 }
 
-                List<object> missingTargets = new List<object>();
-                List<string> canonicalIncludes = new List<string>();
-                foreach (string name in proposedTrimmed)
+                List<string> canonicalIncludes;
+                if (mode == "remove")
                 {
-                    RegistryRow targetRow;
-                    if (!registry.TryFind(name, out targetRow))
+                    // ADR-0019 remove: matching is purely against the
+                    // current INCLUDE.DBF rows (case-insensitive); a
+                    // requested target that is not currently included
+                    // fails not_found (strict batch convention).
+                    List<object> notPresentTargets = new List<object>();
+                    foreach (string name in proposedTrimmed)
                     {
-                        missingTargets.Add(new Dictionary<string, object>
+                        if (!existing.Rows.Any(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
                         {
-                            { "name", name },
-                            { "reason", "not_registered" }
-                        });
+                            notPresentTargets.Add(new Dictionary<string, object>
+                            {
+                                { "name", name },
+                                { "reason", "not_present" }
+                            });
+                        }
                     }
-                    else if (!DirectoryExists(targetRow, userRoot))
+
+                    if (notPresentTargets.Count > 0)
                     {
-                        missingTargets.Add(new Dictionary<string, object>
+                        throw new ToolException(
+                            ToolErrorCode.NotFound,
+                            "Every requested Include to remove must currently be included in Project '" + canonicalProjectName + "'.",
+                            new Dictionary<string, object>
+                            {
+                                { "project_name", canonicalProjectName },
+                                { "reason", "include_not_present" },
+                                { "mode", mode },
+                                { "includes", proposedTrimmed.Cast<object>().ToList() },
+                                { "missing_targets", notPresentTargets },
+                                {
+                                    "issues", notPresentTargets.Select(m => TopologyToolArguments.Issue(
+                                        "Include target '" + ((Dictionary<string, object>)m)["name"] + "' is not currently included.", "includes")).ToList()
+                                }
+                            });
+                    }
+
+                    HashSet<string> removeSet = new HashSet<string>(proposedTrimmed, StringComparer.OrdinalIgnoreCase);
+                    canonicalIncludes = existingCanonical
+                        .Where(n => !removeSet.Contains(n))
+                        .ToList();
+                }
+                else
+                {
+                    List<object> missingTargets = new List<object>();
+                    List<string> canonicalProposed = new List<string>();
+                    foreach (string name in proposedTrimmed)
+                    {
+                        RegistryRow targetRow;
+                        if (!registry.TryFind(name, out targetRow))
                         {
-                            { "name", targetRow.Name },
-                            { "reason", "directory_missing" }
-                        });
+                            missingTargets.Add(new Dictionary<string, object>
+                            {
+                                { "name", name },
+                                { "reason", "not_registered" }
+                            });
+                        }
+                        else if (!DirectoryExists(targetRow, userRoot))
+                        {
+                            missingTargets.Add(new Dictionary<string, object>
+                            {
+                                { "name", targetRow.Name },
+                                { "reason", "directory_missing" }
+                            });
+                        }
+                        else
+                        {
+                            canonicalProposed.Add(targetRow.Name);
+                        }
+                    }
+
+                    if (missingTargets.Count > 0)
+                    {
+                        throw IncludeBrokenException(
+                            canonicalProjectName,
+                            "missing_target",
+                            "Every proposed Include must be a registered Project whose directory exists.",
+                            new Dictionary<string, object>
+                            {
+                                { "missing_targets", missingTargets },
+                                { "includes", proposedTrimmed.Cast<object>().ToList() },
+                                {
+                                    "issues", missingTargets.Select(m => TopologyToolArguments.Issue(
+                                        "Include target '" + ((Dictionary<string, object>)m)["name"] + "' is missing (" + ((Dictionary<string, object>)m)["reason"] + ").", "includes")).ToList()
+                                }
+                            });
+                    }
+
+                    if (mode == "add")
+                    {
+                        // ADR-0019 add: existing rows keep their stored
+                        // order; caller targets already present are
+                        // idempotent (skipped), new ones append in
+                        // caller order.
+                        canonicalIncludes = new List<string>(existingCanonical);
+                        foreach (string canonicalName in canonicalProposed)
+                        {
+                            if (!canonicalIncludes.Any(n => string.Equals(n, canonicalName, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                canonicalIncludes.Add(canonicalName);
+                            }
+                        }
                     }
                     else
                     {
-                        canonicalIncludes.Add(targetRow.Name);
+                        canonicalIncludes = canonicalProposed;
                     }
                 }
 
-                if (missingTargets.Count > 0)
+                if (mode != "remove")
                 {
-                    throw IncludeBrokenException(
-                        canonicalProjectName,
-                        "missing_target",
-                        "Every proposed Include must be a registered Project whose directory exists.",
-                        new Dictionary<string, object>
-                        {
-                            { "missing_targets", missingTargets },
-                            { "includes", proposedTrimmed.Cast<object>().ToList() },
+                    Dictionary<string, List<string>> graph = BuildProposedGraph(canonicalProjectName, canonicalIncludes, registry);
+                    List<string> cycle = FindCycle(canonicalProjectName, graph);
+                    if (cycle != null)
+                    {
+                        throw IncludeBrokenException(
+                            canonicalProjectName,
+                            "circular_include",
+                            "The proposed Include list would create a circular Include chain.",
+                            new Dictionary<string, object>
                             {
-                                "issues", missingTargets.Select(m => TopologyToolArguments.Issue(
-                                    "Include target '" + ((Dictionary<string, object>)m)["name"] + "' is missing (" + ((Dictionary<string, object>)m)["reason"] + ").", "includes")).ToList()
-                            }
-                        });
+                                { "cycle_path", cycle.Cast<object>().ToList() },
+                                { "includes", canonicalIncludes.Cast<object>().ToList() },
+                                { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue("Circular Include chain: " + string.Join(" -> ", cycle) + ".", "includes")) }
+                            });
+                    }
                 }
 
-                Dictionary<string, List<string>> graph = BuildProposedGraph(canonicalProjectName, canonicalIncludes, registry);
-                List<string> cycle = FindCycle(canonicalProjectName, graph);
-                if (cycle != null)
-                {
-                    throw IncludeBrokenException(
-                        canonicalProjectName,
-                        "circular_include",
-                        "The proposed Include list would create a circular Include chain.",
-                        new Dictionary<string, object>
-                        {
-                            { "cycle_path", cycle.Cast<object>().ToList() },
-                            { "includes", canonicalIncludes.Cast<object>().ToList() },
-                            { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue("Circular Include chain: " + string.Join(" -> ", cycle) + ".", "includes")) }
-                        });
-                }
-
-                // --- Guarded replace of INCLUDE.DBF rows ------------------
-                IncludeLoadResult existing = LoadIncludes(projectDirectory);
+                // --- Guarded write of INCLUDE.DBF rows --------------------
                 if (!existing.TablePresent)
                 {
                     throw IncludeBrokenException(
@@ -665,6 +1356,7 @@ namespace CitechMcp.Core.Projects
                 Dictionary<string, object> data = new Dictionary<string, object>
                 {
                     { "project_name", canonicalProjectName },
+                    { "mode", mode },
                     { "operation_id", operationId },
                     { "includes", canonicalIncludes.Cast<object>().ToList() },
                     { "dbf_file", existing.ActualFileName },
@@ -676,6 +1368,236 @@ namespace CitechMcp.Core.Projects
                 };
                 return ToolResult.Success(data, warnings);
             }
+        }
+
+        /// <summary>
+        /// Appends caller <c>includes</c> onto a just-cloned project's
+        /// built-in <c>INCLUDE.DBF</c> rows (ADR-0019): case-insensitive
+        /// deduplication (against the built-ins and within the input),
+        /// order preserved, validated through the same
+        /// registry/directory/self-include/cycle rules and guarded write
+        /// (Snapshot Backup, atomic swap, stale-index removal +
+        /// <c>VendorReIndexRunner</c> via <see cref="DeleteStaleIndex"/>)
+        /// as <c>set_project_includes</c>. Runs before registration, so a
+        /// failure here deletes the just-cloned directory with
+        /// <c>MASTER.DBF</c> untouched. Returns the INCLUDE.DBF backup path.
+        /// </summary>
+        private string WireAdditiveIncludes(
+            string projectName,
+            string destination,
+            List<string> additiveRaw,
+            RegistrySnapshot registry,
+            string operationId,
+            string operationTimestamp)
+        {
+            List<object> shapeIssues = new List<object>();
+            List<string> additiveDeduped = new List<string>();
+            HashSet<string> seenAdditive = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in additiveRaw)
+            {
+                string trimmed = (raw ?? string.Empty).Trim();
+                if (trimmed.Length == 0)
+                {
+                    shapeIssues.Add(TopologyToolArguments.Issue("Include names must not be empty.", "includes"));
+                }
+                else if (seenAdditive.Add(trimmed))
+                {
+                    additiveDeduped.Add(trimmed);
+                }
+            }
+
+            if (shapeIssues.Count > 0)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument 'includes' contains empty name(s).",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "includes", additiveRaw.Cast<object>().ToList() },
+                        { "issues", shapeIssues }
+                    }));
+            }
+
+            if (additiveDeduped.Any(n => string.Equals(n, projectName, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw IncludeBrokenException(
+                    projectName,
+                    "self_include",
+                    "Project '" + projectName + "' cannot include itself.",
+                    new Dictionary<string, object>
+                    {
+                        { "cycle_path", new List<object> { projectName, projectName } },
+                        { "includes", additiveDeduped.Cast<object>().ToList() },
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue("Self-include is not allowed.", "includes")) }
+                    });
+            }
+
+            List<object> missingTargets = new List<object>();
+            List<string> canonicalAdditive = new List<string>();
+            foreach (string name in additiveDeduped)
+            {
+                RegistryRow targetRow;
+                if (!registry.TryFind(name, out targetRow))
+                {
+                    missingTargets.Add(new Dictionary<string, object>
+                    {
+                        { "name", name },
+                        { "reason", "not_registered" }
+                    });
+                }
+                else if (!DirectoryExists(targetRow, registry.UserRoot))
+                {
+                    missingTargets.Add(new Dictionary<string, object>
+                    {
+                        { "name", targetRow.Name },
+                        { "reason", "directory_missing" }
+                    });
+                }
+                else
+                {
+                    canonicalAdditive.Add(targetRow.Name);
+                }
+            }
+
+            if (missingTargets.Count > 0)
+            {
+                throw IncludeBrokenException(
+                    projectName,
+                    "missing_target",
+                    "Every proposed Include must be a registered Project whose directory exists.",
+                    new Dictionary<string, object>
+                    {
+                        { "missing_targets", missingTargets },
+                        { "includes", additiveDeduped.Cast<object>().ToList() },
+                        {
+                            "issues", missingTargets.Select(m => TopologyToolArguments.Issue(
+                                "Include target '" + ((Dictionary<string, object>)m)["name"] + "' is missing (" + ((Dictionary<string, object>)m)["reason"] + ").", "includes")).ToList()
+                        }
+                    });
+            }
+
+            IncludeLoadResult existing = LoadIncludes(destination);
+            if (!existing.TablePresent || existing.Table == null)
+            {
+                throw IncludeBrokenException(
+                    projectName,
+                    "include_table_missing",
+                    "The cloned Project has no readable INCLUDE.DBF to append Includes to.",
+                    new Dictionary<string, object>
+                    {
+                        { "dbf_file", IncludeDbfFileName },
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue("INCLUDE.DBF was not found or unreadable in the cloned Project directory.", "includes")) }
+                    });
+            }
+
+            DbfTableFile table = existing.Table;
+            DbfFieldDefinition nameField = table.FindField("NAME");
+            DbfFieldDefinition commentField = table.FindField("COMMENT");
+            if (nameField == null || commentField == null)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Table 'INCLUDE.DBF' does not have the expected NAME/COMMENT schema.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "dbf_file", existing.ActualFileName },
+                        {
+                            "issues", TopologyToolArguments.Issues(
+                                TopologyToolArguments.Issue("INCLUDE.DBF must contain NAME and COMMENT fields.", "dbf_file"))
+                        }
+                    }));
+            }
+
+            Dictionary<string, string> previousComments = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            List<string> finalIncludes = new List<string>();
+            HashSet<string> finalSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (IncludeRow oldRow in existing.Rows)
+            {
+                if (!previousComments.ContainsKey(oldRow.Name))
+                {
+                    previousComments[oldRow.Name] = oldRow.Comment;
+                }
+
+                if (finalSeen.Add(oldRow.Name))
+                {
+                    finalIncludes.Add(oldRow.Name);
+                }
+            }
+
+            foreach (string canonicalName in canonicalAdditive)
+            {
+                if (finalSeen.Add(canonicalName))
+                {
+                    finalIncludes.Add(canonicalName);
+                }
+            }
+
+            Dictionary<string, List<string>> graph = BuildProposedGraph(projectName, finalIncludes, registry);
+            List<string> cycle = FindCycle(projectName, graph);
+            if (cycle != null)
+            {
+                throw IncludeBrokenException(
+                    projectName,
+                    "circular_include",
+                    "The proposed Include list would create a circular Include chain.",
+                    new Dictionary<string, object>
+                    {
+                        { "cycle_path", cycle.Cast<object>().ToList() },
+                        { "includes", finalIncludes.Cast<object>().ToList() },
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue("Circular Include chain: " + string.Join(" -> ", cycle) + ".", "includes")) }
+                    });
+            }
+
+            List<object> overflowIssues = new List<object>();
+            List<object> validationIssues = new List<object>();
+            List<DbfRecord> newRecords = new List<DbfRecord>();
+            int newIndex = 0;
+            foreach (string finalName in finalIncludes)
+            {
+                string comment;
+                if (!previousComments.TryGetValue(finalName, out comment))
+                {
+                    comment = string.Empty;
+                }
+
+                byte[] raw = table.CreateBlankRecordBytes();
+                ValidateIncludeField(table, raw, nameField, finalName, overflowIssues, validationIssues);
+                ValidateIncludeField(table, raw, commentField, comment, overflowIssues, validationIssues);
+                newRecords.Add(new DbfRecord(newIndex, false, raw, table.DecodeRecord(raw)));
+                newIndex++;
+            }
+
+            if (overflowIssues.Count > 0)
+            {
+                throw new ToolException(
+                    ToolErrorCode.FieldOverflow,
+                    "One or more Include values exceed their DBF width in system ANSI encoding; no values were written.",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "dbf_file", existing.ActualFileName },
+                        { "issues", overflowIssues }
+                    });
+            }
+
+            if (validationIssues.Count > 0)
+            {
+                throw TopologyToolArguments.Validation(
+                    "The proposed Include list failed validation; no values were written.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "dbf_file", existing.ActualFileName },
+                        { "issues", validationIssues }
+                    }));
+            }
+
+            string backup = BackupFile(projectName, existing.FilePath, existing.ActualFileName, operationId, operationTimestamp);
+            table.Records.Clear();
+            table.Records.AddRange(newRecords);
+            WriteTableAtomically(destination, existing.ActualFileName, existing.FilePath, table);
+            DeleteStaleIndex(destination, existing.ActualFileName);
+            return backup;
         }
 
         // ------------------------------------------------------------------
@@ -1371,6 +2293,56 @@ namespace CitechMcp.Core.Projects
             public string FullPath { get; set; }
 
             public string Kind { get; set; }
+        }
+
+        /// <summary>
+        /// Resolves a canonical <b>Starter Style</b> (ADR-0019) through the
+        /// same dynamic discovery as <c>list_starter_styles</c> to that
+        /// style's default starter name. Unknown or uninstalled styles
+        /// fail <c>validation_failed</c> listing the available styles.
+        /// </summary>
+        private string ResolveStarterStyle(string starterStyleArgument, out string canonicalStyle)
+        {
+            string raw = (starterStyleArgument ?? string.Empty).Trim();
+            canonicalStyle = raw.ToLowerInvariant().Replace("-", "_").Replace(" ", "_");
+            Dictionary<string, List<StarterProject>> groups = GroupStartersByStyle();
+            List<object> availableStyles = StarterStyleOrder
+                .Where(s => groups.ContainsKey(s))
+                .Cast<object>()
+                .ToList();
+            IReadOnlyList<StarterProject> discovered = _context.HostEnvironment.DiscoverStarterProjects()
+                ?? new List<StarterProject>();
+            List<object> availableStarters = discovered.Select(s => (object)new Dictionary<string, object>
+            {
+                { "name", s.Name },
+                { "path", s.FullPath }
+            }).ToList();
+
+            List<StarterProject> members;
+            if (Array.IndexOf(StarterStyleOrder, canonicalStyle) < 0
+                || !groups.TryGetValue(canonicalStyle, out members)
+                || members.Count == 0)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Starter Style '" + raw + "' is not installed; available Starter Styles are listed in the details.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "reason", "starter_style_not_found" },
+                        { "starter_style", raw },
+                        { "available_styles", availableStyles },
+                        { "available_starters", availableStarters },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Starter Style '" + raw + "' was not found among the installed Starter Styles.", "starter_style"))
+                        }
+                    }));
+            }
+
+            List<StarterProject> sorted = members
+                .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Name, StringComparer.Ordinal)
+                .ToList();
+            return PickDefaultStarter(sorted).Name;
         }
 
         private ResolvedStarter ResolveStarter(string starterArgument)
