@@ -114,8 +114,11 @@ namespace CitechMcp.Server.Runtime
             _hostEnvironment = hostEnvironment;
             RuntimeLifecycleOptions lifecycleOptions = lifecycle ?? new RuntimeLifecycleOptions();
             _processRunner = lifecycleOptions.ProcessRunner ?? new SystemRuntimeProcessRunner();
+            // Ticket #37: the shared Core ICitectIniStore seam (production
+            // FileCitectIniStore over the --user-root-isolated Core path
+            // resolver) replaces the former Server-local file store.
             _iniStore = lifecycleOptions.IniStore
-                ?? new FileRuntimeIniStore(delegate { return ResolveDefaultIniPath(hostEnvironment); });
+                ?? new FileCitectIniStore(hostEnvironment);
             _backupsRootProvider = lifecycleOptions.BackupsRootProvider ?? DefaultBackupsRoot;
             _citect32ExePathProvider = lifecycleOptions.Citect32ExePathProvider
                 ?? delegate { return ResolveDefaultCitect32ExePath(hostEnvironment); };

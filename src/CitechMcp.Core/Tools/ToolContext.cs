@@ -19,6 +19,13 @@ namespace CitechMcp.Core.Tools
             GraphicsBuilder = graphicsBuilder;
             Logger = logger;
             GraphicsGenieCache = new GenieSchemaCache();
+            // Ticket #37: clean default shared citect.ini seam over the
+            // host environment (--user-root / CITECHMCP_USER_ROOT isolation
+            // included); production composition replaces it with one shared
+            // instance also handed to the Runtime adapter. Resolution is lazy (the
+            // resolver delegate runs only on ResolveIniPath), so a null or
+            // fake host environment here touches neither disk nor registry.
+            CitectIniStore = new FileCitectIniStore(hostEnvironment);
         }
 
         public ICitectHostEnvironment HostEnvironment { get; }
@@ -49,6 +56,19 @@ namespace CitechMcp.Core.Tools
         /// as a second, fail-closed layer.
         /// </summary>
         public bool RuntimeWritesAllowed { get; set; }
+
+        /// <summary>
+        /// Shared <c>citect.ini</c> seam (ticket #37), exposed to every tool
+        /// handler so Core consumers (e.g. <c>configure_computer_setup</c>,
+        /// ticket #40) resolve/read/atomically-write the ini through the
+        /// exact store the Server Runtime adapter uses — no duplicated INI
+        /// plumbing. Defaults in the constructor to a production
+        /// <see cref="FileCitectIniStore"/> over <see cref="HostEnvironment"/>;
+        /// settable (like <see cref="RuntimeBridge"/>) so tests inject fakes
+        /// and production composition can share one instance with the
+        /// adapter. Never null unless a caller explicitly sets it null.
+        /// </summary>
+        public ICitectIniStore CitectIniStore { get; set; }
 
         public ICitechMcpLogger Logger { get; }
 

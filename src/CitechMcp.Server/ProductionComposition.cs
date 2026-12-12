@@ -34,6 +34,11 @@ namespace CitechMcp.Server
     /// (49 → 52): <c>list_parameters</c>/<c>bulk_upsert_parameters</c>/
     /// <c>delete_parameters</c> over param.dbf on the standard guarded
     /// DBF pipeline.
+    /// Ticket #37 lifts the <c>citect.ini</c> store to the shared Core
+    /// <c>ICitectIniStore</c> seam: <see cref="CreateToolContext"/> creates
+    /// one <c>FileCitectIniStore</c> instance, exposes it on
+    /// <see cref="ToolContext.CitectIniStore"/>, and hands the same instance
+    /// to the Runtime adapter.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -117,7 +122,15 @@ namespace CitechMcp.Server
             ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger, bool runtimeWritesAllowed,
             System.Func<string> backupsRootProvider)
         {
-            if (backupsRootProvider == null)
+            return CreateCtApiRuntimeBridge(
+                hostEnvironment, logger, runtimeWritesAllowed, backupsRootProvider, null);
+        }
+
+        public static ICtApiRuntimeBridge CreateCtApiRuntimeBridge(
+            ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger, bool runtimeWritesAllowed,
+            System.Func<string> backupsRootProvider, ICitectIniStore iniStore)
+        {
+            if (backupsRootProvider == null && iniStore == null)
             {
                 return CreateCtApiRuntimeBridge(hostEnvironment, logger, runtimeWritesAllowed);
             }
@@ -125,9 +138,16 @@ namespace CitechMcp.Server
             // Ticket #31: the ini Snapshot Backup root follows the same
             // ToolContext.BackupsDirectoryOverride seam as every Core
             // writer (read at call time by the provider closure).
+            // Ticket #37: the shared Core ICitectIniStore (the very instance
+            // exposed on ToolContext) is handed to the adapter so
+            // runtime_start and Core ini tools use one seam instance.
             return new CtApiRuntimeAdapter(
                 hostEnvironment, logger, runtimeWritesAllowed,
-                new RuntimeLifecycleOptions { BackupsRootProvider = backupsRootProvider });
+                new RuntimeLifecycleOptions
+                {
+                    BackupsRootProvider = backupsRootProvider,
+                    IniStore = iniStore
+                });
         }
 
         public static ToolContext CreateToolContext(
@@ -145,12 +165,17 @@ namespace CitechMcp.Server
             bool runtimeWritesAllowed)
         {
             var context = new ToolContext(hostEnvironment, graphicsBuilder, logger);
+            // Ticket #37: one shared Core citect.ini store instance for
+            // both ToolContext (Core ini tools, e.g. ticket #40) and the
+            // Runtime adapter below (runtime_start preflight/switch).
+            ICitectIniStore iniStore = new FileCitectIniStore(hostEnvironment);
+            context.CitectIniStore = iniStore;
             // Ticket #29: CtAPI Runtime bridge (MTA worker + per-call
             // connect). Ticket #30: the same parsed gate value feeds the
             // context (service gate) and the adapter (second layer).
             context.RuntimeBridge = CreateCtApiRuntimeBridge(
                 hostEnvironment, logger, runtimeWritesAllowed,
-                delegate { return context.BackupsDirectoryOverride; });
+                delegate { return context.BackupsDirectoryOverride; }, iniStore);
             context.RuntimeWritesAllowed = runtimeWritesAllowed;
             // ADR 0011: native pack recreates deleted/missing .ndx indexes
             // through the vendor ReIndex.exe runner (Server-side process
