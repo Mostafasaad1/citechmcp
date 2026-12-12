@@ -22,13 +22,21 @@ _Avoid_: Dependency, library project, sub-project
 An existing base **Project** or archive cloned to bootstrap a new **Project** with valid Citect SCADA 2018 table schemas and default **Includes**.
 _Avoid_: Boilerplate, scaffold, seed folder
 
+**Starter Style**:
+A Citect SCADA 2018 UI architecture defined by a **Starter Project** and its standard **Includes** (such as Situational Awareness, Tab Style, or Classic) that supplies built-in **Templates**, **Genies**, **Symbols**, and Cicode functions.
+_Avoid_: Theme, skin, boilerplate
+
 **System Project**:
 A built-in Citect SCADA 2018 **Project** (such as `System`, `Include`, `Tab_Style_Include`, or `SA_Include`) that is readable across the **Include** chain and strictly protected against writes.
 _Avoid_: Built-in library, default include
 
 **Studio Lockout**:
-The safety rule that blocks configuration-table and **Cicode File** writes whenever Citect Studio or **Runtime** is running to prevent file locks or silent in-memory overwrites.
+The safety rule that blocks configuration-table, **Cicode File**, and **Computer Setup** writes whenever Citect Studio is running to prevent file locks or silent in-memory overwrites.
 _Avoid_: IDE lock, Studio check
+
+**Runtime Lockout**:
+The safety rule that blocks configuration-table, **Cicode File**, and **Computer Setup** writes whenever **Runtime** is running to prevent live file contention or inconsistent runtime state.
+_Avoid_: Live lock, runtime block
 
 **Snapshot Backup**:
 A timestamped copy of affected configuration tables, **Cicode Files**, **Graphics Pages**, or runtime configuration files stored outside the **Project** directory immediately before a write, restorable on rollback.
@@ -88,6 +96,10 @@ _Avoid_: Historian tag, chart series, log tag
 A `.ci` source file stored in a **Project** directory containing Cicode functions compiled alongside configuration tables.
 _Avoid_: Script file, macro, code module
 
+**Project Parameter**:
+A section/name/value configuration entry stored in a **Project**'s `param.dbf` (such as `[Page]Startup`) that compiles into the **Project** and travels with it across machines.
+_Avoid_: INI setting, global config, app setting
+
 **Pack**:
 The maintenance operation that physically removes logically deleted records from a **Project**'s configuration tables and rebuilds clean indexes.
 _Avoid_: Compact, vacuum, reindex
@@ -131,6 +143,10 @@ _Avoid_: Object ID, selection handle, cursor
 **Runtime**:
 The live Citect SCADA execution engine running the active compiled **Project** to evaluate **Variable Tags**, **Alarms**, **Trend Tags**, and **Cicode Files**.
 _Avoid_: Player, simulator, live mode
+
+**Computer Setup**:
+The machine-local **Runtime** configuration in `Citect.ini` that binds a workstation's host role, active **Project**, **Cluster**, and **Servers** so **Runtime** can start cleanly.
+_Avoid_: Setup wizard, machine profile, INI hack
 
 **Runtime Write Gate**:
 The explicit server opt-in safety control that defaults **Runtime** tools to read-only inspection and blocks live **Variable Tag** writes unless explicitly enabled at startup.

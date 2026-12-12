@@ -1,0 +1,19 @@
+# Starter Styles, Include-Chain Management, and Cached Library Search
+
+CitechMCP V3 keeps all V1/V2 tools 100% backwards-compatible and avoids duplicating existing V1 surfaces (`inspect_project`, `set_project_includes`, `list_graphics_library`, `inspect_genie`, `create_graphics_page` template validation) while closing the guided authoring and industrial-graphic discovery gaps with a lean **6-tool V3 surface**:
+
+1. **Dynamic Starter Style discovery (`list_starter_styles`)**: Dynamically scans installed `.ctz` starter archives (peeking at `INCLUDE.DBF` in memory via `ZipArchive` without temp extraction) and registered starter folders through `ICitectHostEnvironment`, grouping them into canonical **Starter Styles** (`situational_awareness`, `tab_style`, `classic`, `other`) with `{style, default_starter, starters[], default_includes[], sample_templates[]}` and gracefully omitting any style not installed.
+2. **Additive `create_project` & `set_project_includes` upgrades**: `create_project` adds optional `starter_style` (mutually exclusive with existing `starter_name` — passing both fails `validation_failed`) and additive `includes` (appended after the starter's built-in **Includes**, deduplicated and order-preserved via the validated `INCLUDE.DBF` pipeline). Existing `set_project_includes` gains optional `mode: "replace" | "add" | "remove"` (default `"replace"`) instead of adding three separate `list_includes`/`add_include`/`remove_include` tools.
+3. **Cached keyword graphics search (`search_graphics_library`)**: Searches **Symbols**, **Genies**, **Super Genies**, and **Templates** (`kind: "template"` eliminates a separate `list_templates` tool) across the full recursive **Include** chain, backed by an in-memory catalog cached per `(project_name, include_chain_fingerprint)`. Returns metadata-only by default (sub-second, zero eager COM probing of hundreds of Genies; `include_preview` opt-in and capped at small limits such as `<= 5`; Genie substitution parameters fetched via `inspect_genie` or only for returned matches).
+
+## Considered Options
+
+- **Add 10 new V3 tools (`list_includes`, `add_include`, `remove_include`, `list_templates`, etc.)**: Rejected because `inspect_project` and `set_project_includes` already provide recursive Include inspection and guarded atomic `INCLUDE.DBF` editing (with registry checks, duplicate/self-include/cycle rejection, **Studio Lockout**, **Runtime Lockout**, **Snapshot Backup**, and `VendorReIndexRunner`), and `search_graphics_library(kind: "template")` covers template search without splitting discovery across overlapping tools.
+- **Hardcode machine-specific starter names or break `create_project` defaults**: Rejected because V1/V2 callers depend on `create_project`'s existing default (`Tab_Style_1_HD1080_titlebar`), and installed starter archives vary by workstation/license.
+- **Live-scan Graphics Builder COM or eagerly render previews on every search query**: Rejected because enumerating and rendering hundreds of **Symbols**, **Genies**, and **Templates** across `SA_Include` / `Tab_Style_Include` / `Include` via COM is too slow for interactive agent loops.
+
+## Consequences
+
+- Agents can ask the user which **Starter Style** and **Template** to use up front, wire additional **Includes** incrementally without losing starter defaults, and search for real industrial **Symbols** and **Genies** instead of drawing raw **Primitives**.
+- Total MCP tool count stays lean (**49 → 55 tools**) with zero redundant tool families.
+- A Phase-0 Starter Style & Library Catalog spike (Spike B) on Citect SCADA 2018 R2 is required before implementing `search_graphics_library`, verifying installed **Starter Projects**, transitive `include.dbf` resolution, and whether individual **Genie**/**Symbol**/**Template** names inside `.ctl`/`.ctt`/`.ctm` files can be indexed fast offline vs. requiring a one-time COM warm-up per `(project_name, include_chain_fingerprint)`.
