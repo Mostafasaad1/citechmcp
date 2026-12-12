@@ -17,9 +17,9 @@ namespace CitechMcp.Tests
     /// <c>bulk_upsert_alarms</c>, <c>delete_alarms</c>) through the dispatch
     /// boundary against temp copies of the captured minimal-project fixture
     /// (full Example digalm/anaalm/advalm/category tables), with a
-    /// Main -&gt; Include chain. Digital writes only in this ticket;
-    /// analog/advanced rows are listed read-only. The real install is never
-    /// written to; every mutation happens on temp copies.
+    /// Main -&gt; Include chain. All three subtypes are writable (#21:
+    /// analog/advanced writes landed on the #20 digital pipeline). The real
+    /// install is never written to; every mutation happens on temp copies.
     /// </summary>
     public sealed class AlarmToolTests : IDisposable
     {
@@ -108,7 +108,9 @@ namespace CitechMcp.Tests
             RewriteTable(mainDir, "variable.DBF",
                 VarRow("Pump01_Run", "DIGITAL", "DISK_PLC", "D1", "Cluster1", "Plant.Bottler.Filler", "On", "Pump run"),
                 VarRow("Tank_Level", "REAL", "CICODE", "", "", "", "Level", "Tank level"),
-                VarRow("Tag_A", "INT", "DISK_PLC", "I1", "Cluster1", "", "", ""));
+                VarRow("Tag_A", "INT", "DISK_PLC", "I1", "Cluster1", "", "", ""),
+                // Backslash-qualified shipped-style Variable Tag name (#21 plain-token cases).
+                VarRow("Line1\\MMXU1\\TotW", "REAL", "CICODE", "", "", "", "", "qualified power"));
             RewriteTable(mainDir, "category.DBF",
                 Row(Tuple.Create("CATEGORY", "1"), Tuple.Create("PRIORITY", "5"),
                     Tuple.Create("LOGDEVICE", "AlarmDisk"), Tuple.Create("DSPFMT", "{TAG} fmt"),
@@ -357,6 +359,16 @@ namespace CitechMcp.Tests
             return File.ReadAllBytes(ProjectFile(MainProject, "category.DBF"));
         }
 
+        private byte[] MainAnaalmBytes()
+        {
+            return File.ReadAllBytes(ProjectFile(MainProject, "anaalm.DBF"));
+        }
+
+        private byte[] MainAdvalmBytes()
+        {
+            return File.ReadAllBytes(ProjectFile(MainProject, "advalm.DBF"));
+        }
+
         private ToolResult Call(string tool, Dictionary<string, object> arguments)
         {
             return _registry.Dispatch(tool, arguments, _context);
@@ -472,6 +484,28 @@ namespace CitechMcp.Tests
                 "equipment", "Plant.Bottler.Filler", "item", "Fault", "comment", "valid");
         }
 
+        private static Dictionary<string, object> ValidAnalog(string name)
+        {
+            return DomainAlarm(
+                "name", name, "type", "analog", "display_name", "Display " + name,
+                "var", "Tank_Level", "setpoint", 50.5, "high_high", "95", "high", "80",
+                "low", "15", "low_low", 1, "deviation", "0", "rate", "", "deadband", "2",
+                "format", "#.##EU", "hh_delay", "00:00:10", "h_delay", 5,
+                "l_delay", "", "ll_delay", "", "dev_delay", "",
+                "category", "1", "cluster", "Cluster1", "equipment", "Plant.Area",
+                "item", "Level", "area", "Area1", "comment", "valid analog", "sequence", "10");
+        }
+
+        private static Dictionary<string, object> ValidAdvanced(string name)
+        {
+            return DomainAlarm(
+                "name", name, "type", "advanced", "display_name", "Display " + name,
+                "description", "advanced desc", "expr", "SPCAlarms(\"Feed_SPC\", XFreak)",
+                "category", "1", "cluster", "Cluster1", "equipment", "Plant.Area",
+                "item", "Level", "area", "", "comment", "valid advanced",
+                "sequence", "10", "delay", 3);
+        }
+
         private ToolResult Bulk(params Dictionary<string, object>[] alarms)
         {
             return BulkFor(MainProject, alarms);
@@ -502,6 +536,8 @@ namespace CitechMcp.Tests
 
         private byte[] _expectedDigalm;
         private byte[] _expectedCategory;
+        private byte[] _expectedAnaalm;
+        private byte[] _expectedAdvalm;
 
         private byte[] SnapshotDigalm()
         {
@@ -513,6 +549,54 @@ namespace CitechMcp.Tests
         {
             _expectedCategory = MainCategoryBytes();
             return _expectedCategory;
+        }
+
+        private byte[] SnapshotAnaalm()
+        {
+            _expectedAnaalm = MainAnaalmBytes();
+            return _expectedAnaalm;
+        }
+
+        private byte[] SnapshotAdvalm()
+        {
+            _expectedAdvalm = MainAdvalmBytes();
+            return _expectedAdvalm;
+        }
+
+        private void SnapshotAllAlarmTables()
+        {
+            SnapshotDigalm();
+            SnapshotAnaalm();
+            SnapshotAdvalm();
+        }
+
+        private void AssertAllAlarmBytesUnchanged()
+        {
+            Assert.Equal(_expectedDigalm, MainDigalmBytes());
+            Assert.Equal(_expectedAnaalm, MainAnaalmBytes());
+            Assert.Equal(_expectedAdvalm, MainAdvalmBytes());
+        }
+
+        private void AssertAnaalmFails(ToolResult result, ToolErrorCode expectedCode, Action<Dictionary<string, object>> checkDetails)
+        {
+            Assert.False(result.Ok);
+            Assert.Equal(expectedCode, result.Error.Code);
+            Assert.Equal(_expectedAnaalm, MainAnaalmBytes());
+            if (checkDetails != null)
+            {
+                checkDetails(ErrorDetailsOf(result));
+            }
+        }
+
+        private void AssertAdvalmFails(ToolResult result, ToolErrorCode expectedCode, Action<Dictionary<string, object>> checkDetails)
+        {
+            Assert.False(result.Ok);
+            Assert.Equal(expectedCode, result.Error.Code);
+            Assert.Equal(_expectedAdvalm, MainAdvalmBytes());
+            if (checkDetails != null)
+            {
+                checkDetails(ErrorDetailsOf(result));
+            }
         }
 
         private void AssertDigalmFails(ToolResult result, ToolErrorCode expectedCode, Action<Dictionary<string, object>> checkDetails)
@@ -571,11 +655,27 @@ namespace CitechMcp.Tests
             List<DbfRecord> liveAna = anaalm.Records.Where(r => !r.IsDeleted).ToList();
             Assert.Equal(56, liveAna.Count);
             Assert.Equal(56, liveAna.Select(r => Convert.ToString(r.Values["TAG"]).Trim().ToUpperInvariant()).Distinct().Count());
+            Assert.Equal(79, anaalm.FindField("TAG").Width);
+            Assert.Equal(254, anaalm.FindField("VAR").Width);
+            Assert.Equal(254, anaalm.FindField("SETPOINT").Width);
+            Assert.Equal(11, anaalm.FindField("HIGHHIGH").Width);
+            Assert.Equal(11, anaalm.FindField("HIGH").Width);
+            Assert.Equal(10, anaalm.FindField("DEVIATION").Width);
+            Assert.Equal(11, anaalm.FindField("FORMAT").Width);
+            Assert.Equal(16, anaalm.FindField("HHDELAY").Width);
+            Assert.Equal(16, anaalm.FindField("SEQUENCE").Width);
+            Assert.Equal(254, anaalm.FindField("EQUIP").Width);
 
             DbfTableFile advalm = DbfTableFile.ReadFromFile(Path.Combine(fixture, "advalm.DBF"));
             List<DbfRecord> liveAdv = advalm.Records.Where(r => !r.IsDeleted).ToList();
             Assert.Equal(38, liveAdv.Count);
             Assert.Equal(38, liveAdv.Select(r => Convert.ToString(r.Values["TAG"]).Trim().ToUpperInvariant()).Distinct().Count());
+            Assert.Equal(79, advalm.FindField("TAG").Width);
+            Assert.Equal(254, advalm.FindField("DESC").Width);
+            Assert.Equal(254, advalm.FindField("EXPR").Width);
+            Assert.Equal(16, advalm.FindField("SEQUENCE").Width);
+            Assert.Equal(16, advalm.FindField("DELAY").Width);
+            Assert.Null(advalm.FindField("VAR"));
 
             HashSet<string> allTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (DbfRecord record in liveDig.Concat(liveAna).Concat(liveAdv))
@@ -838,7 +938,7 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void ListAlarms_CommonShapeAnalogAdvancedReadOnlyAndDigitalFieldsOnlyOnDigital()
+        public void ListAlarms_CommonShapeWithSubtypeFieldsPerRow()
         {
             Dictionary<string, object> analog = FindAlarm("AnaMain1", "analog");
             Assert.Equal("Main Analog", analog["display_name"]);
@@ -846,15 +946,38 @@ namespace CitechMcp.Tests
             Assert.Equal("Cluster1", analog["cluster"]);
             Assert.Equal(MainProject, analog["source_project"]);
             Assert.Equal("Plant.Area", analog["equipment"]);
+            Assert.Equal("Tank_Level", analog["var"]);
+            Assert.Equal(string.Empty, analog["setpoint"]);
+            Assert.Equal(string.Empty, analog["high_high"]);
+            Assert.Equal(string.Empty, analog["high"]);
+            Assert.Equal(string.Empty, analog["low"]);
+            Assert.Equal(string.Empty, analog["low_low"]);
+            Assert.Equal(string.Empty, analog["deviation"]);
+            Assert.Equal(string.Empty, analog["rate"]);
+            Assert.Equal(string.Empty, analog["deadband"]);
+            Assert.Equal(string.Empty, analog["format"]);
+            Assert.Equal(string.Empty, analog["hh_delay"]);
+            Assert.Equal(string.Empty, analog["h_delay"]);
+            Assert.Equal(string.Empty, analog["l_delay"]);
+            Assert.Equal(string.Empty, analog["ll_delay"]);
+            Assert.Equal(string.Empty, analog["dev_delay"]);
+            Assert.Equal(string.Empty, analog["sequence"]);
             Assert.False(analog.ContainsKey("var_a"));
             Assert.False(analog.ContainsKey("var_b"));
             Assert.False(analog.ContainsKey("delay"));
+            Assert.False(analog.ContainsKey("description"));
+            Assert.False(analog.ContainsKey("expr"));
 
             Dictionary<string, object> advanced = FindAlarm("AdvMain1", "advanced");
             Assert.Equal("Main Advanced", advanced["display_name"]);
             Assert.Equal(string.Empty, advanced["category"]);
             Assert.Equal(MainProject, advanced["source_project"]);
+            Assert.Equal(string.Empty, advanced["description"]);
+            Assert.Equal("SPCAlarms(\"Feed_SPC\", XFreak)", advanced["expr"]);
+            Assert.Equal(string.Empty, advanced["sequence"]);
+            Assert.Equal(string.Empty, advanced["delay"]);
             Assert.False(advanced.ContainsKey("var_a"));
+            Assert.False(advanced.ContainsKey("var"));
 
             Dictionary<string, object> digital = FindAlarm("DigMain1", "digital");
             Assert.Equal("Main Digital One", digital["display_name"]);
@@ -948,7 +1071,7 @@ namespace CitechMcp.Tests
         }
 
         // --------------------------------------------------------------
-        // bulk_upsert_alarms: success paths (digital only)
+        // bulk_upsert_alarms: success paths (digital; analog/advanced in the #21 block below)
         // --------------------------------------------------------------
 
         [Fact]
@@ -1013,7 +1136,10 @@ namespace CitechMcp.Tests
             SnapshotDigalm();
             Dictionary<string, object> alarm = ValidDigital("ExprAlarm");
             alarm["var_a"] = "Tank_Level * 2 + 1";
-            alarm["var_b"] = "Plant.Bottler.Filler.Fault"; // dotted, expression-shaped here
+            // #21 refinement: a bare dotted token is now a PLAIN token and is
+            // strictly checked (see Bulk_DigitalPlainTokenDottedMissing_Fails);
+            // operators/spaces keep a value expression-shaped (warning only).
+            alarm["var_b"] = "Plant.Bottler.Filler.Fault * 2";
             ToolResult result = Bulk(alarm);
             Dictionary<string, object> data = DataOf(result);
             Assert.Equal(new object[] { "ExprAlarm" }, Assert.IsType<List<object>>(data["created"]));
@@ -1022,7 +1148,7 @@ namespace CitechMcp.Tests
 
             Dictionary<string, object> row = FindAlarm("ExprAlarm", "digital");
             Assert.Equal("Tank_Level * 2 + 1", row["var_a"]);
-            Assert.Equal("Plant.Bottler.Filler.Fault", row["var_b"]);
+            Assert.Equal("Plant.Bottler.Filler.Fault * 2", row["var_b"]);
         }
 
         [Fact]
@@ -1053,6 +1179,14 @@ namespace CitechMcp.Tests
             DataOf(Bulk(ValidDigital("RebuildAlarm")));
             Assert.Contains(rebuilder.Requests,
                 r => string.Equals(r.DbfFileName, "digalm.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "TAG");
+
+            DataOf(Bulk(ValidAnalog("RebuildAnalogAlarm")));
+            Assert.Contains(rebuilder.Requests,
+                r => string.Equals(r.DbfFileName, "anaalm.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "TAG");
+
+            DataOf(Bulk(ValidAdvanced("RebuildAdvancedAlarm")));
+            Assert.Contains(rebuilder.Requests,
+                r => string.Equals(r.DbfFileName, "advalm.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "TAG");
 
             DataOf(UpsertCategories(DomainAlarm("name", "REBUILDCAT", "comment", "rebuild cat")));
             Assert.Contains(rebuilder.Requests,
@@ -1220,18 +1354,20 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void Bulk_NonDigitalType_FailsValidationWithClearIssue()
+        public void Bulk_InvalidTypeValue_FailsValidationWithClearIssue()
         {
-            SnapshotDigalm();
+            // #21: 'analog' is now a valid type, so a digital-shaped record
+            // typed analog fails on its subtype-foreign fields instead.
+            SnapshotAllAlarmTables();
             Dictionary<string, object> analog = ValidDigital("TypedAnalogAlarm");
             analog["type"] = "analog";
             ToolResult result = Bulk(analog);
-            AssertDigalmFails(result, ToolErrorCode.ValidationFailed, details =>
-            {
-                Dictionary<string, object> issue = Assert.Single(IssuesOf(details),
-                    i => Convert.ToString(i["field"]) == "type");
-                Assert.Contains("DIGITAL alarms only", Convert.ToString(issue["message"]));
-            });
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(IssuesOf(ErrorDetailsOf(result)),
+                i => Convert.ToString(i["field"]) == "var_a"
+                    && Convert.ToString(i["message"]).Contains("analog"));
 
             SnapshotDigalm();
             Dictionary<string, object> bogus = ValidDigital("TypedBogusAlarm");
@@ -1242,6 +1378,18 @@ namespace CitechMcp.Tests
                 Dictionary<string, object> issue = Assert.Single(IssuesOf(details),
                     i => Convert.ToString(i["field"]) == "type");
                 Assert.Contains("not a valid alarm type", Convert.ToString(issue["message"]));
+                Assert.Contains("digital, analog, advanced", Convert.ToString(issue["message"]));
+            });
+
+            SnapshotDigalm();
+            Dictionary<string, object> numericType = ValidDigital("TypedNumericAlarm");
+            numericType["type"] = 7;
+            ToolResult numericResult = Bulk(numericType);
+            AssertDigalmFails(numericResult, ToolErrorCode.ValidationFailed, details =>
+            {
+                Dictionary<string, object> issue = Assert.Single(IssuesOf(details),
+                    i => Convert.ToString(i["field"]) == "type");
+                Assert.Contains("must be a string", Convert.ToString(issue["message"]));
             });
         }
 
@@ -1287,7 +1435,7 @@ namespace CitechMcp.Tests
         }
 
         // --------------------------------------------------------------
-        // delete_alarms (digital only)
+        // delete_alarms (all subtypes)
         // --------------------------------------------------------------
 
         [Fact]
@@ -1329,18 +1477,27 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void Delete_AnalogAndAdvancedOnlyNames_AreNotFoundInThisTicket()
+        public void Delete_AnalogAndAdvancedNames_SucceedAcrossSubtypes()
         {
-            SnapshotDigalm();
+            // #21: analog/advanced names are deletable (the #20
+            // analog_or_advanced_names not_found detail is gone).
+            SnapshotAnaalm();
+            SnapshotAdvalm();
+            byte[] anaBefore = _expectedAnaalm;
+            byte[] advBefore = _expectedAdvalm;
             ToolResult result = Delete("AnaMain1", "AdvMain1");
-            Assert.False(result.Ok);
-            Assert.Equal(ToolErrorCode.NotFound, result.Error.Code);
-            Dictionary<string, object> details = ErrorDetailsOf(result);
-            Assert.Equal(new object[] { "AnaMain1", "AdvMain1" }, Assert.IsType<List<object>>(details["missing_names"]));
-            Assert.Equal(new object[] { "AnaMain1", "AdvMain1" }, Assert.IsType<List<object>>(details["analog_or_advanced_names"]));
-            Assert.Equal(_expectedDigalm, MainDigalmBytes());
-            Assert.Single(ListAlarms(Args("name_pattern", "AnaMain1", "type", "analog")));
-            Assert.Single(ListAlarms(Args("name_pattern", "AdvMain1", "type", "advanced")));
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(new object[] { "AnaMain1", "AdvMain1" }, Assert.IsType<List<object>>(data["deleted"]));
+            Assert.Equal(2, data["deleted_count"]);
+            List<string> backups = Assert.IsType<List<object>>(data["backups"]).Select(b => (string)b).ToList();
+            Assert.Equal(2, backups.Count);
+            Assert.Contains(backups, b => File.Exists(b) && File.ReadAllBytes(b).SequenceEqual(anaBefore));
+            Assert.Contains(backups, b => File.Exists(b) && File.ReadAllBytes(b).SequenceEqual(advBefore));
+            Assert.Empty(ListAlarms(Args("name_pattern", "AnaMain1", "type", "analog")));
+            Assert.Empty(ListAlarms(Args("name_pattern", "AdvMain1", "type", "advanced")));
+            List<Dictionary<string, object>> withDeleted = ListAlarms(
+                Args("name_pattern", "AnaMain1", "include_deleted", true, "type", "analog"));
+            Assert.True((bool)Assert.Single(withDeleted)["deleted"]);
         }
 
         [Fact]
@@ -1462,6 +1619,538 @@ namespace CitechMcp.Tests
             Assert.Equal(ToolErrorCode.RuntimeLockout, result.Error.Code);
             Assert.Equal(_expectedDigalm, MainDigalmBytes());
             _host.RuntimeRunning = false;
+        }
+
+        // --------------------------------------------------------------
+        // #21: analog & advanced alarms
+        // --------------------------------------------------------------
+
+        [Fact]
+        public void Bulk_AnalogCreatePatchClearAndDeleteResurrect_PersistedVerifiedViaList()
+        {
+            byte[] before = SnapshotAnaalm();
+            File.WriteAllBytes(ProjectFile(MainProject, "anaalm.NDX"), new byte[] { 1, 2, 3 });
+
+            ToolResult result = Bulk(
+                ValidAnalog("NewAnalogAlarm"),
+                DomainAlarm("name", "AnaMain1", "type", "analog", "comment", "patched analog", "high_high", "99", "low", ""));
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(new object[] { "NewAnalogAlarm" }, Assert.IsType<List<object>>(data["created"]));
+            Assert.Equal(new object[] { "AnaMain1" }, Assert.IsType<List<object>>(data["updated"]));
+            string operationId = (string)data["operation_id"];
+            string backupPath = Assert.Single(Assert.IsType<List<object>>(data["backups"]).Select(b => (string)b).ToList());
+            Assert.True(File.Exists(backupPath));
+            Assert.Equal(before, File.ReadAllBytes(backupPath));
+            Assert.Contains(operationId.Substring(0, 8), Path.GetFileName(backupPath));
+            Assert.Contains("anaalm", Path.GetFileName(backupPath), StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(ProjectFile(MainProject, "anaalm.NDX")));
+
+            Dictionary<string, object> created = FindAlarm("NewAnalogAlarm", "analog");
+            Assert.Equal("Display NewAnalogAlarm", created["display_name"]);
+            Assert.Equal("Tank_Level", created["var"]);
+            Assert.Equal("50.5", created["setpoint"]);
+            Assert.Equal("95", created["high_high"]);
+            Assert.Equal("80", created["high"]);
+            Assert.Equal("15", created["low"]);
+            Assert.Equal("1", created["low_low"]);
+            Assert.Equal("0", created["deviation"]);
+            Assert.Equal(string.Empty, created["rate"]);
+            Assert.Equal("2", created["deadband"]);
+            Assert.Equal("#.##EU", created["format"]);
+            Assert.Equal("00:00:10", created["hh_delay"]);
+            Assert.Equal("5", created["h_delay"]);
+            Assert.Equal(string.Empty, created["l_delay"]);
+            Assert.Equal("10", created["sequence"]);
+            Assert.Equal("Plant.Area", created["equipment"]);
+            Assert.Equal(MainProject, created["source_project"]);
+
+            Dictionary<string, object> patched = FindAlarm("AnaMain1", "analog");
+            Assert.Equal("patched analog", patched["comment"]);
+            Assert.Equal("99", patched["high_high"]);
+            Assert.Equal("Tank_Level", patched["var"]); // omitted keeps existing
+            Assert.Equal("Plant.Area", patched["equipment"]); // omitted keeps existing
+
+            // Explicit clear on patch.
+            DataOf(Bulk(DomainAlarm("name", "NewAnalogAlarm", "type", "analog", "format", "", "hh_delay", "")));
+            Dictionary<string, object> cleared = FindAlarm("NewAnalogAlarm", "analog");
+            Assert.Equal(string.Empty, cleared["format"]);
+            Assert.Equal(string.Empty, cleared["hh_delay"]);
+            Assert.Equal("50.5", cleared["setpoint"]); // omitted keeps existing
+
+            // Logical delete, then resurrect takes the create path.
+            DataOf(Delete("NewAnalogAlarm"));
+            Assert.Empty(ListAlarms(Args("name_pattern", "NewAnalogAlarm", "type", "analog")));
+            ToolResult resurrect = Bulk(ValidAnalog("NewAnalogAlarm"));
+            Assert.Equal(new object[] { "NewAnalogAlarm" }, Assert.IsType<List<object>>(DataOf(resurrect)["created"]));
+            Assert.Equal("valid analog", FindAlarm("NewAnalogAlarm", "analog")["comment"]);
+        }
+
+        [Fact]
+        public void Bulk_AnalogNonNumericThresholdAndDelay_FailWholeBatchBytesUnchanged()
+        {
+            SnapshotAllAlarmTables();
+            Dictionary<string, object> bad = ValidAnalog("BadThresholdAlarm");
+            bad["high"] = "eighty";
+            ToolResult result = Bulk(ValidAnalog("GoodAnalogBeforeBad"), bad);
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Dictionary<string, object> issue = Assert.Single(IssuesOf(ErrorDetailsOf(result)),
+                i => Convert.ToString(i["field"]) == "high");
+            Assert.Equal("HIGH", issue["dbf_field"]);
+            Assert.Equal(1, issue["row_index"]);
+            Assert.Empty(ListAlarms(Args("name_pattern", "GoodAnalogBeforeBad", "type", "analog")));
+
+            SnapshotAllAlarmTables();
+            Dictionary<string, object> badDelay = ValidAnalog("BadDelayAlarm");
+            badDelay["hh_delay"] = "soon";
+            ToolResult delayResult = Bulk(badDelay);
+            Assert.False(delayResult.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, delayResult.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(IssuesOf(ErrorDetailsOf(delayResult)),
+                i => Convert.ToString(i["field"]) == "hh_delay");
+
+            // Threshold ordering is NOT enforced.
+            Dictionary<string, object> inverted = ValidAnalog("InvertedThresholdAlarm");
+            inverted["low"] = "90";
+            inverted["high"] = "10";
+            DataOf(Bulk(inverted));
+            Dictionary<string, object> row = FindAlarm("InvertedThresholdAlarm", "analog");
+            Assert.Equal("90", row["low"]);
+            Assert.Equal("10", row["high"]);
+        }
+
+        [Fact]
+        public void Bulk_AnalogVarPlainTokenCases_ResolveFailAndWarn()
+        {
+            // Backslash-qualified shipped-style name resolves.
+            SnapshotAnaalm();
+            Dictionary<string, object> qualified = ValidAnalog("QualifiedVarAlarm");
+            qualified["var"] = "Line1\\MMXU1\\TotW";
+            DataOf(Bulk(qualified));
+            Assert.Equal("Line1\\MMXU1\\TotW", FindAlarm("QualifiedVarAlarm", "analog")["var"]);
+
+            // One optional leading backslash is ignored for resolution.
+            Dictionary<string, object> leading = ValidAnalog("LeadingSlashVarAlarm");
+            leading["var"] = "\\Tank_Level";
+            DataOf(Bulk(leading));
+            Assert.Equal("\\Tank_Level", FindAlarm("LeadingSlashVarAlarm", "analog")["var"]);
+
+            // Missing plain name fails the whole batch.
+            SnapshotAnaalm();
+            Dictionary<string, object> missing = ValidAnalog("MissingVarAlarm");
+            missing["var"] = "NoSuchTagXYZ";
+            ToolResult missingResult = Bulk(ValidAnalog("GoodBeforeMissingVar"), missing);
+            AssertAnaalmFails(missingResult, ToolErrorCode.ValidationFailed, details =>
+            {
+                Dictionary<string, object> issue = Assert.Single(IssuesOf(details),
+                    i => Convert.ToString(i["field"]) == "var");
+                Assert.Equal("variable_tags", issue["referenced_table"]);
+                Assert.Contains("NoSuchTagXYZ", Convert.ToString(issue["message"]));
+            });
+            Assert.Empty(ListAlarms(Args("name_pattern", "GoodBeforeMissingVar", "type", "analog")));
+
+            // Expression-shaped var warns and passes.
+            Dictionary<string, object> expr = ValidAnalog("ExprVarAlarm");
+            expr["var"] = "Tank_Level * 2";
+            ToolResult exprResult = Bulk(expr);
+            DataOf(exprResult);
+            Assert.Contains(exprResult.Warnings,
+                w => w.StartsWith("unresolved_reference", StringComparison.Ordinal) && w.Contains("'var'"));
+            Assert.Equal("Tank_Level * 2", FindAlarm("ExprVarAlarm", "analog")["var"]);
+        }
+
+        [Fact]
+        public void Bulk_DigitalPlainTokenDottedAndQualifiedCases()
+        {
+            // #21 widening: a bare dotted token is plain and strictly checked
+            // (under #20 it was warning-only expression-shaped).
+            SnapshotDigalm();
+            Dictionary<string, object> dotted = ValidDigital("DottedVarAlarm");
+            dotted["var_b"] = "Plant.Bottler.Filler.Fault";
+            ToolResult dottedResult = Bulk(dotted);
+            AssertDigalmFails(dottedResult, ToolErrorCode.ValidationFailed, details =>
+            {
+                Dictionary<string, object> issue = Assert.Single(IssuesOf(details),
+                    i => Convert.ToString(i["field"]) == "var_b");
+                Assert.Equal("variable_tags", issue["referenced_table"]);
+            });
+
+            // Backslash-qualified and leading-backslash plain tokens resolve.
+            Dictionary<string, object> qualified = ValidDigital("QualifiedDigitalAlarm");
+            qualified["var_a"] = "Line1\\MMXU1\\TotW";
+            qualified["var_b"] = "\\Tank_Level";
+            DataOf(Bulk(qualified));
+            Dictionary<string, object> row = FindAlarm("QualifiedDigitalAlarm", "digital");
+            Assert.Equal("Line1\\MMXU1\\TotW", row["var_a"]);
+            Assert.Equal("\\Tank_Level", row["var_b"]);
+        }
+
+        [Fact]
+        public void Bulk_AdvancedCreatePatchAndClear_PersistedVerifiedViaList()
+        {
+            byte[] before = SnapshotAdvalm();
+            File.WriteAllBytes(ProjectFile(MainProject, "advalm.NDX"), new byte[] { 1, 2, 3 });
+
+            ToolResult result = Bulk(
+                ValidAdvanced("NewAdvancedAlarm"),
+                DomainAlarm("name", "AdvMain1", "type", "advanced", "description", "patched adv desc", "comment", "patched adv"));
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(new object[] { "NewAdvancedAlarm" }, Assert.IsType<List<object>>(data["created"]));
+            Assert.Equal(new object[] { "AdvMain1" }, Assert.IsType<List<object>>(data["updated"]));
+            string operationId = (string)data["operation_id"];
+            string backupPath = Assert.Single(Assert.IsType<List<object>>(data["backups"]).Select(b => (string)b).ToList());
+            Assert.True(File.Exists(backupPath));
+            Assert.Equal(before, File.ReadAllBytes(backupPath));
+            Assert.Contains(operationId.Substring(0, 8), Path.GetFileName(backupPath));
+            Assert.False(File.Exists(ProjectFile(MainProject, "advalm.NDX")));
+
+            // Function-shaped expr passes with a non-blocking warning.
+            Assert.Contains(result.Warnings,
+                w => w.StartsWith("unresolved_reference", StringComparison.Ordinal) && w.Contains("'expr'"));
+
+            Dictionary<string, object> created = FindAlarm("NewAdvancedAlarm", "advanced");
+            Assert.Equal("advanced desc", created["description"]);
+            Assert.Equal("SPCAlarms(\"Feed_SPC\", XFreak)", created["expr"]);
+            Assert.Equal("10", created["sequence"]);
+            Assert.Equal("3", created["delay"]);
+            Assert.Equal("Plant.Area", created["equipment"]);
+            Assert.Equal(MainProject, created["source_project"]);
+
+            Dictionary<string, object> patched = FindAlarm("AdvMain1", "advanced");
+            Assert.Equal("patched adv desc", patched["description"]);
+            Assert.Equal("patched adv", patched["comment"]);
+            Assert.Equal("SPCAlarms(\"Feed_SPC\", XFreak)", patched["expr"]); // omitted keeps existing
+
+            DataOf(Bulk(DomainAlarm("name", "NewAdvancedAlarm", "type", "advanced", "description", "", "delay", "")));
+            Dictionary<string, object> cleared = FindAlarm("NewAdvancedAlarm", "advanced");
+            Assert.Equal(string.Empty, cleared["description"]);
+            Assert.Equal(string.Empty, cleared["delay"]);
+            Assert.Equal("SPCAlarms(\"Feed_SPC\", XFreak)", cleared["expr"]); // omitted keeps existing
+        }
+
+        [Fact]
+        public void Bulk_AdvancedExprPlainTokenCases()
+        {
+            SnapshotAdvalm();
+            Dictionary<string, object> missing = ValidAdvanced("MissingExprAlarm");
+            missing["expr"] = "NoSuchTagXYZ";
+            ToolResult missingResult = Bulk(missing);
+            AssertAdvalmFails(missingResult, ToolErrorCode.ValidationFailed, details =>
+            {
+                Dictionary<string, object> issue = Assert.Single(IssuesOf(details),
+                    i => Convert.ToString(i["field"]) == "expr");
+                Assert.Equal("variable_tags", issue["referenced_table"]);
+                Assert.Contains("NoSuchTagXYZ", Convert.ToString(issue["message"]));
+            });
+
+            SnapshotAdvalm();
+            Dictionary<string, object> dotted = ValidAdvanced("DottedExprAlarm");
+            dotted["expr"] = "Plant.Bottler.Filler.Fault";
+            ToolResult dottedResult = Bulk(dotted);
+            AssertAdvalmFails(dottedResult, ToolErrorCode.ValidationFailed, details =>
+            {
+                Assert.Contains(IssuesOf(details), i => Convert.ToString(i["field"]) == "expr");
+            });
+
+            // Plain identifier that resolves passes without an expr warning.
+            Dictionary<string, object> plain = ValidAdvanced("PlainExprAlarm");
+            plain["expr"] = "Tank_Level";
+            ToolResult plainResult = Bulk(plain);
+            DataOf(plainResult);
+            List<string> warnings = plainResult.Warnings != null
+                ? plainResult.Warnings.ToList()
+                : new List<string>();
+            Assert.DoesNotContain(warnings,
+                w => w.StartsWith("unresolved_reference", StringComparison.Ordinal) && w.Contains("'expr'"));
+            Assert.Equal("Tank_Level", FindAlarm("PlainExprAlarm", "advanced")["expr"]);
+        }
+
+        [Fact]
+        public void Bulk_CrossSubtypeDuplicates_AnalogAdvancedDirectionsFail()
+        {
+            // Digital exists -> analog create fails.
+            SnapshotAllAlarmTables();
+            ToolResult analogVsDigital = Bulk(ValidAnalog("DigMain1"));
+            Assert.False(analogVsDigital.Ok);
+            Assert.Equal(ToolErrorCode.Duplicate, analogVsDigital.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(DuplicatesOf(ErrorDetailsOf(analogVsDigital)),
+                d => Convert.ToString(d["kind"]) == "cross_subtype_duplicate"
+                    && Assert.IsType<List<object>>(d["subtypes"]).Select(Convert.ToString).Contains("digital"));
+
+            // Analog exists -> advanced create fails.
+            SnapshotAllAlarmTables();
+            ToolResult advancedVsAnalog = Bulk(ValidAdvanced("AnaMain1"));
+            Assert.False(advancedVsAnalog.Ok);
+            Assert.Equal(ToolErrorCode.Duplicate, advancedVsAnalog.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(DuplicatesOf(ErrorDetailsOf(advancedVsAnalog)),
+                d => Convert.ToString(d["kind"]) == "cross_subtype_duplicate"
+                    && Assert.IsType<List<object>>(d["subtypes"]).Select(Convert.ToString).Contains("analog"));
+
+            // Advanced exists -> analog create fails.
+            SnapshotAllAlarmTables();
+            ToolResult analogVsAdvanced = Bulk(ValidAnalog("AdvMain1"));
+            Assert.False(analogVsAdvanced.Ok);
+            Assert.Equal(ToolErrorCode.Duplicate, analogVsAdvanced.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(DuplicatesOf(ErrorDetailsOf(analogVsAdvanced)),
+                d => Convert.ToString(d["kind"]) == "cross_subtype_duplicate"
+                    && Assert.IsType<List<object>>(d["subtypes"]).Select(Convert.ToString).Contains("advanced"));
+
+            // Include-only analog TAG -> advanced create fails as include duplicate.
+            SnapshotAllAlarmTables();
+            ToolResult advancedVsInclude = Bulk(ValidAdvanced("IncAnalogAlarm"));
+            Assert.False(advancedVsInclude.Ok);
+            Assert.Equal(ToolErrorCode.Duplicate, advancedVsInclude.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(DuplicatesOf(ErrorDetailsOf(advancedVsInclude)),
+                d => Convert.ToString(d["kind"]) == "include_duplicate"
+                    && Assert.IsType<List<object>>(d["subtypes"]).Select(Convert.ToString).Contains("analog"));
+
+            // Patch-shaped analog record naming a digital-only TAG also fails.
+            SnapshotAllAlarmTables();
+            ToolResult patchVsDigital = Bulk(DomainAlarm("name", "DigMain1", "type", "analog", "comment", "patch attempt"));
+            Assert.False(patchVsDigital.Ok);
+            Assert.Equal(ToolErrorCode.Duplicate, patchVsDigital.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+        }
+
+        [Fact]
+        public void Bulk_SubtypeForeignFields_RejectedPerRow()
+        {
+            SnapshotAllAlarmTables();
+            Dictionary<string, object> digital = ValidDigital("ForeignDigitalAlarm");
+            digital["high"] = "5";
+            ToolResult digitalResult = Bulk(digital);
+            Assert.False(digitalResult.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, digitalResult.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(IssuesOf(ErrorDetailsOf(digitalResult)),
+                i => Convert.ToString(i["field"]) == "high");
+
+            SnapshotAllAlarmTables();
+            Dictionary<string, object> analog = ValidAnalog("ForeignAnalogAlarm");
+            analog["var_a"] = "Tank_Level";
+            ToolResult analogResult = Bulk(analog);
+            Assert.False(analogResult.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, analogResult.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(IssuesOf(ErrorDetailsOf(analogResult)),
+                i => Convert.ToString(i["field"]) == "var_a");
+
+            SnapshotAllAlarmTables();
+            Dictionary<string, object> advanced = ValidAdvanced("ForeignAdvancedAlarm");
+            advanced["var"] = "Tank_Level";
+            ToolResult advancedResult = Bulk(advanced);
+            Assert.False(advancedResult.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, advancedResult.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(IssuesOf(ErrorDetailsOf(advancedResult)),
+                i => Convert.ToString(i["field"]) == "var");
+
+            SnapshotAllAlarmTables();
+            Dictionary<string, object> analogDesc = ValidAnalog("ForeignAnalogAlarm2");
+            analogDesc["description"] = "anaalm has no DESC";
+            ToolResult descResult = Bulk(analogDesc);
+            Assert.False(descResult.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, descResult.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Assert.Contains(IssuesOf(ErrorDetailsOf(descResult)),
+                i => Convert.ToString(i["field"]) == "description");
+        }
+
+        [Fact]
+        public void Bulk_AnalogAndAdvancedMissingReferences_FailValidation()
+        {
+            SnapshotAnaalm();
+            Dictionary<string, object> badCategory = ValidAnalog("BadAnalogCategoryAlarm");
+            badCategory["category"] = "NO_CAT";
+            ToolResult categoryResult = Bulk(badCategory);
+            AssertAnaalmFails(categoryResult, ToolErrorCode.ValidationFailed, details =>
+            {
+                Dictionary<string, object> issue = Assert.Single(IssuesOf(details),
+                    i => Convert.ToString(i["field"]) == "category");
+                Assert.Equal("alarm_category", issue["referenced_table"]);
+            });
+
+            SnapshotAdvalm();
+            Dictionary<string, object> badCluster = ValidAdvanced("BadAdvancedClusterAlarm");
+            badCluster["cluster"] = "NoSuchCluster";
+            ToolResult clusterResult = Bulk(badCluster);
+            AssertAdvalmFails(clusterResult, ToolErrorCode.ValidationFailed, details =>
+            {
+                Dictionary<string, object> issue = Assert.Single(IssuesOf(details),
+                    i => Convert.ToString(i["field"]) == "cluster");
+                Assert.Equal("cluster", issue["referenced_table"]);
+            });
+
+            SnapshotAdvalm();
+            Dictionary<string, object> badEquipment = ValidAdvanced("BadAdvancedEquipAlarm");
+            badEquipment["equipment"] = "NoSuch.Equip";
+            ToolResult equipmentResult = Bulk(badEquipment);
+            AssertAdvalmFails(equipmentResult, ToolErrorCode.ValidationFailed, details =>
+            {
+                Assert.Contains(IssuesOf(details), i => Convert.ToString(i["field"]) == "equipment");
+            });
+        }
+
+        [Fact]
+        public void Bulk_MixedSubtypesSingleBatch_BackupsPerTableAndStaleIndexesRemoved()
+        {
+            SnapshotAllAlarmTables();
+            byte[] digBefore = _expectedDigalm;
+            byte[] anaBefore = _expectedAnaalm;
+            byte[] advBefore = _expectedAdvalm;
+            File.WriteAllBytes(ProjectFile(MainProject, "anaalm.NDX"), new byte[] { 1, 2, 3 });
+            File.WriteAllBytes(ProjectFile(MainProject, "advalm.NDX"), new byte[] { 1, 2, 3 });
+            FakeProjectIndexRebuilder rebuilder = new FakeProjectIndexRebuilder { CreateIndexFiles = false };
+            _context.IndexRebuilder = rebuilder;
+
+            ToolResult result = Bulk(
+                ValidDigital("MixedDigitalAlarm"),
+                ValidAnalog("MixedAnalogAlarm"),
+                ValidAdvanced("MixedAdvancedAlarm"));
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(
+                new object[] { "MixedDigitalAlarm", "MixedAnalogAlarm", "MixedAdvancedAlarm" },
+                Assert.IsType<List<object>>(data["created"]));
+            Assert.Equal(
+                new object[] { "digital_alarm", "analog_alarm", "advanced_alarm" },
+                Assert.IsType<List<object>>(data["tables"]));
+            string operationId = (string)data["operation_id"];
+            List<string> backups = Assert.IsType<List<object>>(data["backups"]).Select(b => (string)b).ToList();
+            Assert.Equal(3, backups.Count);
+            Assert.All(backups, b => Assert.Contains(operationId.Substring(0, 8), Path.GetFileName(b)));
+            Assert.Contains(backups, b => File.ReadAllBytes(b).SequenceEqual(digBefore));
+            Assert.Contains(backups, b => File.ReadAllBytes(b).SequenceEqual(anaBefore));
+            Assert.Contains(backups, b => File.ReadAllBytes(b).SequenceEqual(advBefore));
+            Assert.False(File.Exists(ProjectFile(MainProject, "digalm.NDX")));
+            Assert.False(File.Exists(ProjectFile(MainProject, "anaalm.NDX")));
+            Assert.False(File.Exists(ProjectFile(MainProject, "advalm.NDX")));
+            Assert.Contains(rebuilder.Requests,
+                r => string.Equals(r.DbfFileName, "anaalm.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "TAG");
+            Assert.Contains(rebuilder.Requests,
+                r => string.Equals(r.DbfFileName, "advalm.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "TAG");
+
+            Assert.Equal("digital", FindAlarm("MixedDigitalAlarm", "digital")["type"]);
+            Assert.Equal("analog", FindAlarm("MixedAnalogAlarm", "analog")["type"]);
+            Assert.Equal("advanced", FindAlarm("MixedAdvancedAlarm", "advanced")["type"]);
+        }
+
+        [Fact]
+        public void Delete_AcrossAllSubtypes_SuccessPerTableBackups()
+        {
+            SnapshotAllAlarmTables();
+            byte[] digBefore = _expectedDigalm;
+            byte[] anaBefore = _expectedAnaalm;
+            byte[] advBefore = _expectedAdvalm;
+            File.WriteAllBytes(ProjectFile(MainProject, "anaalm.NDX"), new byte[] { 1, 2, 3 });
+            File.WriteAllBytes(ProjectFile(MainProject, "advalm.NDX"), new byte[] { 1, 2, 3 });
+
+            ToolResult result = Delete("DigMain1", "AnaMain1", "AdvMain1");
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(new object[] { "DigMain1", "AnaMain1", "AdvMain1" }, Assert.IsType<List<object>>(data["deleted"]));
+            Assert.Equal(3, data["deleted_count"]);
+            string operationId = (string)data["operation_id"];
+            List<string> backups = Assert.IsType<List<object>>(data["backups"]).Select(b => (string)b).ToList();
+            Assert.Equal(3, backups.Count);
+            Assert.All(backups, b => Assert.Contains(operationId.Substring(0, 8), Path.GetFileName(b)));
+            Assert.Contains(backups, b => File.ReadAllBytes(b).SequenceEqual(digBefore));
+            Assert.Contains(backups, b => File.ReadAllBytes(b).SequenceEqual(anaBefore));
+            Assert.Contains(backups, b => File.ReadAllBytes(b).SequenceEqual(advBefore));
+            Assert.False(File.Exists(ProjectFile(MainProject, "anaalm.NDX")));
+            Assert.False(File.Exists(ProjectFile(MainProject, "advalm.NDX")));
+            Assert.Empty(ListAlarms(Args("name_pattern", "DigMain1", "type", "digital")));
+            Assert.Empty(ListAlarms(Args("name_pattern", "AnaMain1", "type", "analog")));
+            Assert.Empty(ListAlarms(Args("name_pattern", "AdvMain1", "type", "advanced")));
+        }
+
+        [Fact]
+        public void Delete_CrossSubtypeAmbiguousOwnDuplicate_FailsWholeBatch()
+        {
+            SnapshotAllAlarmTables();
+            ToolResult result = Delete("DigMain1", "ClashAlarm");
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.Duplicate, result.Error.Code);
+            AssertAllAlarmBytesUnchanged();
+            Dictionary<string, object> entry = Assert.Single(DuplicatesOf(ErrorDetailsOf(result)));
+            Assert.Equal("cross_subtype_duplicate", entry["kind"]);
+            List<string> wires = Assert.IsType<List<object>>(entry["subtypes"]).Select(Convert.ToString).ToList();
+            Assert.Contains("digital", wires);
+            Assert.Contains("analog", wires);
+            Assert.Single(ListAlarms(Args("name_pattern", "DigMain1", "type", "digital")));
+        }
+
+        [Fact]
+        public void Delete_MissingAnalogName_FailsWholeBatchAndDeletesNothing()
+        {
+            SnapshotAllAlarmTables();
+            ToolResult result = Delete("AnaMain1", "NoSuchAlarm");
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.NotFound, result.Error.Code);
+            Dictionary<string, object> details = ErrorDetailsOf(result);
+            Assert.Equal(new object[] { "NoSuchAlarm" }, Assert.IsType<List<object>>(details["missing_names"]));
+            Assert.False(details.ContainsKey("analog_or_advanced_names"));
+            AssertAllAlarmBytesUnchanged();
+            Assert.Single(ListAlarms(Args("name_pattern", "AnaMain1", "type", "analog")));
+        }
+
+        [Fact]
+        public void ListAlarms_VerbatimFixtureAnalogAdvancedRows_ListSubtypeFields()
+        {
+            File.Copy(
+                Path.Combine(LocateFixtureDirectory(), "anaalm.DBF"),
+                ProjectFile(MainProject, "anaalm.DBF"),
+                true);
+            File.Copy(
+                Path.Combine(LocateFixtureDirectory(), "advalm.DBF"),
+                ProjectFile(MainProject, "advalm.DBF"),
+                true);
+
+            // 56 captured analog rows in Main + 1 crafted include analog row.
+            Assert.Equal(57, ListAlarms(Args("type", "analog", "limit", 5000)).Count);
+            // 38 captured advanced rows in Main + 0 crafted include rows.
+            Assert.Equal(38, ListAlarms(Args("type", "advanced", "limit", 5000)).Count);
+
+            Dictionary<string, object> temp = FindAlarm("Temp", "analog");
+            Assert.Equal("Temperature", temp["var"]);
+            Assert.Equal("95", temp["high_high"]);
+            Assert.Equal("75", temp["high"]);
+            Assert.Equal("25", temp["low"]);
+            Assert.Equal("5", temp["low_low"]);
+            Assert.Equal("#.##EU", temp["format"]);
+            Assert.Equal(MainProject, temp["source_project"]);
+
+            Dictionary<string, object> spc = FindAlarm("Feed_SPC_1", "advanced");
+            Assert.Equal("SPCAlarms(\"Feed_SPC\", XFreak)", spc["expr"]);
+            Assert.Equal("@(X freak value)", spc["description"]);
+            Assert.Equal(MainProject, spc["source_project"]);
+        }
+
+        [Fact]
+        public void BulkAndDeleteAnalogWriteGuards_RuntimeBlocksWithBytesUnchanged()
+        {
+            SnapshotAnaalm();
+            _host.RuntimeRunning = true;
+
+            ToolResult bulk = Bulk(ValidAnalog("RuntimeBlockedAnalogAlarm"));
+            Assert.False(bulk.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, bulk.Error.Code);
+            Assert.Equal("runtime_running", ErrorDetailsOf(bulk)["reason"]);
+            Assert.Equal(_expectedAnaalm, MainAnaalmBytes());
+
+            ToolResult delete = Delete("AnaMain1");
+            Assert.False(delete.Ok);
+            Assert.Equal(ToolErrorCode.RuntimeLockout, delete.Error.Code);
+            Assert.Equal(_expectedAnaalm, MainAnaalmBytes());
+            Assert.True(ListAlarmsResult().Ok); // reads still work
+            _host.RuntimeRunning = false;
+
+            Dictionary<string, object> data = DataOf(Bulk(ValidAnalog("AfterRuntimeAnalogAlarm")));
+            Assert.Equal(new object[] { "AfterRuntimeAnalogAlarm" }, Assert.IsType<List<object>>(data["created"]));
         }
     }
 }

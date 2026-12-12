@@ -18,7 +18,7 @@ namespace CitechMcp.Core.Alarms
     /// Project Engineering service behind the V2 alarm tools
     /// (<c>list_alarm_categories</c>, <c>upsert_alarm_categories</c>,
     /// <c>list_alarms</c>, <c>bulk_upsert_alarms</c>, <c>delete_alarms</c>;
-    /// ticket #20). Reuses the guarded-write pipeline of the Variable Tag /
+    /// tickets #20/#21). Reuses the guarded-write pipeline of the Variable Tag /
     /// Equipment services verbatim (system-block -&gt; <b>Studio Lockout</b>
     /// -&gt; <b>Runtime Lockout</b> -&gt; per-Project write lock -&gt; full
     /// in-memory validation -&gt; external <b>Snapshot Backup</b> -&gt; atomic
@@ -50,27 +50,55 @@ namespace CitechMcp.Core.Alarms
     /// soe_display_format-&gt;SOEDSPFMT, soe_font-&gt;SOEFONT. EDITCODE, LINKED
     /// and TAGGENLINK are generation internals and are not exposed, as with
     /// Variable Tags/Equipment.</item>
-    /// <item><b>Digital mapping:</b> name-&gt;TAG, display_name-&gt;NAME,
-    /// description-&gt;DESC, var_a-&gt;VAR_A, var_b-&gt;VAR_B,
-    /// category-&gt;CATEGORY, cluster-&gt;CLUSTER, equipment-&gt;EQUIP,
-    /// item-&gt;ITEM, area-&gt;AREA, delay-&gt;DELAY, comment-&gt;COMMENT.
-    /// <c>type</c> is a discriminator with no DBF column: this ticket writes
-    /// digital rows only (digalm.DBF); analog/advanced rows are listed from
-    /// anaalm/advalm in the common shape but never written here.</item>
-    /// <item><b>Source references:</b> a non-empty <c>var_a</c>/<c>var_b</c>
-    /// that is a plain identifier (<c>[A-Za-z_][A-Za-z0-9_]*</c>) must resolve
-    /// to a live Variable Tag NAME across the chain; any other non-empty
-    /// shape (expressions, dotted/backslash-qualified references) is
-    /// expression-shaped: it passes with a non-blocking
+    /// <item><b>Digital mapping (unchanged from #20):</b> name-&gt;TAG,
+    /// display_name-&gt;NAME, description-&gt;DESC, var_a-&gt;VAR_A,
+    /// var_b-&gt;VAR_B, category-&gt;CATEGORY, cluster-&gt;CLUSTER,
+    /// equipment-&gt;EQUIP, item-&gt;ITEM, area-&gt;AREA, delay-&gt;DELAY,
+    /// comment-&gt;COMMENT.</item>
+    /// <item><b>Analog mapping (#21, anaalm.DBF header verified from the
+    /// captured fixture):</b> name-&gt;TAG, display_name-&gt;NAME,
+    /// var-&gt;VAR, setpoint-&gt;SETPOINT, high_high-&gt;HIGHHIGH,
+    /// high-&gt;HIGH, low-&gt;LOW, low_low-&gt;LOWLOW,
+    /// deviation-&gt;DEVIATION, rate-&gt;RATE, deadband-&gt;DEADBAND,
+    /// format-&gt;FORMAT, category-&gt;CATEGORY, area-&gt;AREA,
+    /// comment-&gt;COMMENT, sequence-&gt;SEQUENCE, hh_delay-&gt;HHDELAY,
+    /// h_delay-&gt;HDELAY, l_delay-&gt;LDELAY, ll_delay-&gt;LLDELAY,
+    /// dev_delay-&gt;DEVDELAY, cluster-&gt;CLUSTER, equipment-&gt;EQUIP,
+    /// item-&gt;ITEM. Analog thresholds (setpoint/high_high/high/low/
+    /// low_low/deviation/rate/deadband) must parse as invariant-culture
+    /// numbers when non-empty (ordering NOT enforced); analog delays must
+    /// parse as numbers OR carry the shipped <c>hh:mm:ss</c> time shape
+    /// (28 captured anaalm rows carry <c>00:00:10</c>), so legacy rows stay
+    /// patchable while garbage values still fail the batch.</item>
+    /// <item><b>Advanced mapping (#21, advalm.DBF header verified):</b>
+    /// name-&gt;TAG, display_name-&gt;NAME, description-&gt;DESC,
+    /// expr-&gt;EXPR, category-&gt;CATEGORY, area-&gt;AREA,
+    /// comment-&gt;COMMENT, sequence-&gt;SEQUENCE, delay-&gt;DELAY,
+    /// cluster-&gt;CLUSTER, equipment-&gt;EQUIP, item-&gt;ITEM.
+    /// <c>type</c> is a discriminator with no DBF column; an absent/empty/
+    /// null <c>type</c> defaults to digital (the #20 behaviour).</item>
+    /// <item><b>Source references:</b> a non-empty source value
+    /// (<c>var_a</c>/<c>var_b</c>, analog <c>var</c>, advanced <c>expr</c>)
+    /// that is a plain token - an optional single leading backslash then
+    /// dot/backslash-separated identifier segments
+    /// (<c>[A-Za-z_][A-Za-z0-9_]*</c> each, no spaces/operators/parens) -
+    /// must resolve to a live Variable Tag NAME across the chain, compared
+    /// ignoring one optional leading backslash; anything else is
+    /// expression-shaped and passes with a non-blocking
     /// <c>unresolved_reference</c> envelope warning, never a false reject
-    /// (ADR 0004/0013; shipped dotted VAR_A values such as
-    /// <c>Example_Motor.FailStart</c> rely on this).</item>
-    /// <item><b>Duplicate scope:</b> batch TAG duplicates (case-insensitive)
-    /// fail all; a TAG live only in an Include (any subtype table) fails as
-    /// a duplicate; a TAG on an own-Project analog/advanced row fails as a
-    /// cross-subtype duplicate even when an own digital row also exists;
-    /// a single own digital live row is the patch target. The same
-    /// batch/include rules apply to categories over CATEGORY.</item>
+    /// (ADR 0004/0013). This REFINES the #20 plain-identifier rule: dotted
+    /// or backslash-qualified single-token references (e.g. shipped anaalm
+    /// VAR values and the #20 dotted VAR_A shape) are now strictly checked
+    /// instead of warning-only; true expressions (spaces, operators,
+    /// parens, quotes) stay warning-only.</item>
+    /// <item><b>Duplicate scope:</b> batch TAG duplicates (case-insensitive,
+    /// any subtype mix) fail all; a TAG live only in an Include (any subtype
+    /// table) fails as a duplicate; a TAG live on an own-Project row of a
+    /// DIFFERENT subtype than the record's <c>type</c> fails as a
+    /// cross-subtype duplicate even when an own row of the record's subtype
+    /// also exists; a single own live row OF THE RECORD'S SUBTYPE is the
+    /// patch target. The same batch/include rules apply to categories over
+    /// CATEGORY.</item>
     /// </list>
     /// </summary>
     public sealed class AlarmService
@@ -84,6 +112,7 @@ namespace CitechMcp.Core.Alarms
         {
             public string Domain;
             public string Dbf;
+            public bool Numeric;
         }
 
         private static readonly DomainField[] CategoryFields =
@@ -126,12 +155,86 @@ namespace CitechMcp.Core.Alarms
             new DomainField { Domain = "area", Dbf = "AREA" },
             new DomainField { Domain = "var_a", Dbf = "VAR_A" },
             new DomainField { Domain = "var_b", Dbf = "VAR_B" },
-            new DomainField { Domain = "delay", Dbf = "DELAY" },
+            new DomainField { Domain = "delay", Dbf = "DELAY", Numeric = true },
             new DomainField { Domain = "comment", Dbf = "COMMENT" }
+        };
+
+        private static readonly DomainField[] AnalogFields =
+        {
+            new DomainField { Domain = "name", Dbf = "TAG" },
+            new DomainField { Domain = "type", Dbf = null },
+            new DomainField { Domain = "display_name", Dbf = "NAME" },
+            new DomainField { Domain = "cluster", Dbf = "CLUSTER" },
+            new DomainField { Domain = "category", Dbf = "CATEGORY" },
+            new DomainField { Domain = "equipment", Dbf = "EQUIP" },
+            new DomainField { Domain = "item", Dbf = "ITEM" },
+            new DomainField { Domain = "area", Dbf = "AREA" },
+            new DomainField { Domain = "comment", Dbf = "COMMENT" },
+            new DomainField { Domain = "var", Dbf = "VAR" },
+            new DomainField { Domain = "setpoint", Dbf = "SETPOINT", Numeric = true },
+            new DomainField { Domain = "high_high", Dbf = "HIGHHIGH", Numeric = true },
+            new DomainField { Domain = "high", Dbf = "HIGH", Numeric = true },
+            new DomainField { Domain = "low", Dbf = "LOW", Numeric = true },
+            new DomainField { Domain = "low_low", Dbf = "LOWLOW", Numeric = true },
+            new DomainField { Domain = "deviation", Dbf = "DEVIATION", Numeric = true },
+            new DomainField { Domain = "rate", Dbf = "RATE", Numeric = true },
+            new DomainField { Domain = "deadband", Dbf = "DEADBAND", Numeric = true },
+            new DomainField { Domain = "format", Dbf = "FORMAT" },
+            new DomainField { Domain = "hh_delay", Dbf = "HHDELAY", Numeric = true },
+            new DomainField { Domain = "h_delay", Dbf = "HDELAY", Numeric = true },
+            new DomainField { Domain = "l_delay", Dbf = "LDELAY", Numeric = true },
+            new DomainField { Domain = "ll_delay", Dbf = "LLDELAY", Numeric = true },
+            new DomainField { Domain = "dev_delay", Dbf = "DEVDELAY", Numeric = true },
+            new DomainField { Domain = "sequence", Dbf = "SEQUENCE", Numeric = true }
+        };
+
+        private static readonly DomainField[] AdvancedFields =
+        {
+            new DomainField { Domain = "name", Dbf = "TAG" },
+            new DomainField { Domain = "type", Dbf = null },
+            new DomainField { Domain = "display_name", Dbf = "NAME" },
+            new DomainField { Domain = "description", Dbf = "DESC" },
+            new DomainField { Domain = "expr", Dbf = "EXPR" },
+            new DomainField { Domain = "cluster", Dbf = "CLUSTER" },
+            new DomainField { Domain = "category", Dbf = "CATEGORY" },
+            new DomainField { Domain = "equipment", Dbf = "EQUIP" },
+            new DomainField { Domain = "item", Dbf = "ITEM" },
+            new DomainField { Domain = "area", Dbf = "AREA" },
+            new DomainField { Domain = "comment", Dbf = "COMMENT" },
+            new DomainField { Domain = "sequence", Dbf = "SEQUENCE", Numeric = true },
+            new DomainField { Domain = "delay", Dbf = "DELAY", Numeric = true }
         };
 
         private static readonly Dictionary<string, DomainField> CategoryByName = BuildDomainByName(CategoryFields);
         private static readonly Dictionary<string, DomainField> DigitalByName = BuildDomainByName(DigitalFields);
+        private static readonly Dictionary<string, DomainField> AnalogByName = BuildDomainByName(AnalogFields);
+        private static readonly Dictionary<string, DomainField> AdvancedByName = BuildDomainByName(AdvancedFields);
+
+        private static DomainField[] FieldsForSubtype(int subtypeOrder)
+        {
+            switch (subtypeOrder)
+            {
+                case 1:
+                    return AnalogFields;
+                case 2:
+                    return AdvancedFields;
+                default:
+                    return DigitalFields;
+            }
+        }
+
+        private static Dictionary<string, DomainField> ByNameForSubtype(int subtypeOrder)
+        {
+            switch (subtypeOrder)
+            {
+                case 1:
+                    return AnalogByName;
+                case 2:
+                    return AdvancedByName;
+                default:
+                    return DigitalByName;
+            }
+        }
 
         private static Dictionary<string, DomainField> BuildDomainByName(DomainField[] fields)
         {
@@ -736,8 +839,9 @@ namespace CitechMcp.Core.Alarms
         /// the common domain shape (<c>name</c>=TAG, <c>type</c>,
         /// <c>display_name</c>=NAME, cluster, category, equipment, item,
         /// area, comment, source_project, duplicate_in_chain); digital rows
-        /// additionally carry description/var_a/var_b/delay. Analog and
-        /// advanced rows are read-only in this ticket. Filters are
+        /// additionally carry description/var_a/var_b/delay, analog rows
+        /// carry var/thresholds/format/delays/sequence, and advanced rows
+        /// carry description/expr/sequence/delay. Filters are
         /// case-insensitive; <c>name_pattern</c> follows the
         /// <c>query_variable_tags</c> substring/wildcard rule against TAG.
         /// <c>duplicate_in_chain</c> flags a TAG that is live more than once
@@ -960,6 +1064,32 @@ namespace CitechMcp.Core.Alarms
                 row["var_b"] = FieldString(values, "VAR_B");
                 row["delay"] = FieldString(values, "DELAY");
             }
+            else if (subtype.Order == 1)
+            {
+                row["var"] = FieldString(values, "VAR");
+                row["setpoint"] = FieldString(values, "SETPOINT");
+                row["high_high"] = FieldString(values, "HIGHHIGH");
+                row["high"] = FieldString(values, "HIGH");
+                row["low"] = FieldString(values, "LOW");
+                row["low_low"] = FieldString(values, "LOWLOW");
+                row["deviation"] = FieldString(values, "DEVIATION");
+                row["rate"] = FieldString(values, "RATE");
+                row["deadband"] = FieldString(values, "DEADBAND");
+                row["format"] = FieldString(values, "FORMAT");
+                row["hh_delay"] = FieldString(values, "HHDELAY");
+                row["h_delay"] = FieldString(values, "HDELAY");
+                row["l_delay"] = FieldString(values, "LDELAY");
+                row["ll_delay"] = FieldString(values, "LLDELAY");
+                row["dev_delay"] = FieldString(values, "DEVDELAY");
+                row["sequence"] = FieldString(values, "SEQUENCE");
+            }
+            else
+            {
+                row["description"] = FieldString(values, "DESC");
+                row["expr"] = FieldString(values, "EXPR");
+                row["sequence"] = FieldString(values, "SEQUENCE");
+                row["delay"] = FieldString(values, "DELAY");
+            }
 
             if (showDeleted)
             {
@@ -970,7 +1100,7 @@ namespace CitechMcp.Core.Alarms
         }
 
         // ------------------------------------------------------------------
-        // bulk_upsert_alarms (digital only)
+        // bulk_upsert_alarms (digital / analog / advanced)
         // ------------------------------------------------------------------
 
         private sealed class AlarmPlan
@@ -978,6 +1108,8 @@ namespace CitechMcp.Core.Alarms
             public int RowIndex;
             public string Name;
             public string NameKey;
+            public AlarmSubtypeInfo Subtype;
+            public LoadedTable TargetTable;
             public Dictionary<string, object> PatchByDomain;
             public Dictionary<string, string> StorageByHeaderField;
             public Dictionary<string, object> Merged;
@@ -991,17 +1123,21 @@ namespace CitechMcp.Core.Alarms
         }
 
         /// <summary>
-        /// Atomic fail-all bulk upsert of DIGITAL alarms only (typed
-        /// <c>analog</c>/<c>advanced</c> rows fail validation until the next
-        /// ticket) with patch semantics on merged rows. Every merged row is
-        /// validated before any write: cluster/category/equipment existence
-        /// across the chain when non-empty, plain-identifier
-        /// <c>var_a</c>/<c>var_b</c> resolution to live Variable Tags across
-        /// the chain (expression-shaped values collect non-blocking
-        /// warnings), and ANSI byte widths. Identity scope: batch
+        /// Atomic fail-all bulk upsert of digital, analog, and advanced
+        /// alarms (one batch may mix subtypes; every affected subtype table
+        /// gets its own Snapshot Backup under the single <c>operation_id</c>,
+        /// atomic swap, stale-.ndx removal, and vendor index rebuild) with
+        /// patch semantics on merged rows. Every merged row is validated
+        /// before any write: cluster/category/equipment existence across the
+        /// chain when non-empty, plain-token source resolution
+        /// (<c>var_a</c>/<c>var_b</c>, analog <c>var</c>, advanced
+        /// <c>expr</c>) to live Variable Tags across the chain
+        /// (expression-shaped values collect non-blocking warnings), analog
+        /// threshold/delay numeric validation, and ANSI byte widths against
+        /// the record subtype's live header. Identity scope: batch
         /// duplicates fail all; a TAG live only in an Include (any subtype)
-        /// or on an own analog/advanced row fails as a duplicate; a single
-        /// own digital live row is the patch target.
+        /// or on an own row of a different subtype fails as a duplicate; a
+        /// single own live row of the record's subtype is the patch target.
         /// </summary>
         public ToolResult BulkUpsertAlarms(IReadOnlyDictionary<string, object> arguments)
         {
@@ -1020,8 +1156,47 @@ namespace CitechMcp.Core.Alarms
                 Dictionary<string, HashSet<string>> includeSubtypesByTag;
                 BuildIncludeAlarmSources(chain, out includeSourcesByTag, out includeSubtypesByTag);
 
-                LoadedTable ownAnalog = LoadOwnOptionalAlarmSubtype(chain.Own, SubtypeByWire("analog"));
-                LoadedTable ownAdvanced = LoadOwnOptionalAlarmSubtype(chain.Own, SubtypeByWire("advanced"));
+                // Subtype tables the batch writes to are mandatory (same
+                // not_found shape as a missing digalm.DBF); the other own
+                // subtype tables load optionally for cross-subtype checks.
+                bool needAnalog = false;
+                bool needAdvanced = false;
+                foreach (object rawRow in rawAlarms)
+                {
+                    Dictionary<string, object> candidate = TopologyToolArguments.AsDictionary(rawRow);
+                    if (candidate == null)
+                    {
+                        continue;
+                    }
+
+                    AlarmSubtypeInfo candidateSubtype = ResolveRowSubtype(candidate);
+                    if (candidateSubtype.Order == 1)
+                    {
+                        needAnalog = true;
+                    }
+                    else if (candidateSubtype.Order == 2)
+                    {
+                        needAdvanced = true;
+                    }
+                }
+
+                if (needAnalog)
+                {
+                    LoadOwnAlarmTable(chain.Own, SubtypeByWire("analog"));
+                }
+                else
+                {
+                    LoadOwnOptionalAlarmSubtype(chain.Own, SubtypeByWire("analog"));
+                }
+
+                if (needAdvanced)
+                {
+                    LoadOwnAlarmTable(chain.Own, SubtypeByWire("advanced"));
+                }
+                else
+                {
+                    LoadOwnOptionalAlarmSubtype(chain.Own, SubtypeByWire("advanced"));
+                }
 
                 List<object> validationIssues = new List<object>();
                 List<object> overflowIssues = new List<object>();
@@ -1040,6 +1215,8 @@ namespace CitechMcp.Core.Alarms
                         RowIndex = rowIndex,
                         Name = string.Empty,
                         NameKey = string.Empty,
+                        Subtype = SubtypeByWire("digital"),
+                        TargetTable = own,
                         PatchByDomain = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase),
                         StorageByHeaderField = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
                         Existing = null
@@ -1054,16 +1231,23 @@ namespace CitechMcp.Core.Alarms
                         continue;
                     }
 
+                    plan.Subtype = ResolveRowSubtype(rowObject);
+                    plan.TargetTable = GetAlarmTable(chain.Own, plan.Subtype);
+
+                    DomainField[] subtypeFields = FieldsForSubtype(plan.Subtype.Order);
+                    Dictionary<string, DomainField> subtypeByName = ByNameForSubtype(plan.Subtype.Order);
+
                     foreach (KeyValuePair<string, object> entry in rowObject)
                     {
                         string suppliedKey = (entry.Key ?? string.Empty).Trim();
                         DomainField domainField;
-                        if (!DigitalByName.TryGetValue(suppliedKey, out domainField))
+                        if (!subtypeByName.TryGetValue(suppliedKey, out domainField))
                         {
                             string displayForUnknown = plan.Name.Length > 0 ? plan.Name : ExtractName(rowObject);
                             validationIssues.Add(AlarmIssue(rowIndex, displayForUnknown, suppliedKey, null,
-                                "Unknown Alarm field '" + entry.Key + "'; allowed fields are: "
-                                + string.Join(", ", DigitalFields.Select(f => f.Domain)) + "."));
+                                "Unknown Alarm field '" + entry.Key + "' for alarm type '" + plan.Subtype.Wire
+                                + "'; allowed fields are: "
+                                + string.Join(", ", subtypeFields.Select(f => f.Domain)) + "."));
                             continue;
                         }
 
@@ -1077,7 +1261,7 @@ namespace CitechMcp.Core.Alarms
                         plan.PatchByDomain[domainField.Domain] = entry.Value;
                     }
 
-                    foreach (DomainField domainField in DigitalFields)
+                    foreach (DomainField domainField in subtypeFields)
                     {
                         if (domainField.Dbf == null)
                         {
@@ -1096,7 +1280,7 @@ namespace CitechMcp.Core.Alarms
                             continue;
                         }
 
-                        DbfFieldDefinition headerField = own.Table.FindField(domainField.Dbf);
+                        DbfFieldDefinition headerField = plan.TargetTable.Table.FindField(domainField.Dbf);
                         string headerName = headerField != null ? headerField.Name : domainField.Dbf;
                         if (domainField.Domain == "name")
                         {
@@ -1136,20 +1320,28 @@ namespace CitechMcp.Core.Alarms
                     }
 
                     // Identity resolution scope (project-wide across subtypes):
-                    // own analog/advanced clash fails first, then the own
-                    // digital patch target / own duplicates, then an
-                    // Include-only live TAG in any subtype table.
+                    // an own live row of a DIFFERENT subtype fails first, then
+                    // the own row(s) of the record's subtype (patch target /
+                    // own duplicates), then an Include-only live TAG in any
+                    // subtype table.
                     List<SubtypeMatch> ownCrossMatches = new List<SubtypeMatch>();
                     if (plan.Name.Length > 0)
                     {
-                        AddSubtypeMatches(ownAnalog, SubtypeByWire("analog"), plan.Name, ownCrossMatches);
-                        AddSubtypeMatches(ownAdvanced, SubtypeByWire("advanced"), plan.Name, ownCrossMatches);
+                        foreach (AlarmSubtypeInfo otherSubtype in Subtypes)
+                        {
+                            if (otherSubtype.Order == plan.Subtype.Order)
+                            {
+                                continue;
+                            }
+
+                            AddSubtypeMatches(GetAlarmTable(chain.Own, otherSubtype), otherSubtype, plan.Name, ownCrossMatches);
+                        }
                     }
 
                     List<DbfRecord> ownMatches = new List<DbfRecord>();
                     if (plan.Name.Length > 0)
                     {
-                        foreach (DbfRecord record in own.Table.Records)
+                        foreach (DbfRecord record in plan.TargetTable.Table.Records)
                         {
                             if (!record.IsDeleted
                                 && string.Equals(FieldString(record.Values, "TAG"), plan.Name, StringComparison.OrdinalIgnoreCase))
@@ -1186,7 +1378,7 @@ namespace CitechMcp.Core.Alarms
                             "Alarm '" + plan.Name + "' already exists live on an "
                             + string.Join("/", subtypeWires) + " alarm row in the own Project '"
                             + chain.Own.Name + "'; alarm identity (TAG) is project-wide across subtypes,"
-                            + " so a digital write would clash with that row."));
+                            + " so a " + plan.Subtype.Wire + " write would clash with that row."));
                     }
                     else if (ownMatches.Count > 1)
                     {
@@ -1200,7 +1392,7 @@ namespace CitechMcp.Core.Alarms
                         });
                         duplicateIssues.Add(AlarmIssue(rowIndex, plan.Name, "name", "TAG",
                             "Alarm '" + plan.Name + "' matches " + ownMatches.Count
-                            + " live digital rows in the own Project; the patch target is ambiguous."));
+                            + " live " + plan.Subtype.Wire + " rows in the own Project; the patch target is ambiguous."));
                     }
                     else if (ownMatches.Count == 1)
                     {
@@ -1235,7 +1427,7 @@ namespace CitechMcp.Core.Alarms
                     Dictionary<string, object> merged = new Dictionary<string, object>();
                     if (plan.Existing != null)
                     {
-                        foreach (DbfFieldDefinition field in own.Table.Fields)
+                        foreach (DbfFieldDefinition field in plan.TargetTable.Table.Fields)
                         {
                             object existingValue;
                             plan.Existing.Values.TryGetValue(field.Name, out existingValue);
@@ -1244,7 +1436,7 @@ namespace CitechMcp.Core.Alarms
                     }
                     else
                     {
-                        merged = own.Table.DecodeRecord(own.Table.CreateBlankRecordBytes());
+                        merged = plan.TargetTable.Table.DecodeRecord(plan.TargetTable.Table.CreateBlankRecordBytes());
                     }
 
                     foreach (KeyValuePair<string, string> entry in plan.StorageByHeaderField)
@@ -1286,12 +1478,36 @@ namespace CitechMcp.Core.Alarms
                         validationIssues.Add(issue);
                     }
 
-                    ValidateSourceReference(plan, "var_a", "VAR_A", merged, references, validationIssues, expressionWarnings);
-                    ValidateSourceReference(plan, "var_b", "VAR_B", merged, references, validationIssues, expressionWarnings);
+                    if (plan.Subtype.Order == 0)
+                    {
+                        ValidateSourceReference(plan, "var_a", "VAR_A", merged, references, validationIssues, expressionWarnings);
+                        ValidateSourceReference(plan, "var_b", "VAR_B", merged, references, validationIssues, expressionWarnings);
+                    }
+                    else if (plan.Subtype.Order == 1)
+                    {
+                        ValidateSourceReference(plan, "var", "VAR", merged, references, validationIssues, expressionWarnings);
+                        ValidateNumericAnalogField(plan, "setpoint", "SETPOINT", merged, validationIssues, false);
+                        ValidateNumericAnalogField(plan, "high_high", "HIGHHIGH", merged, validationIssues, false);
+                        ValidateNumericAnalogField(plan, "high", "HIGH", merged, validationIssues, false);
+                        ValidateNumericAnalogField(plan, "low", "LOW", merged, validationIssues, false);
+                        ValidateNumericAnalogField(plan, "low_low", "LOWLOW", merged, validationIssues, false);
+                        ValidateNumericAnalogField(plan, "deviation", "DEVIATION", merged, validationIssues, false);
+                        ValidateNumericAnalogField(plan, "rate", "RATE", merged, validationIssues, false);
+                        ValidateNumericAnalogField(plan, "deadband", "DEADBAND", merged, validationIssues, false);
+                        ValidateNumericAnalogField(plan, "hh_delay", "HHDELAY", merged, validationIssues, true);
+                        ValidateNumericAnalogField(plan, "h_delay", "HDELAY", merged, validationIssues, true);
+                        ValidateNumericAnalogField(plan, "l_delay", "LDELAY", merged, validationIssues, true);
+                        ValidateNumericAnalogField(plan, "ll_delay", "LLDELAY", merged, validationIssues, true);
+                        ValidateNumericAnalogField(plan, "dev_delay", "DEVDELAY", merged, validationIssues, true);
+                    }
+                    else
+                    {
+                        ValidateSourceReference(plan, "expr", "EXPR", merged, references, validationIssues, expressionWarnings);
+                    }
 
-                    CollectWidthIssues(own, plan.StorageByHeaderField, rowIndex, plan.Name,
-                        delegate (string dbfField) { return DomainFieldForDbf(DigitalFields, dbfField); },
-                        "digalm.DBF", overflowIssues, validationIssues);
+                    CollectWidthIssues(plan.TargetTable, plan.StorageByHeaderField, rowIndex, plan.Name,
+                        delegate (string dbfField) { return DomainFieldForDbf(FieldsForSubtype(plan.Subtype.Order), dbfField); },
+                        plan.TargetTable.ActualFileName, overflowIssues, validationIssues);
                 }
 
                 foreach (KeyValuePair<string, List<int>> pair in batchRowsByName)
@@ -1316,28 +1532,42 @@ namespace CitechMcp.Core.Alarms
                     }
                 }
 
-                ThrowBulkErrors(chain.Own.Name, own,
-                    DomainTableCatalog.Get(DomainTable.DigitalAlarm).WireName, "digalm.DBF",
+                AlarmPlan primaryPlan = plans[0];
+                ThrowBulkErrors(chain.Own.Name, primaryPlan.TargetTable,
+                    primaryPlan.Subtype.Definition.WireName, primaryPlan.TargetTable.ActualFileName,
                     "Alarm", overflowIssues, duplicateIssues, validationIssues, duplicateEntries);
+
+                List<LoadedTable> affectedTables = new List<LoadedTable>();
+                List<AlarmSubtypeInfo> affectedSubtypes = new List<AlarmSubtypeInfo>();
+                foreach (AlarmPlan plan in plans)
+                {
+                    if (!affectedTables.Contains(plan.TargetTable))
+                    {
+                        affectedTables.Add(plan.TargetTable);
+                        affectedSubtypes.Add(plan.Subtype);
+                    }
+                }
 
                 string operationId = Guid.NewGuid().ToString("N");
                 string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
-                List<string> backups = new List<string>
+                List<string> backups = new List<string>();
+                foreach (LoadedTable affected in affectedTables)
                 {
-                    BackupTable(chain.Own.Name, own, operationId, operationTimestamp)
-                };
+                    backups.Add(BackupTable(chain.Own.Name, affected, operationId, operationTimestamp));
+                }
 
                 List<object> created = new List<object>();
                 List<object> updated = new List<object>();
                 foreach (AlarmPlan plan in plans)
                 {
+                    LoadedTable targetTable = plan.TargetTable;
                     if (plan.Existing != null)
                     {
                         byte[] raw = (byte[])plan.Existing.RawBytes.Clone();
                         foreach (KeyValuePair<string, string> entry in plan.StorageByHeaderField)
                         {
-                            DbfFieldDefinition field = own.Table.FindField(entry.Key);
-                            own.Table.ApplyFieldValue(raw, field, entry.Value);
+                            DbfFieldDefinition field = targetTable.Table.FindField(entry.Key);
+                            targetTable.Table.ApplyFieldValue(raw, field, entry.Value);
                         }
 
                         plan.Existing.RawBytes = raw;
@@ -1346,26 +1576,31 @@ namespace CitechMcp.Core.Alarms
                     }
                     else
                     {
-                        byte[] raw = own.Table.CreateBlankRecordBytes();
+                        byte[] raw = targetTable.Table.CreateBlankRecordBytes();
                         foreach (KeyValuePair<string, string> entry in plan.StorageByHeaderField)
                         {
-                            DbfFieldDefinition field = own.Table.FindField(entry.Key);
-                            own.Table.ApplyFieldValue(raw, field, entry.Value);
+                            DbfFieldDefinition field = targetTable.Table.FindField(entry.Key);
+                            targetTable.Table.ApplyFieldValue(raw, field, entry.Value);
                         }
 
-                        own.Table.Records.Add(new DbfRecord(own.Table.Records.Count, false, raw, plan.Merged));
+                        targetTable.Table.Records.Add(new DbfRecord(targetTable.Table.Records.Count, false, raw, plan.Merged));
                         created.Add(plan.Name);
                     }
                 }
 
-                WriteTableAtomically(own, chain.Own.Directory);
-                DeleteStaleIndex(chain.Own.Directory, own.ActualFileName);
+                foreach (LoadedTable affected in affectedTables)
+                {
+                    WriteTableAtomically(affected, chain.Own.Directory);
+                    DeleteStaleIndex(chain.Own.Directory, affected.ActualFileName);
+                }
 
                 Dictionary<string, object> data = new Dictionary<string, object>
                 {
                     { "project_name", chain.Own.Name },
-                    { "table", DomainTableCatalog.Get(DomainTable.DigitalAlarm).WireName },
-                    { "dbf_file", own.ActualFileName },
+                    { "table", primaryPlan.Subtype.Definition.WireName },
+                    { "dbf_file", primaryPlan.TargetTable.ActualFileName },
+                    { "tables", affectedSubtypes.Select(s => (object)s.Definition.WireName).ToList() },
+                    { "dbf_files", affectedTables.Select(t => (object)t.ActualFileName).ToList() },
                     { "operation_id", operationId },
                     { "created", created },
                     { "updated", updated },
@@ -1377,6 +1612,34 @@ namespace CitechMcp.Core.Alarms
                 warnings.AddRange(expressionWarnings);
                 return ToolResult.Success(data, warnings);
             }
+        }
+
+        private static AlarmSubtypeInfo ResolveRowSubtype(Dictionary<string, object> rowObject)
+        {
+            foreach (KeyValuePair<string, object> entry in rowObject)
+            {
+                if (!string.Equals((entry.Key ?? string.Empty).Trim(), "type", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string text = entry.Value as string;
+                if (text == null)
+                {
+                    return SubtypeByWire("digital");
+                }
+
+                string trimmed = text.Trim();
+                if (trimmed.Length == 0)
+                {
+                    return SubtypeByWire("digital");
+                }
+
+                AlarmSubtypeInfo subtype = SubtypeByWire(trimmed);
+                return subtype ?? SubtypeByWire("digital");
+            }
+
+            return SubtypeByWire("digital");
         }
 
         private static void ValidateSuppliedAlarmType(AlarmPlan plan, List<object> validationIssues)
@@ -1391,7 +1654,7 @@ namespace CitechMcp.Core.Alarms
             if (text == null)
             {
                 validationIssues.Add(AlarmIssue(plan.RowIndex, plan.Name, "type", null,
-                    "Field 'type' must be a string ('digital') or null."));
+                    "Field 'type' must be a string ('digital', 'analog', or 'advanced') or null."));
                 return;
             }
 
@@ -1401,23 +1664,66 @@ namespace CitechMcp.Core.Alarms
                 return;
             }
 
-            if (string.Equals(trimmed, "digital", StringComparison.OrdinalIgnoreCase))
+            if (SubtypeByWire(trimmed) != null)
             {
-                return;
-            }
-
-            AlarmSubtypeInfo subtype = SubtypeByWire(trimmed);
-            if (subtype != null)
-            {
-                validationIssues.Add(AlarmIssue(plan.RowIndex, plan.Name, "type", null,
-                    "Field 'type' value '" + trimmed + "' selects an alarm subtype that cannot be written yet;"
-                    + " this ticket writes DIGITAL alarms only (analog/advanced alarm writes arrive in a later ticket)."));
                 return;
             }
 
             validationIssues.Add(AlarmIssue(plan.RowIndex, plan.Name, "type", null,
-                "Field 'type' value '" + trimmed + "' is not a valid alarm type; valid type in this ticket is: digital"
-                + " (analog/advanced writes arrive in a later ticket)."));
+                "Field 'type' value '" + trimmed + "' is not a valid alarm type; valid types are: digital, analog, advanced."));
+        }
+
+        private static void ValidateNumericAnalogField(
+            AlarmPlan plan,
+            string domainField,
+            string dbfField,
+            Dictionary<string, object> merged,
+            List<object> validationIssues,
+            bool allowTimeShape)
+        {
+            string value = FieldString(merged, dbfField);
+            if (value.Length == 0)
+            {
+                return;
+            }
+
+            double parsed;
+            if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
+            {
+                return;
+            }
+
+            if (allowTimeShape && IsTimeDelayShape(value))
+            {
+                return;
+            }
+
+            validationIssues.Add(AlarmIssue(plan.RowIndex, plan.Name, domainField, dbfField,
+                "Field '" + domainField + "' value '" + value + "' must be a number"
+                + (allowTimeShape ? " or an hh:mm:ss time value" : "")
+                + " (invariant culture) when non-empty."));
+        }
+
+        private static bool IsTimeDelayShape(string value)
+        {
+            string[] parts = value.Split(':');
+            if (parts.Length != 3)
+            {
+                return false;
+            }
+
+            if (parts[0].Length < 1 || parts[0].Length > 2 || parts[1].Length != 2 || parts[2].Length != 2)
+            {
+                return false;
+            }
+
+            int hours;
+            int minutes;
+            int seconds;
+            return int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out hours)
+                && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out minutes)
+                && int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out seconds)
+                && minutes <= 59 && seconds <= 59;
         }
 
         private static void ValidateSourceReference(
@@ -1435,12 +1741,15 @@ namespace CitechMcp.Core.Alarms
                 return;
             }
 
-            if (IsPlainIdentifier(value))
+            if (IsPlainToken(value))
             {
-                if (!references.VariableTagNamesUpper.Contains(value.ToUpperInvariant()))
+                string normalized = value.StartsWith("\\", StringComparison.Ordinal)
+                    ? value.Substring(1)
+                    : value;
+                if (!references.VariableTagNamesUpper.Contains(normalized.ToUpperInvariant()))
                 {
                     Dictionary<string, object> issue = AlarmIssue(plan.RowIndex, plan.Name, domainField, dbfField,
-                        "Field '" + domainField + "' value '" + value + "' is a plain identifier that does not resolve"
+                        "Field '" + domainField + "' value '" + value + "' is a plain-token reference that does not resolve"
                         + " to a live Variable Tag NAME in the Project or its Include chain.");
                     issue["referenced_table"] = "variable_tags";
                     issue["referenced_key"] = new Dictionary<string, object> { { "NAME", value } };
@@ -1455,25 +1764,56 @@ namespace CitechMcp.Core.Alarms
                 + "' value '" + value + "' is expression-shaped and was not resolved against live Variable Tags (non-blocking).");
         }
 
-        private static bool IsPlainIdentifier(string value)
+        /// <summary>
+        /// Plain-token test shared by every alarm source field: an optional
+        /// single leading backslash, then one or more identifier segments
+        /// (<c>[A-Za-z_][A-Za-z0-9_]*</c>) separated by '.' or '\'. Anything
+        /// with spaces, operators, parens, quotes, empty segments, or a
+        /// doubled leading backslash is expression-shaped, not plain.
+        /// </summary>
+        private static bool IsPlainToken(string value)
         {
             if (string.IsNullOrEmpty(value))
             {
                 return false;
             }
 
-            if (!IsIdentifierStart(value[0]))
+            string candidate = value.StartsWith("\\", StringComparison.Ordinal)
+                ? value.Substring(1)
+                : value;
+            if (candidate.Length == 0)
             {
                 return false;
             }
 
-            for (int i = 1; i < value.Length; i++)
+            int segmentStart = 0;
+            for (int i = 0; i <= candidate.Length; i++)
             {
-                char c = value[i];
-                if (!IsIdentifierStart(c) && !(c >= '0' && c <= '9'))
+                if (i != candidate.Length && candidate[i] != '.' && candidate[i] != '\\')
+                {
+                    continue;
+                }
+
+                if (i == segmentStart)
                 {
                     return false;
                 }
+
+                if (!IsIdentifierStart(candidate[segmentStart]))
+                {
+                    return false;
+                }
+
+                for (int j = segmentStart + 1; j < i; j++)
+                {
+                    char c = candidate[j];
+                    if (!IsIdentifierStart(c) && !(c >= '0' && c <= '9'))
+                    {
+                        return false;
+                    }
+                }
+
+                segmentStart = i + 1;
             }
 
             return true;
@@ -1584,33 +1924,33 @@ namespace CitechMcp.Core.Alarms
                 return true;
             }
 
-            if (domainField.Domain == "delay" && IsNumericValue(rawValue))
+            if (domainField.Numeric && IsNumericValue(rawValue))
             {
                 storage = TopologyToolArguments.Stringify(rawValue);
                 return true;
             }
 
             validationIssues.Add(AlarmIssue(rowIndex, plan.Name, domainField.Domain, domainField.Dbf,
-                "Field '" + domainField.Domain + "' must be " + (domainField.Domain == "delay"
+                "Field '" + domainField.Domain + "' must be " + (domainField.Numeric
                     ? "a string, number, or null."
                     : "a string or null.")));
             return false;
         }
 
         // ------------------------------------------------------------------
-        // delete_alarms (digital only)
+        // delete_alarms (digital / analog / advanced)
         // ------------------------------------------------------------------
 
         /// <summary>
-        /// Logical deletes of DIGITAL alarms in the own Project only,
+        /// Logical deletes of alarms in the own Project only (any subtype),
         /// all-or-nothing, with no <c>force</c> parameter (leaf records:
         /// nothing depends on an alarm row in the DBF domain). Every name
-        /// must match a live own-Project digalm row; missing names fail
-        /// (<c>not_found</c> listing them) before any write. Names that live
-        /// only on analog/advanced rows are <c>not_found</c> in this ticket
-        /// (analog/advanced deletes arrive with their writes in a later
-        /// ticket) and are also listed under
-        /// <c>analog_or_advanced_names</c> when present.
+        /// must match exactly one live own-Project row in whichever single
+        /// subtype table holds it; a name live on more than one own row
+        /// (same subtype, or across subtypes) fails as ambiguous and missing
+        /// names fail (<c>not_found</c> listing them) before any write. Every
+        /// affected subtype table is backed up under the single
+        /// <c>operation_id</c> before any swap or index rebuild.
         /// </summary>
         public ToolResult DeleteAlarms(IReadOnlyDictionary<string, object> arguments)
         {
@@ -1624,50 +1964,124 @@ namespace CitechMcp.Core.Alarms
                 string ownDisplayName;
                 RegistryInfo registry = LoadRegistryOrNull();
                 ResolveOwnDirectory(projectName, registry, out ownDirectory, out ownDisplayName);
-                LoadedTable own = LoadOwnTable(ownDirectory, ownDisplayName,
-                    DomainTableCatalog.Get(DomainTable.DigitalAlarm), "TAG", "digital_alarm_table_missing");
-                DomainTableDefinition digitalDefinition = DomainTableCatalog.Get(DomainTable.DigitalAlarm);
 
-                LoadedTable ownAnalog = LoadOwnOptionalAlarmSubtype(ownDirectory, ownDisplayName, SubtypeByWire("analog"));
-                LoadedTable ownAdvanced = LoadOwnOptionalAlarmSubtype(ownDirectory, ownDisplayName, SubtypeByWire("advanced"));
-                HashSet<string> analogAdvancedTagsUpper = new HashSet<string>(StringComparer.Ordinal);
-                AddLiveTagsUpper(ownAnalog, analogAdvancedTagsUpper);
-                AddLiveTagsUpper(ownAdvanced, analogAdvancedTagsUpper);
+                List<LoadedTable> ownTables = Subtypes
+                    .Select(s => LoadOwnOptionalAlarmSubtype(ownDirectory, ownDisplayName, s))
+                    .ToList();
+                int primaryOrder = -1;
+                for (int i = 0; i < ownTables.Count; i++)
+                {
+                    if (ownTables[i] != null)
+                    {
+                        primaryOrder = i;
+                        break;
+                    }
+                }
+
+                if (primaryOrder < 0)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.NotFound,
+                        "No alarm tables (digalm.dbf/anaalm.dbf/advalm.dbf) were found in Project '" + ownDisplayName + "'.",
+                        new Dictionary<string, object>
+                        {
+                            { "table", DomainTableCatalog.Get(DomainTable.DigitalAlarm).WireName },
+                            { "dbf_file", DomainTableCatalog.Get(DomainTable.DigitalAlarm).CanonicalDbfFileName },
+                            { "project_name", ownDisplayName },
+                            { "reason", "alarm_tables_missing" }
+                        });
+                }
+
+                AlarmSubtypeInfo primarySubtype = Subtypes[primaryOrder];
+                LoadedTable primaryTable = ownTables[primaryOrder];
 
                 List<string> missing = new List<string>();
                 List<object> duplicateIssues = new List<object>();
                 List<object> duplicateEntries = new List<object>();
                 List<DbfRecord> targets = new List<DbfRecord>();
+                List<LoadedTable> targetTables = new List<LoadedTable>();
+                List<AlarmSubtypeInfo> targetSubtypes = new List<AlarmSubtypeInfo>();
                 List<string> deletedNames = new List<string>();
 
                 foreach (string name in names)
                 {
-                    List<DbfRecord> matches = own.Table.Records
-                        .Where(r => !r.IsDeleted
-                            && string.Equals(FieldString(r.Values, "TAG"), name, StringComparison.OrdinalIgnoreCase))
-                        .ToList();
-                    if (matches.Count == 0)
+                    List<SubtypeMatch> matchesBySubtype = new List<SubtypeMatch>();
+                    int totalMatches = 0;
+                    foreach (AlarmSubtypeInfo subtype in Subtypes)
+                    {
+                        LoadedTable table = ownTables[subtype.Order];
+                        if (table == null)
+                        {
+                            continue;
+                        }
+
+                        List<SubtypeMatch> found = new List<SubtypeMatch>();
+                        AddSubtypeMatches(table, subtype, name, found);
+                        if (found.Count > 0)
+                        {
+                            matchesBySubtype.Add(found[0]);
+                            totalMatches += found[0].Records.Count;
+                        }
+                    }
+
+                    if (totalMatches == 0)
                     {
                         missing.Add(name);
                         continue;
                     }
 
-                    if (matches.Count > 1)
+                    if (totalMatches > 1)
                     {
-                        duplicateEntries.Add(new Dictionary<string, object>
+                        if (matchesBySubtype.Count == 1)
                         {
-                            { "name", name },
-                            { "count", matches.Count },
-                            { "record_indexes", matches.Select(r => (object)r.Index).ToList() }
-                        });
-                        duplicateIssues.Add(TopologyToolArguments.Issue(
-                            "Alarm '" + name + "' matches " + matches.Count
-                            + " live digital rows in the own Project; deletion is ambiguous.", "names"));
+                            SubtypeMatch only = matchesBySubtype[0];
+                            duplicateEntries.Add(new Dictionary<string, object>
+                            {
+                                { "name", name },
+                                { "subtype", only.Subtype.Wire },
+                                { "count", only.Records.Count },
+                                { "record_indexes", only.Records.Select(r => (object)r.Index).ToList() }
+                            });
+                            duplicateIssues.Add(TopologyToolArguments.Issue(
+                                "Alarm '" + name + "' matches " + only.Records.Count
+                                + " live " + only.Subtype.Wire + " rows in the own Project; deletion is ambiguous.", "names"));
+                        }
+                        else
+                        {
+                            List<object> matchEntries = new List<object>();
+                            List<string> subtypeWires = new List<string>();
+                            foreach (SubtypeMatch match in matchesBySubtype)
+                            {
+                                subtypeWires.Add(match.Subtype.Wire);
+                                matchEntries.Add(new Dictionary<string, object>
+                                {
+                                    { "subtype", match.Subtype.Wire },
+                                    { "record_indexes", match.Records.Select(r => (object)r.Index).ToList() }
+                                });
+                            }
+
+                            duplicateEntries.Add(new Dictionary<string, object>
+                            {
+                                { "kind", "cross_subtype_duplicate" },
+                                { "name", name },
+                                { "count", totalMatches },
+                                { "subtypes", subtypeWires.Cast<object>().ToList() },
+                                { "matches", matchEntries }
+                            });
+                            duplicateIssues.Add(TopologyToolArguments.Issue(
+                                "Alarm '" + name + "' is live on multiple alarm subtypes ("
+                                + string.Join(", ", subtypeWires)
+                                + ") in the own Project; deletion is ambiguous.", "names"));
+                        }
+
                         continue;
                     }
 
-                    targets.Add(matches[0]);
-                    deletedNames.Add(FieldString(matches[0].Values, "TAG"));
+                    SubtypeMatch single = matchesBySubtype[0];
+                    targets.Add(single.Records[0]);
+                    targetTables.Add(ownTables[single.Subtype.Order]);
+                    targetSubtypes.Add(single.Subtype);
+                    deletedNames.Add(FieldString(single.Records[0].Values, "TAG"));
                 }
 
                 if (duplicateIssues.Count > 0)
@@ -1675,51 +2089,54 @@ namespace CitechMcp.Core.Alarms
                     Dictionary<string, object> details = new Dictionary<string, object>
                     {
                         { "project_name", ownDisplayName },
-                        { "table", digitalDefinition.WireName },
-                        { "dbf_file", own.ActualFileName },
+                        { "table", primarySubtype.Definition.WireName },
+                        { "dbf_file", primaryTable.ActualFileName },
                         { "issues", duplicateIssues },
                         { "duplicates", duplicateEntries }
                     };
                     throw new ToolException(
                         ToolErrorCode.Duplicate,
-                        "digalm.DBF already contains duplicate live records for one or more requested names; no values were deleted.",
+                        primaryTable.ActualFileName + " already contains duplicate live records for one or more requested names; no values were deleted.",
                         details);
                 }
 
                 if (missing.Count > 0)
                 {
                     List<object> issues = missing.Select(n => (object)TopologyToolArguments.Issue(
-                        "Alarm '" + n + "' is not a live digital row in Project '" + ownDisplayName + "'.", "names")).ToList();
+                        "Alarm '" + n + "' is not a live alarm row in Project '" + ownDisplayName + "'.", "names")).ToList();
                     Dictionary<string, object> details = new Dictionary<string, object>
                     {
                         { "project_name", ownDisplayName },
-                        { "table", digitalDefinition.WireName },
-                        { "dbf_file", own.ActualFileName },
+                        { "table", primarySubtype.Definition.WireName },
+                        { "dbf_file", primaryTable.ActualFileName },
                         { "names", names.Cast<object>().ToList() },
                         { "missing_names", missing.Cast<object>().ToList() },
                         { "issues", issues }
                     };
-                    List<string> analogAdvancedNames = missing
-                        .Where(n => analogAdvancedTagsUpper.Contains(n.ToUpperInvariant()))
-                        .ToList();
-                    if (analogAdvancedNames.Count > 0)
-                    {
-                        details["analog_or_advanced_names"] = analogAdvancedNames.Cast<object>().ToList();
-                    }
-
                     throw new ToolException(
                         ToolErrorCode.NotFound,
-                        "One or more Alarm(s) are not live digital rows in the own Project; no values were deleted."
-                        + " Analog/advanced alarms cannot be deleted in this ticket.",
+                        "One or more Alarm(s) are not live alarm rows in the own Project; no values were deleted.",
                         details);
+                }
+
+                List<LoadedTable> affectedTables = new List<LoadedTable>();
+                List<AlarmSubtypeInfo> affectedSubtypes = new List<AlarmSubtypeInfo>();
+                for (int i = 0; i < targetTables.Count; i++)
+                {
+                    if (!affectedTables.Contains(targetTables[i]))
+                    {
+                        affectedTables.Add(targetTables[i]);
+                        affectedSubtypes.Add(targetSubtypes[i]);
+                    }
                 }
 
                 string operationId = Guid.NewGuid().ToString("N");
                 string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
-                List<string> backups = new List<string>
+                List<string> backups = new List<string>();
+                foreach (LoadedTable affected in affectedTables)
                 {
-                    BackupTable(ownDisplayName, own, operationId, operationTimestamp)
-                };
+                    backups.Add(BackupTable(ownDisplayName, affected, operationId, operationTimestamp));
+                }
 
                 foreach (DbfRecord target in targets)
                 {
@@ -1729,42 +2146,25 @@ namespace CitechMcp.Core.Alarms
                     target.IsDeleted = true;
                 }
 
-                WriteTableAtomically(own, ownDirectory);
-                DeleteStaleIndex(ownDirectory, own.ActualFileName);
+                foreach (LoadedTable affected in affectedTables)
+                {
+                    WriteTableAtomically(affected, ownDirectory);
+                    DeleteStaleIndex(ownDirectory, affected.ActualFileName);
+                }
 
                 Dictionary<string, object> data = new Dictionary<string, object>
                 {
                     { "project_name", ownDisplayName },
-                    { "table", digitalDefinition.WireName },
-                    { "dbf_file", own.ActualFileName },
+                    { "table", targetSubtypes[0].Definition.WireName },
+                    { "dbf_file", targetTables[0].ActualFileName },
+                    { "tables", affectedSubtypes.Select(s => (object)s.Definition.WireName).ToList() },
+                    { "dbf_files", affectedTables.Select(t => (object)t.ActualFileName).ToList() },
                     { "operation_id", operationId },
                     { "deleted", deletedNames.Cast<object>().ToList() },
                     { "deleted_count", deletedNames.Count },
                     { "backups", backups.Cast<object>().ToList() }
                 };
                 return ToolResult.Success(data);
-            }
-        }
-
-        private static void AddLiveTagsUpper(LoadedTable loaded, HashSet<string> target)
-        {
-            if (loaded == null)
-            {
-                return;
-            }
-
-            foreach (DbfRecord record in loaded.Table.Records)
-            {
-                if (record.IsDeleted)
-                {
-                    continue;
-                }
-
-                string tag = FieldString(record.Values, "TAG");
-                if (tag.Length > 0)
-                {
-                    target.Add(tag.ToUpperInvariant());
-                }
             }
         }
 
@@ -2838,6 +3238,14 @@ namespace CitechMcp.Core.Alarms
             LoadedTable loaded = LoadOwnTable(own.Directory, own.Name,
                 DomainTableCatalog.Get(DomainTable.DigitalAlarm), "TAG", "digital_alarm_table_missing");
             own.DigitalTable = loaded;
+            return loaded;
+        }
+
+        private LoadedTable LoadOwnAlarmTable(ChainProject own, AlarmSubtypeInfo subtype)
+        {
+            LoadedTable loaded = LoadOwnTable(own.Directory, own.Name,
+                subtype.Definition, "TAG", subtype.Wire + "_alarm_table_missing");
+            SetAlarmTable(own, subtype, loaded);
             return loaded;
         }
 
