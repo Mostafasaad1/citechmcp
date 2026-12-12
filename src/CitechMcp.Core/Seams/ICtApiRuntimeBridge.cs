@@ -1,0 +1,74 @@
+using System.Collections.Generic;
+using CitechMcp.Core.Tools;
+
+namespace CitechMcp.Core.Seams
+{
+    /// <summary>
+    /// Edge seam over the in-process 32-bit CtAPI (<c>ctapi.dll</c>)
+    /// **Runtime** surface (ticket #29, ADR 0012/0016) — the runtime
+    /// analogue of <see cref="IGraphicsBuilderBridge"/>: the production
+    /// implementation (<c>CtApiRuntimeAdapter</c> in the Server project)
+    /// P/Invokes <c>ctapi.dll</c> on a dedicated MTA worker thread and
+    /// captures the Runtime Client window with <c>PrintWindow</c>;
+    /// tests substitute a deterministic in-memory fake so status,
+    /// partial reads, not-running, and load-failure shapes are covered
+    /// offline with no live **Runtime** attached. Core stays
+    /// <c>ctapi</c>-free: no native handles or Win32 types cross here.
+    ///
+    /// Contract (ADR 0016 frozen error mapping):
+    /// <list type="bullet">
+    /// <item><see cref="GetStatus"/> never throws <see cref="ToolException"/>:
+    /// disconnected/load-failure states are data on the snapshot.</item>
+    /// <item><see cref="ReadTags"/> returns one result per requested tag
+    /// (partial success is normal) and throws only whole-call failures:
+    /// CtAPI load failure ⇒ <c>internal_error</c> with raw gle/detail in
+    /// details; connect failure with Win32 gle 2/233 (or a Win32
+    /// transport signature) ⇒ <c>validation_failed</c> with
+    /// <c>reason=runtime_not_running</c>; other connect Win32 errors ⇒
+    /// <c>internal_error</c> with raw gle in details. Per-tag Citect-status
+    /// failures ride on the results for <see cref="RuntimeCtApiErrors"/>
+    /// mapping by the caller.</item>
+    /// <item><see cref="CaptureRuntimeScreenshot"/> throws
+    /// <c>validation_failed</c> with <c>reason=runtime_not_running</c>
+    /// when no Runtime Client window qualifies; it never touches CtAPI
+    /// and never disturbs any process.</item>
+    /// </list>
+    /// Read-only in this slice: no gated writes/<c>ctCicode</c> exist on
+    /// this seam yet (ticket #30 adds them behind the
+    /// <b>Runtime Write Gate</b>).
+    /// </summary>
+    public interface ICtApiRuntimeBridge
+    {
+        /// <summary>
+        /// Current <b>Runtime</b> state as data (never an error):
+        /// process-presence inventory plus a CtAPI probe-connect outcome
+        /// when a process is present. <c>project_name</c> on the snapshot
+        /// is null in production (ADR 0016: no accessor exists; not
+        /// inferred).
+        /// </summary>
+        RuntimeStatusSnapshot GetStatus();
+
+        /// <summary>
+        /// Reads each named **Variable Tag** verbatim via
+        /// <c>ctTagRead</c> on a fresh per-call connection (opened and
+        /// closed on the adapter's dedicated MTA worker; see the adapter
+        /// for the lifecycle rationale). Results are returned in request
+        /// order with per-tag partial failures; whole-call failures throw
+        /// as documented on the interface.
+        /// </summary>
+        IReadOnlyList<RuntimeTagReadResult> ReadTags(IReadOnlyList<string> tagNames);
+
+        /// <summary>
+        /// <c>PrintWindow</c> capture of the **Runtime** Client window
+        /// as a <see cref="PreviewCapture"/> with
+        /// <c>capture_source="runtime_window"</c> (existing image
+        /// transport contract). <paramref name="projectName"/> (null when
+        /// the caller passed none) only narrows window-title matching;
+        /// no project is ever switched and Studio/Builder windows are
+        /// never captured. Throws <c>validation_failed</c>/
+        /// <c>reason=runtime_not_running</c> when no qualifying Client
+        /// window exists.
+        /// </summary>
+        PreviewCapture CaptureRuntimeScreenshot(string projectName);
+    }
+}

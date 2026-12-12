@@ -274,8 +274,9 @@ namespace CitechMcp.Tests
             // 28 V1 tools plus the 5 additive V2 alarm tools (tickets #20/#21)
             // plus the 3 additive V2 trend tools (ticket #22) plus the 4
             // additive V2 Cicode File tools (ticket #23) plus the 2 additive
-            // V2 Graphics lifecycle tools (ticket #26).
-            Assert.Equal(42, registry.Definitions.Count);
+            // V2 Graphics lifecycle tools (ticket #26) plus the 3 additive
+            // V2 Runtime read-only tools (ticket #29).
+            Assert.Equal(45, registry.Definitions.Count);
             string[] names = registry.Definitions.Select(d => d.Name).ToArray();
             Assert.Contains("diagnose_environment", names);
             Assert.Contains("create_project", names);
@@ -306,6 +307,9 @@ namespace CitechMcp.Tests
             Assert.Contains("read_cicode_file", names);
             Assert.Contains("write_cicode_file", names);
             Assert.Contains("delete_cicode_file", names);
+            Assert.Contains("runtime_status", names);
+            Assert.Contains("runtime_read_tags", names);
+            Assert.Contains("runtime_capture_screenshot", names);
         }
 
         [Fact]

@@ -3,6 +3,7 @@ using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Server.Build;
 using CitechMcp.Server.GraphicsBuilder;
+using CitechMcp.Server.Runtime;
 
 namespace CitechMcp.Server
 {
@@ -14,6 +15,9 @@ namespace CitechMcp.Server
     /// <c>LiveCitect</c> test suite composes the identical production
     /// services and bridge through the same factory, so live E2E runs
     /// exercise exactly what ships (no test-only wiring drift).
+    /// Ticket #29 adds the three read-only Runtime tools (42 → 45)
+    /// behind the CtAPI runtime bridge seam wired in
+    /// <see cref="CreateToolContext"/>.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -62,6 +66,9 @@ namespace CitechMcp.Server
             registry.Register(DeleteGraphicsPageTool.CreateDefinition());
             registry.Register(MutateGraphicsPageTool.CreateDefinition());
             registry.Register(PreviewGraphicsPageTool.CreateDefinition());
+            registry.Register(RuntimeStatusTool.CreateDefinition());
+            registry.Register(RuntimeReadTagsTool.CreateDefinition());
+            registry.Register(RuntimeCaptureScreenshotTool.CreateDefinition());
             return registry;
         }
 
@@ -71,12 +78,21 @@ namespace CitechMcp.Server
             return new GraphicsBuilderBridge(hostEnvironment, logger);
         }
 
+        public static ICtApiRuntimeBridge CreateCtApiRuntimeBridge(
+            ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger)
+        {
+            return new CtApiRuntimeAdapter(hostEnvironment, logger);
+        }
+
         public static ToolContext CreateToolContext(
             ICitectHostEnvironment hostEnvironment,
             IGraphicsBuilderBridge graphicsBuilder,
             ICitechMcpLogger logger)
         {
             var context = new ToolContext(hostEnvironment, graphicsBuilder, logger);
+            // Ticket #29: CtAPI Runtime bridge (MTA worker + per-call
+            // connect; read-only surface — no gated writes in this slice).
+            context.RuntimeBridge = CreateCtApiRuntimeBridge(hostEnvironment, logger);
             // ADR 0011: native pack recreates deleted/missing .ndx indexes
             // through the vendor ReIndex.exe runner (Server-side process
             // seam; Core stays process-free).

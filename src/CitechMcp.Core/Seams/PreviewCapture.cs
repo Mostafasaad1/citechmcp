@@ -18,6 +18,9 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Whole Builder client-area <c>PrintWindow</c> lane (<c>mode:"full"</c>, ticket #25, ADR 0015 Lane A).</summary>
         public const string FullWindow = "full_window";
+
+        /// <summary>Runtime Client window <c>PrintWindow</c> lane (<c>runtime_capture_screenshot</c>, ticket #29).</summary>
+        public const string RuntimeWindow = "runtime_window";
     }
 
     /// <summary>

@@ -25,6 +25,17 @@ namespace CitechMcp.Core.Tools
 
         public IGraphicsBuilderBridge GraphicsBuilder { get; }
 
+        /// <summary>
+        /// CtAPI <b>Runtime</b> bridge seam (ticket #29), wired by
+        /// production composition to the Server-side adapter. Settable
+        /// (like <see cref="IndexRebuilder"/>) so contexts built by
+        /// pre-Runtime tests keep compiling/running unchanged; null means
+        /// "no Runtime bridge configured" — runtime tools then fail
+        /// <c>internal_error</c> (except <c>runtime_status</c>, which
+        /// still reports not-running data rather than erroring).
+        /// </summary>
+        public ICtApiRuntimeBridge RuntimeBridge { get; set; }
+
         public ICitechMcpLogger Logger { get; }
 
         /// <summary>
