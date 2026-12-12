@@ -388,8 +388,9 @@ namespace CitechMcp.Tests
             // V2 Graphics lifecycle tools (ticket #26) plus the 3 additive
             // V2 Runtime read-only tools (ticket #29) plus the 2 gated
             // V2 Runtime write tools (ticket #30) plus the 2 additive
-            // V2 Runtime lifecycle tools (ticket #31).
-            Assert.Equal(49, registry.Definitions.Count);
+            // V2 Runtime lifecycle tools (ticket #31) plus the 3 additive
+            // V3 Project Parameter tools (ticket #36).
+            Assert.Equal(52, registry.Definitions.Count);
             string[] names = registry.Definitions.Select(d => d.Name).ToArray();
             Assert.Contains("diagnose_environment", names);
             Assert.Contains("create_project", names);
@@ -416,6 +417,9 @@ namespace CitechMcp.Tests
             Assert.Contains("list_trends", names);
             Assert.Contains("bulk_upsert_trends", names);
             Assert.Contains("delete_trends", names);
+            Assert.Contains("list_parameters", names);
+            Assert.Contains("bulk_upsert_parameters", names);
+            Assert.Contains("delete_parameters", names);
             Assert.Contains("list_cicode_files", names);
             Assert.Contains("read_cicode_file", names);
             Assert.Contains("write_cicode_file", names);

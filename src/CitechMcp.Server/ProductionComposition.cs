@@ -30,6 +30,10 @@ namespace CitechMcp.Server
     /// bridge seam (the production adapter owns ini preflight/switch,
     /// the documented launch form, polling, and session ownership) and
     /// are deliberately NOT behind the Runtime Write Gate.
+    /// Ticket #36 (V3) adds the three Project Parameter tools
+    /// (49 → 52): <c>list_parameters</c>/<c>bulk_upsert_parameters</c>/
+    /// <c>delete_parameters</c> over param.dbf on the standard guarded
+    /// DBF pipeline.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -61,6 +65,9 @@ namespace CitechMcp.Server
             registry.Register(ListTrendsTool.CreateDefinition());
             registry.Register(BulkUpsertTrendsTool.CreateDefinition());
             registry.Register(DeleteTrendsTool.CreateDefinition());
+            registry.Register(ListParametersTool.CreateDefinition());
+            registry.Register(BulkUpsertParametersTool.CreateDefinition());
+            registry.Register(DeleteParametersTool.CreateDefinition());
             registry.Register(ListCicodeFilesTool.CreateDefinition());
             registry.Register(ReadCicodeFileTool.CreateDefinition());
             registry.Register(WriteCicodeFileTool.CreateDefinition());

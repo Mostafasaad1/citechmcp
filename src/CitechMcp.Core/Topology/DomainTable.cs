@@ -14,7 +14,9 @@ namespace CitechMcp.Core.Topology
     /// W1037/E2100 evidence) are schema-only here (describe_table) and get
     /// specialized handling in their provisioning tools. Trends
     /// (Trend.dbf; V2 ticket #22, identity NAME frozen from the captured
-    /// Example fixture) likewise get specialized domain tools. Identity keys are
+    /// Example fixture) and Project Parameters (param.dbf; V3 ticket #36,
+    /// identity (SECTION, NAME) frozen from the captured Example fixture)
+    /// likewise get specialized domain tools. Identity keys are
     /// the frozen per-table contracts researched from the Citect Example
     /// fixture (see tests\CitechMcp.Tests\Fixtures\minimal-project\MANIFEST.txt).
     /// </summary>
@@ -35,7 +37,8 @@ namespace CitechMcp.Core.Topology
         AnalogAlarm,
         AdvancedAlarm,
         AlarmCategory,
-        Trend
+        Trend,
+        Parameter
     }
 
     /// <summary>Static catalog entry for one <see cref="DomainTable"/>.</summary>
@@ -93,7 +96,8 @@ namespace CitechMcp.Core.Topology
             new DomainTableDefinition(DomainTable.AnalogAlarm, "analog_alarm", "anaalm", new[] { "TAG" }, false),
             new DomainTableDefinition(DomainTable.AdvancedAlarm, "advanced_alarm", "advalm", new[] { "TAG" }, false),
             new DomainTableDefinition(DomainTable.AlarmCategory, "alarm_category", "category", new[] { "CATEGORY" }, false),
-            new DomainTableDefinition(DomainTable.Trend, "trend", "trend", new[] { "NAME" }, false)
+            new DomainTableDefinition(DomainTable.Trend, "trend", "trend", new[] { "NAME" }, false),
+            new DomainTableDefinition(DomainTable.Parameter, "parameter", "param", new[] { "SECTION", "NAME" }, false)
         };
 
         private static readonly Dictionary<string, DomainTable> Aliases = BuildAliases();
@@ -175,6 +179,7 @@ namespace CitechMcp.Core.Topology
             Add(aliases, DomainTable.AdvancedAlarm, "advanced_alarm", "advancedalarm", "advanced alarm", "advalm");
             Add(aliases, DomainTable.AlarmCategory, "alarm_category", "alarmcategory", "alarm category", "category", "categories");
             Add(aliases, DomainTable.Trend, "trend", "trends", "trend_tag", "trend_tags", "trendtag");
+            Add(aliases, DomainTable.Parameter, "parameter", "parameters", "param", "params", "project_parameter", "project_parameters");
             foreach (DomainTableDefinition definition in Definitions)
             {
                 aliases[definition.DbfFileStem] = definition.Table;
