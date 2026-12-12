@@ -44,6 +44,10 @@ namespace CitechMcp.Server
     /// (53 → 54) plus the additive <c>starter_style</c>/<c>includes</c>
     /// parameters on <c>create_project</c> and the additive
     /// <c>mode</c> parameter on <c>set_project_includes</c>.
+    /// Ticket #40 (V3, ADR-0018 Spike A) adds
+    /// <c>configure_computer_setup</c> (54 → 55), the automated
+    /// standalone Computer Setup tool over the shared Core
+    /// <c>ICitectIniStore</c> seam.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -104,6 +108,7 @@ namespace CitechMcp.Server
             registry.Register(RuntimeCallCicodeTool.CreateDefinition());
             registry.Register(RuntimeStartTool.CreateDefinition());
             registry.Register(RuntimeStopTool.CreateDefinition());
+            registry.Register(ConfigureComputerSetupTool.CreateDefinition());
             return registry;
         }
 
