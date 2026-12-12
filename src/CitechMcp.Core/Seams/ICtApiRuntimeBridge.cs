@@ -43,6 +43,17 @@ namespace CitechMcp.Core.Seams
     /// <c>validation_failed</c> with <c>reason=runtime_not_running</c>
     /// when no Runtime Client window qualifies; it never touches CtAPI
     /// and never disturbs any process.</item>
+    /// <item><see cref="StartRuntime"/>/<see cref="StopRuntime"/>
+    /// (ticket #31, ADR 0012): lifecycle operations return outcome DTOs
+    /// as data — expected refusals (already-running, preflight blocker,
+    /// launch failure, not-owned, not-running, project mismatch) ride
+    /// the DTO for the Core service to map to frozen wire shapes, and
+    /// only unexpected faults throw. Neither operation is behind the
+    /// <b>Runtime Write Gate</b> (ADR 0012 scopes that gate to
+    /// <c>runtime_write_tag</c>/<c>runtime_call_cicode</c> only).
+    /// Implementations record session ownership of launched PIDs in
+    /// adapter state so <see cref="StopRuntime"/> can terminate only a
+    /// Runtime this server session started.</item>
     /// </list>
     /// </summary>
     public interface ICtApiRuntimeBridge
@@ -110,5 +121,36 @@ namespace CitechMcp.Core.Seams
         /// window exists.
         /// </summary>
         PreviewCapture CaptureRuntimeScreenshot(string projectName);
+
+        /// <summary>
+        /// Starts a Citect <b>Runtime</b> for the requested **Project**
+        /// (ticket #31): read-only <c>citect.ini</c> preflight first
+        /// (never synthesizing Computer Setup sections), the
+        /// <c>[CtEdit]RUN</c> mutation only on an explicit
+        /// <c>switch_active_project:true</c> after a Snapshot Backup of
+        /// <c>citect.ini</c>, refusal when any Runtime process is
+        /// already running, then the documented
+        /// <c>Citect32.exe -i"&lt;ini&gt;"</c> launch form (ADR 0016 Lane C:
+        /// no documented project-name switch exists) with a bounded
+        /// adapter-side poll for Runtime processes plus a CtAPI probe
+        /// connect. Outcomes ride <see cref="RuntimeStartResult"/> as
+        /// data; launched/session PIDs are recorded as owned by this
+        /// bridge session on success — and on a lingering-process launch
+        /// failure, so <see cref="StopRuntime"/> can clean up exactly
+        /// those PIDs.
+        /// </summary>
+        RuntimeStartResult StartRuntime(RuntimeStartRequest request);
+
+        /// <summary>
+        /// Stops the **Runtime** this bridge session itself started
+        /// (ticket #31): graceful main-window close of the owned PIDs
+        /// first with a bounded wait, force-kill of owned PIDs only if
+        /// hung, then ownership cleared once verified gone. A running
+        /// Runtime this session did not start is refused as data
+        /// (<see cref="RuntimeStopOutcome.NotOwned"/>) and never
+        /// touched; <paramref name="projectName"/> (null = the owned
+        /// session's Project) must match the owned session when given.
+        /// </summary>
+        RuntimeStopResult StopRuntime(string projectName);
     }
 }

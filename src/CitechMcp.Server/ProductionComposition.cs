@@ -25,6 +25,11 @@ namespace CitechMcp.Server
     /// <see cref="CreateToolContext(ICitectHostEnvironment, IGraphicsBuilderBridge, ICitechMcpLogger, bool)"/>
     /// overload — the pre-existing overloads without the gate parameter
     /// keep the fail-closed default for every existing caller.
+    /// Ticket #31 adds the two Runtime lifecycle tools (47 → 49):
+    /// <c>runtime_start</c>/<c>runtime_stop</c> ride the same CtAPI
+    /// bridge seam (the production adapter owns ini preflight/switch,
+    /// the documented launch form, polling, and session ownership) and
+    /// are deliberately NOT behind the Runtime Write Gate.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -78,6 +83,8 @@ namespace CitechMcp.Server
             registry.Register(RuntimeCaptureScreenshotTool.CreateDefinition());
             registry.Register(RuntimeWriteTagTool.CreateDefinition());
             registry.Register(RuntimeCallCicodeTool.CreateDefinition());
+            registry.Register(RuntimeStartTool.CreateDefinition());
+            registry.Register(RuntimeStopTool.CreateDefinition());
             return registry;
         }
 
@@ -99,6 +106,23 @@ namespace CitechMcp.Server
             return new CtApiRuntimeAdapter(hostEnvironment, logger, runtimeWritesAllowed);
         }
 
+        public static ICtApiRuntimeBridge CreateCtApiRuntimeBridge(
+            ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger, bool runtimeWritesAllowed,
+            System.Func<string> backupsRootProvider)
+        {
+            if (backupsRootProvider == null)
+            {
+                return CreateCtApiRuntimeBridge(hostEnvironment, logger, runtimeWritesAllowed);
+            }
+
+            // Ticket #31: the ini Snapshot Backup root follows the same
+            // ToolContext.BackupsDirectoryOverride seam as every Core
+            // writer (read at call time by the provider closure).
+            return new CtApiRuntimeAdapter(
+                hostEnvironment, logger, runtimeWritesAllowed,
+                new RuntimeLifecycleOptions { BackupsRootProvider = backupsRootProvider });
+        }
+
         public static ToolContext CreateToolContext(
             ICitectHostEnvironment hostEnvironment,
             IGraphicsBuilderBridge graphicsBuilder,
@@ -117,7 +141,9 @@ namespace CitechMcp.Server
             // Ticket #29: CtAPI Runtime bridge (MTA worker + per-call
             // connect). Ticket #30: the same parsed gate value feeds the
             // context (service gate) and the adapter (second layer).
-            context.RuntimeBridge = CreateCtApiRuntimeBridge(hostEnvironment, logger, runtimeWritesAllowed);
+            context.RuntimeBridge = CreateCtApiRuntimeBridge(
+                hostEnvironment, logger, runtimeWritesAllowed,
+                delegate { return context.BackupsDirectoryOverride; });
             context.RuntimeWritesAllowed = runtimeWritesAllowed;
             // ADR 0011: native pack recreates deleted/missing .ndx indexes
             // through the vendor ReIndex.exe runner (Server-side process

@@ -8,7 +8,7 @@ namespace CitechMcp.Tests.Fakes
 {
     /// <summary>
     /// Deterministic in-memory <see cref="ICtApiRuntimeBridge"/> for
-    /// offline tests (tickets #29/#30): configured status snapshot, tag
+    /// offline tests (tickets #29/#30/#31): configured status snapshot, tag
     /// values/failures (unknown tags default to the spike-frozen
     /// Citect status 424, for writes too), whole-call connect/load
     /// failures mapped the way the production adapter maps them, a
@@ -78,6 +78,18 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>When set, CaptureRuntimeScreenshot throws this after logging the attempt.</summary>
         public Exception ScreenshotFailure { get; set; }
 
+        /// <summary>Scripted StartRuntime outcome returned verbatim when set; null builds a Started echo of the request (no PIDs).</summary>
+        public RuntimeStartResult StartResultToReturn { get; set; }
+
+        /// <summary>Scripted StopRuntime outcome returned verbatim when set; null builds a Stopped echo (no PIDs).</summary>
+        public RuntimeStopResult StopResultToReturn { get; set; }
+
+        /// <summary>Request passed to the most recent StartRuntime call.</summary>
+        public RuntimeStartRequest LastStartRequest { get; private set; }
+
+        /// <summary>project_name argument of the most recent StopRuntime call.</summary>
+        public string LastStopProjectName { get; private set; }
+
         /// <summary>Ordered bridge operation attempts ("GetStatus", "ReadTags", "CaptureRuntimeScreenshot"), including failed ones.</summary>
         public List<string> CallLog { get; }
 
@@ -117,6 +129,16 @@ namespace CitechMcp.Tests.Fakes
         public int CallCicodeCallCount
         {
             get { return CallLog.FindAll(entry => entry == "CallCicode").Count; }
+        }
+
+        public int StartRuntimeCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "StartRuntime").Count; }
+        }
+
+        public int StopRuntimeCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "StopRuntime").Count; }
         }
 
         public RuntimeStatusSnapshot GetStatus()
@@ -248,6 +270,59 @@ namespace CitechMcp.Tests.Fakes
             }
 
             return RuntimeCicodeCallResult.Ok(expression, CicodeReturnValue, CicodeResult ?? string.Empty);
+        }
+
+        public RuntimeStartResult StartRuntime(RuntimeStartRequest request)
+        {
+            Record("StartRuntime");
+            LastStartRequest = request;
+
+            if (LoadFailure != null)
+            {
+                throw LoadFailure;
+            }
+
+            if (StartResultToReturn != null)
+            {
+                return StartResultToReturn;
+            }
+
+            return new RuntimeStartResult
+            {
+                Outcome = RuntimeStartOutcome.Started,
+                ProjectName = request != null ? request.ProjectName : null,
+                ProjectDirectory = request != null ? request.ProjectDirectory : null,
+                IniSwitched = false,
+                Backups = new List<string>(),
+                Pids = new List<int>(),
+                ObservedProcesses = new List<RuntimeServerProcess>(),
+                Blockers = new List<string>()
+            };
+        }
+
+        public RuntimeStopResult StopRuntime(string projectName)
+        {
+            Record("StopRuntime");
+            LastStopProjectName = projectName;
+
+            if (LoadFailure != null)
+            {
+                throw LoadFailure;
+            }
+
+            if (StopResultToReturn != null)
+            {
+                return StopResultToReturn;
+            }
+
+            return new RuntimeStopResult
+            {
+                Outcome = RuntimeStopOutcome.Stopped,
+                ProjectName = projectName,
+                OwnedProjectName = projectName,
+                Pids = new List<int>(),
+                ObservedProcesses = new List<RuntimeServerProcess>()
+            };
         }
 
         /// <summary>Production-adapter connect mapping, shared by every fake operation (frozen #29 shapes).</summary>

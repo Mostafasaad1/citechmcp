@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Seams;
@@ -60,6 +61,20 @@ namespace CitechMcp.Core.Runtime
     /// (<c>success:false</c> on an ok result), Win32 transport /
     /// not-running / load failures are whole-call errors mirroring the
     /// read lane.</item>
+    /// <item>Lifecycle (ticket #31, spec stories 20/21): <c>runtime_start</c>
+    /// and <c>runtime_stop</c> are <b>not</b> behind the Runtime Write Gate
+    /// (ADR 0012 scopes that gate to write/Cicode only). Start resolves the
+    /// Project (else <c>not_found</c>) and delegates ini preflight/switch,
+    /// the documented <c>Citect32.exe -i"&lt;ini&gt;"</c> launch form (ADR 0016
+    /// Lane C: no documented Project switch exists), polling, and session
+    /// ownership to the bridge; this service owns only argument validation
+    /// and the frozen wire mapping of the outcome DTOs (already-running,
+    /// preflight blocker, ini-switch failure, launch failure, not-owned,
+    /// not-running, and Project mismatch are all
+    /// <c>validation_failed</c> with frozen <c>reason</c> details, except
+    /// Project-not-found which is <c>not_found</c>). Stop terminates only
+    /// PIDs this server session started and refuses a user-launched
+    /// Runtime with an actionable manual-stop message.</item>
     /// </list>
     /// <c>project_name</c> on read/screenshot/write/call is accepted for
     /// symmetry only: when provided it must be a single path segment;
@@ -77,6 +92,27 @@ namespace CitechMcp.Core.Runtime
 
         /// <summary>Frozen <c>reason</c> detail for mid-call Win32 transport failures on gated calls (ticket #30).</summary>
         public const string ReasonCtapiTransportFailed = "ctapi_transport_failed";
+
+        /// <summary>Frozen <c>reason</c> detail for <c>runtime_start</c> refusals when a Runtime is already running (ticket #31).</summary>
+        public const string ReasonRuntimeAlreadyRunning = "runtime_already_running";
+
+        /// <summary>Frozen <c>reason</c> detail for <c>runtime_start</c> read-only preflight blockers (ticket #31).</summary>
+        public const string ReasonRuntimePreflightFailed = "runtime_preflight_failed";
+
+        /// <summary>Frozen <c>reason</c> detail for <c>runtime_start</c> ini-switch failures after backup (ticket #31).</summary>
+        public const string ReasonRuntimeIniSwitchFailed = "runtime_ini_switch_failed";
+
+        /// <summary>Frozen <c>reason</c> detail for <c>runtime_start</c> launch attempts that produced no connectable Runtime (ticket #31).</summary>
+        public const string ReasonRuntimeStartFailed = "runtime_start_failed";
+
+        /// <summary>Frozen <c>reason</c> detail for <c>runtime_stop</c> refusals on a Runtime this session did not start (ticket #31).</summary>
+        public const string ReasonRuntimeNotOwned = "runtime_not_owned";
+
+        /// <summary>Frozen <c>reason</c> detail for <c>runtime_stop</c> failures to terminate an owned Runtime (ticket #31).</summary>
+        public const string ReasonRuntimeStopFailed = "runtime_stop_failed";
+
+        /// <summary>Frozen <c>reason</c> detail for <c>runtime_stop</c> Project mismatches against the owned session (ticket #31).</summary>
+        public const string ReasonRuntimeProjectMismatch = "runtime_project_mismatch";
 
         /// <summary>The startup flag that opens the <b>Runtime Write Gate</b> (named in every refusal).</summary>
         public const string AllowRuntimeWritesFlag = "--allow-runtime-writes";
@@ -517,6 +553,423 @@ namespace CitechMcp.Core.Runtime
                 { "capture_source", string.IsNullOrEmpty(captureSource) ? PreviewCaptureSources.RuntimeWindow : captureSource }
             };
             return ToolResult.Success(data, new List<string>(), imageBytes, sniffedMime);
+        }
+
+        // ------------------------------------------------------------------
+        // runtime_start / runtime_stop (stories 20/21, ticket #31)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Starts the **Runtime** for a compiled **Project** through the
+        /// bridge. Argument problems (missing/non-segment
+        /// <c>project_name</c>, non-boolean <c>switch_active_project</c>)
+        /// and an unregistered/missing Project (<c>not_found</c>) fail
+        /// before bridge contact. The bridge owns the read-only ini
+        /// preflight (never synthesizing Computer Setup), the
+        /// backup-first <c>[CtEdit]RUN</c> switch on explicit opt-in, the
+        /// documented <c>Citect32.exe -i"&lt;ini&gt;"</c> launch attempt
+        /// (ADR 0016 Lane C: no documented Project switch exists), the
+        /// bounded poll, and session ownership; this method maps the
+        /// outcome DTO to the frozen wire shapes. NOT behind the Runtime
+        /// Write Gate (ADR 0012 scopes that gate to write/Cicode only).
+        /// </summary>
+        public ToolResult RuntimeStart(IReadOnlyDictionary<string, object> arguments)
+        {
+            string projectName = ReadRequiredProjectName(arguments);
+            bool switchActiveProject = TopologyToolArguments.GetBool(arguments, "switch_active_project", false);
+            string projectDirectory = ResolveRuntimeProjectDirectoryOrThrow(projectName);
+
+            ICtApiRuntimeBridge bridge = RequireBridge();
+            RuntimeStartResult result = bridge.StartRuntime(new RuntimeStartRequest
+            {
+                ProjectName = projectName,
+                ProjectDirectory = projectDirectory,
+                SwitchActiveProject = switchActiveProject
+            });
+
+            if (result == null)
+            {
+                string message = "Runtime bridge returned no result for runtime_start.";
+                LogWarning("runtime_start failed (outcome=error): " + message);
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    message,
+                    new Dictionary<string, object> { { "project_name", projectName } });
+            }
+
+            switch (result.Outcome)
+            {
+                case RuntimeStartOutcome.Started:
+                {
+                    LogInfo("runtime_start executed: Project '" + projectName + "' started (pids="
+                        + string.Join(",", PidsOf(result.Pids)) + ", ini_switched=" + result.IniSwitched + ").");
+                    var started = new Dictionary<string, object>
+                    {
+                        { "started", true },
+                        { "project_name", projectName },
+                        { "project_directory", result.ProjectDirectory ?? projectDirectory },
+                        { "pids", new List<int>(PidsOf(result.Pids)) },
+                        { "ini_switched", result.IniSwitched },
+                        { "backups", new List<string>(StringsOf(result.Backups)) },
+                        { "ini_path", result.IniPath },
+                        { "attempted_form", result.AttemptedForm },
+                        { "launched_pid", result.LaunchedPid.HasValue ? (object)result.LaunchedPid.Value : null }
+                    };
+                    return ToolResult.Success(started);
+                }
+
+                case RuntimeStartOutcome.AlreadyRunning:
+                {
+                    var details = new Dictionary<string, object>
+                    {
+                        { "reason", ReasonRuntimeAlreadyRunning },
+                        { "project_name", projectName },
+                        { "pids", new List<int>(PidsOf(result.Pids)) },
+                        { "observed_processes", ServersWire(result.ObservedProcesses) },
+                        { "ini_switched", result.IniSwitched },
+                        { "backups", new List<string>(StringsOf(result.Backups)) }
+                    };
+                    string message = "A Citect Runtime is already running (pids: "
+                        + string.Join(", ", PidsOf(result.Pids))
+                        + "); runtime_start refuses to launch a second Runtime. Stop the running Runtime first "
+                        + "(runtime_stop stops only a Runtime this server session started; a manually started "
+                        + "Runtime must be stopped by the user via Citect Studio/RuntimeManager).";
+                    LogWarning("runtime_start refused (reason=" + ReasonRuntimeAlreadyRunning
+                        + ") for Project '" + projectName + "'.");
+                    throw new ToolException(ToolErrorCode.ValidationFailed, message, details);
+                }
+
+                case RuntimeStartOutcome.ProjectNotFound:
+                {
+                    var details = new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "project_directory", result.ProjectDirectory ?? projectDirectory }
+                    };
+                    LogWarning("runtime_start refused (outcome=not_found) for Project '" + projectName + "'.");
+                    throw new ToolException(
+                        ToolErrorCode.NotFound,
+                        "Project '" + projectName + "' was not found.",
+                        details);
+                }
+
+                case RuntimeStartOutcome.PreflightFailed:
+                {
+                    var details = StartFailureDetails(result, projectName, projectDirectory);
+                    details["reason"] = ReasonRuntimePreflightFailed;
+                    details["blockers"] = new List<string>(StringsOf(result.Blockers));
+                    string message = "Runtime start preflight failed for Project '" + projectName + "' (blockers: "
+                        + string.Join(", ", StringsOf(result.Blockers))
+                        + "). No citect.ini keys were modified and no Runtime was launched. Prepare the Project "
+                        + "(compile it and select it as the active/run Project in Citect Studio), or retry with "
+                        + "switch_active_project:true to point [CtEdit]RUN at this Project (a citect.ini Snapshot "
+                        + "Backup is taken first); launch via Citect Studio Run once setup is complete.";
+                    LogWarning("runtime_start refused (reason=" + ReasonRuntimePreflightFailed + ", blockers="
+                        + string.Join(",", StringsOf(result.Blockers)) + ") for Project '" + projectName + "'.");
+                    throw new ToolException(ToolErrorCode.ValidationFailed, message, details);
+                }
+
+                case RuntimeStartOutcome.IniSwitchFailed:
+                {
+                    var details = StartFailureDetails(result, projectName, projectDirectory);
+                    details["reason"] = ReasonRuntimeIniSwitchFailed;
+                    details["ini_restored"] = result.IniRestored;
+                    string message = "Switching the active Project in citect.ini failed for Project '" + projectName
+                        + "' (last_error: " + (result.LastError ?? "(none)")
+                        + "). No Runtime was launched. The ini Snapshot Backup taken before the attempt is listed "
+                        + "in details (backups); the original ini bytes were "
+                        + (result.IniRestored ? "restored." : "NOT confirmed restored — restore citect.ini from the listed backup before retrying.");
+                    LogWarning("runtime_start failed (reason=" + ReasonRuntimeIniSwitchFailed
+                        + ", ini_restored=" + result.IniRestored + ") for Project '" + projectName + "': "
+                        + (result.LastError ?? string.Empty));
+                    throw new ToolException(ToolErrorCode.ValidationFailed, message, details);
+                }
+
+                case RuntimeStartOutcome.LaunchFailed:
+                default:
+                {
+                    var details = StartFailureDetails(result, projectName, projectDirectory);
+                    details["reason"] = ReasonRuntimeStartFailed;
+                    string pidFact = result.LaunchedPid.HasValue
+                        ? "The launched process pid " + result.LaunchedPid.Value
+                            + " is recorded in details; while any session processes linger they are owned by "
+                            + "this server session and can be terminated with runtime_stop."
+                        : "No launched process was recorded.";
+                    string message = "Runtime start failed for Project '" + projectName
+                        + "': the attempted launch form '" + (result.AttemptedForm ?? "(none)")
+                        + "' did not reach a connectable Runtime"
+                        + (string.IsNullOrEmpty(result.LastError) ? "." : " (" + result.LastError + ").")
+                        + " There is no documented CLI that starts Runtime for a named Project (ADR 0016): "
+                        + "prepare/compile the Project and launch it via Citect Studio Run (select the Project "
+                        + "as active, then Run). "
+                        + (result.IniSwitched
+                            ? "This call did switch [CtEdit]RUN to this Project (see ini_switched/backups in details); that switch is left in place. "
+                            : string.Empty)
+                        + pidFact;
+                    LogWarning("runtime_start failed (reason=" + ReasonRuntimeStartFailed
+                        + ", ini_switched=" + result.IniSwitched + ") for Project '" + projectName + "': "
+                        + (result.LastError ?? string.Empty));
+                    throw new ToolException(ToolErrorCode.ValidationFailed, message, details);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Stops only the **Runtime** this server session started
+        /// (bridge-tracked ownership, ticket #31). A running but
+        /// not-owned Runtime is refused with <c>runtime_not_owned</c> and
+        /// an actionable manual-stop message — never terminated; nothing
+        /// running is <c>runtime_not_running</c>; a Project mismatch
+        /// against the owned session is <c>runtime_project_mismatch</c>.
+        /// NOT behind the Runtime Write Gate.
+        /// </summary>
+        public ToolResult RuntimeStop(IReadOnlyDictionary<string, object> arguments)
+        {
+            string projectName = ReadOptionalProjectName(arguments);
+
+            ICtApiRuntimeBridge bridge = RequireBridge();
+            RuntimeStopResult result = bridge.StopRuntime(projectName);
+
+            if (result == null)
+            {
+                string message = "Runtime bridge returned no result for runtime_stop.";
+                LogWarning("runtime_stop failed (outcome=error): " + message);
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    message,
+                    new Dictionary<string, object> { { "project_name", projectName } });
+            }
+
+            switch (result.Outcome)
+            {
+                case RuntimeStopOutcome.Stopped:
+                {
+                    LogInfo("runtime_stop executed: owned Runtime stopped (project='"
+                        + (result.OwnedProjectName ?? projectName) + "', pids="
+                        + string.Join(",", PidsOf(result.Pids)) + ").");
+                    var data = new Dictionary<string, object>
+                    {
+                        { "stopped", true },
+                        { "project_name", result.OwnedProjectName ?? projectName },
+                        { "pids", new List<int>(PidsOf(result.Pids)) }
+                    };
+                    return ToolResult.Success(data);
+                }
+
+                case RuntimeStopOutcome.NotRunning:
+                {
+                    string message = "No Citect Runtime is running "
+                        + (projectName != null ? "for Project '" + projectName + "' " : string.Empty)
+                        + "and this server session owns none; runtime_stop has nothing to stop.";
+                    LogWarning("runtime_stop refused (reason=" + ReasonRuntimeNotRunning
+                        + ", project='" + (projectName ?? "(any)") + "').");
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        message,
+                        new Dictionary<string, object>
+                        {
+                            { "reason", ReasonRuntimeNotRunning },
+                            { "project_name", projectName },
+                            { "pids", new List<int>(PidsOf(result.Pids)) },
+                            { "observed_processes", ServersWire(result.ObservedProcesses) }
+                        });
+                }
+
+                case RuntimeStopOutcome.NotOwned:
+                {
+                    string message = "A Citect Runtime is running but this server session did not start it, "
+                        + "so runtime_stop refuses to terminate it. Stop manually started Runtimes yourself "
+                        + "(Citect Studio stop / RuntimeManager); this server only stops a Runtime it started "
+                        + "via runtime_start in this session.";
+                    LogWarning("runtime_stop refused (reason=" + ReasonRuntimeNotOwned
+                        + ", project='" + (projectName ?? "(any)") + "').");
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        message,
+                        new Dictionary<string, object>
+                        {
+                            { "reason", ReasonRuntimeNotOwned },
+                            { "project_name", projectName },
+                            { "pids", new List<int>(PidsOf(result.Pids)) },
+                            { "observed_processes", ServersWire(result.ObservedProcesses) }
+                        });
+                }
+
+                case RuntimeStopOutcome.ProjectMismatch:
+                {
+                    string message = "runtime_stop requested Project '" + (projectName ?? "(none)")
+                        + "' but this server session owns the Runtime for Project '"
+                        + (result.OwnedProjectName ?? "(unknown)")
+                        + "'; refusing to stop a different Project's Runtime. Call runtime_stop without "
+                        + "project_name (or naming the owned Project) to stop the owned Runtime.";
+                    LogWarning("runtime_stop refused (reason=" + ReasonRuntimeProjectMismatch
+                        + ", requested='" + (projectName ?? "(none)") + "', owned='"
+                        + (result.OwnedProjectName ?? "(unknown)") + "').");
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        message,
+                        new Dictionary<string, object>
+                        {
+                            { "reason", ReasonRuntimeProjectMismatch },
+                            { "project_name", projectName },
+                            { "owned_project_name", result.OwnedProjectName },
+                            { "pids", new List<int>(PidsOf(result.Pids)) },
+                            { "observed_processes", ServersWire(result.ObservedProcesses) }
+                        });
+                }
+
+                case RuntimeStopOutcome.StopFailed:
+                default:
+                {
+                    string message = "Failed to terminate the session-owned Runtime for Project '"
+                        + (result.OwnedProjectName ?? projectName ?? "(unknown)")
+                        + "' within the bounded waits (pids still running: "
+                        + string.Join(", ", PidsOf(result.Pids))
+                        + (string.IsNullOrEmpty(result.LastError) ? "" : "; last_error: " + result.LastError)
+                        + "). Ownership of the remaining PIDs is retained; retry runtime_stop "
+                        + "or terminate them manually (Citect Studio stop / RuntimeManager).";
+                    LogWarning("runtime_stop failed (reason=" + ReasonRuntimeStopFailed
+                        + ", project='" + (result.OwnedProjectName ?? projectName ?? "(unknown)") + "'): "
+                        + (result.LastError ?? string.Empty));
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        message,
+                        new Dictionary<string, object>
+                        {
+                            { "reason", ReasonRuntimeStopFailed },
+                            { "project_name", projectName },
+                            { "owned_project_name", result.OwnedProjectName },
+                            { "pids", new List<int>(PidsOf(result.Pids)) },
+                            { "observed_processes", ServersWire(result.ObservedProcesses) },
+                            { "last_error", result.LastError }
+                        });
+                }
+            }
+        }
+
+        private static Dictionary<string, object> StartFailureDetails(
+            RuntimeStartResult result, string projectName, string projectDirectory)
+        {
+            return new Dictionary<string, object>
+            {
+                { "project_name", projectName },
+                { "project_directory", result.ProjectDirectory ?? projectDirectory },
+                { "ini_path", result.IniPath },
+                { "ini_switched", result.IniSwitched },
+                { "backups", new List<string>(StringsOf(result.Backups)) },
+                { "attempted_form", result.AttemptedForm },
+                { "launched_pid", result.LaunchedPid.HasValue ? (object)result.LaunchedPid.Value : null },
+                { "pids", new List<int>(PidsOf(result.Pids)) },
+                { "observed_processes", ServersWire(result.ObservedProcesses) },
+                { "ini_run_value", result.IniRunValue },
+                { "ini_lastdatabase_value", result.IniLastDatabaseValue },
+                { "index_file_count", result.IndexFileCount },
+                { "database_file_count", result.DatabaseFileCount },
+                { "last_error", result.LastError }
+            };
+        }
+
+        private static List<object> ServersWire(IReadOnlyList<RuntimeServerProcess> servers)
+        {
+            var wire = new List<object>();
+            if (servers != null)
+            {
+                foreach (RuntimeServerProcess server in servers)
+                {
+                    if (server == null)
+                    {
+                        continue;
+                    }
+
+                    wire.Add(new Dictionary<string, object>
+                    {
+                        { "process_name", server.ProcessName },
+                        { "pid", server.ProcessId },
+                        { "window_title", server.WindowTitle }
+                    });
+                }
+            }
+
+            return wire;
+        }
+
+        private static List<int> PidsOf(IReadOnlyList<int> pids)
+        {
+            return pids == null ? new List<int>() : new List<int>(pids);
+        }
+
+        private static List<string> StringsOf(IReadOnlyList<string> values)
+        {
+            return values == null ? new List<string>() : new List<string>(values);
+        }
+
+        private string ResolveRuntimeProjectDirectoryOrThrow(string projectName)
+        {
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Runtime lifecycle tools require a host environment, which is not configured.");
+            }
+
+            string directory = _context.HostEnvironment.ResolveProjectDirectory(projectName);
+            if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
+            {
+                return directory;
+            }
+
+            string userRoot = null;
+            try
+            {
+                ResolvedPath resolvedUserRoot = _context.HostEnvironment.ResolveUserRootPath();
+                if (resolvedUserRoot != null)
+                {
+                    userRoot = resolvedUserRoot.Path;
+                }
+            }
+            catch (Exception)
+            {
+                // Fall through to the plain user-root read below.
+            }
+
+            if (string.IsNullOrWhiteSpace(userRoot))
+            {
+                userRoot = _context.HostEnvironment.ResolveUserRoot();
+            }
+
+            if (!string.IsNullOrWhiteSpace(userRoot))
+            {
+                string candidate = Path.Combine(userRoot, projectName);
+                if (Directory.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            throw new ToolException(
+                ToolErrorCode.NotFound,
+                "Project '" + projectName + "' was not found.",
+                new Dictionary<string, object> { { "project_name", projectName } });
+        }
+
+        private static string ReadRequiredProjectName(IReadOnlyDictionary<string, object> arguments)
+        {
+            string projectName = ReadOptionalProjectName(arguments);
+            if (projectName == null)
+            {
+                string message = "Argument 'project_name' is required and must be a single Project name without path separators.";
+                throw TopologyToolArguments.Validation(
+                    message,
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name_required", true },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(message, "project_name"))
+                        }
+                    }));
+            }
+
+            return projectName;
         }
 
         // ------------------------------------------------------------------

@@ -59,7 +59,7 @@ namespace CitechMcp.Server.Runtime
     /// the same transport failure without further native calls.
     /// <see cref="GetStatus"/> never throws.
     /// </summary>
-    internal sealed class CtApiRuntimeAdapter : ICtApiRuntimeBridge, IDisposable
+    internal sealed partial class CtApiRuntimeAdapter : ICtApiRuntimeBridge, IDisposable
     {
         private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
         private const double TagSecondsPerTag = 15.0;
@@ -83,6 +83,13 @@ namespace CitechMcp.Server.Runtime
         {
         }
 
+        public CtApiRuntimeAdapter(
+            ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger, bool runtimeWritesAllowed,
+            RuntimeLifecycleOptions lifecycle)
+            : this(hostEnvironment, logger, new NativeCtApi(hostEnvironment), null, null, null, runtimeWritesAllowed, lifecycle)
+        {
+        }
+
         internal CtApiRuntimeAdapter(
             ICitectHostEnvironment hostEnvironment,
             ICitechMcpLogger logger,
@@ -90,7 +97,8 @@ namespace CitechMcp.Server.Runtime
             Func<string, PreviewCapture> captureScreenshot,
             Func<IReadOnlyList<RuntimeServerProcess>> processProbe,
             MtaWorkerQueue queue,
-            bool runtimeWritesAllowed = false)
+            bool runtimeWritesAllowed = false,
+            RuntimeLifecycleOptions lifecycle = null)
         {
             _logger = logger;
             _native = nativeApi ?? throw new ArgumentNullException(nameof(nativeApi));
@@ -98,6 +106,24 @@ namespace CitechMcp.Server.Runtime
             _processProbe = processProbe ?? DefaultProcessProbe;
             _queue = queue ?? new MtaWorkerQueue();
             _runtimeWritesAllowed = runtimeWritesAllowed;
+
+            // Ticket #31 lifecycle lane: production defaults unless the
+            // caller injected fakes/options (tests). Session ownership
+            // state starts empty (fail-closed: this session owns nothing
+            // until its own runtime_start records launched PIDs).
+            _hostEnvironment = hostEnvironment;
+            RuntimeLifecycleOptions lifecycleOptions = lifecycle ?? new RuntimeLifecycleOptions();
+            _processRunner = lifecycleOptions.ProcessRunner ?? new SystemRuntimeProcessRunner();
+            _iniStore = lifecycleOptions.IniStore
+                ?? new FileRuntimeIniStore(delegate { return ResolveDefaultIniPath(hostEnvironment); });
+            _backupsRootProvider = lifecycleOptions.BackupsRootProvider ?? DefaultBackupsRoot;
+            _citect32ExePathProvider = lifecycleOptions.Citect32ExePathProvider
+                ?? delegate { return ResolveDefaultCitect32ExePath(hostEnvironment); };
+            _startPollTimeout = lifecycleOptions.StartPollTimeout;
+            _startPollInterval = lifecycleOptions.StartPollInterval;
+            _stopGracefulTimeout = lifecycleOptions.StopGracefulTimeout;
+            _stopForceTimeout = lifecycleOptions.StopForceTimeout;
+            _stopPollInterval = lifecycleOptions.StopPollInterval;
         }
 
         /// <summary>
