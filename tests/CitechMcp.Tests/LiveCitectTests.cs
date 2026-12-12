@@ -391,8 +391,9 @@ namespace CitechMcp.Tests
             // V2 Runtime lifecycle tools (ticket #31) plus the 3 additive
             // V3 Project Parameter tools (ticket #36) plus the V3
             // cached search tool (ticket #39) plus the additive V3
-            // list_starter_styles tool (ticket #38).
-            Assert.Equal(54, registry.Definitions.Count);
+            // list_starter_styles tool (ticket #38) plus the additive V3
+            // configure_computer_setup tool (ticket #40).
+            Assert.Equal(55, registry.Definitions.Count);
             string[] names = registry.Definitions.Select(d => d.Name).ToArray();
             Assert.Contains("diagnose_environment", names);
             Assert.Contains("create_project", names);
@@ -435,6 +436,7 @@ namespace CitechMcp.Tests
             Assert.Contains("runtime_call_cicode", names);
             Assert.Contains("runtime_start", names);
             Assert.Contains("runtime_stop", names);
+            Assert.Contains("configure_computer_setup", names);
         }
 
         [Fact]

@@ -262,6 +262,57 @@ namespace CitechMcp.Core.Parameters
             return row;
         }
 
+        /// <summary>
+        /// Resolves one Project Parameter across the own Project then its
+        /// recursive Include chain (DFS, own first; the first live
+        /// case-insensitive <c>(SECTION, NAME)</c> row wins, blank values
+        /// included, and the resolved value is trimmed). Missing or
+        /// unreadable param tables — including a missing own table —
+        /// resolve to false rather than throwing, so auxiliary derivations
+        /// (ticket #40 <c>StartupCode</c> / <c>[Page]Startup</c> precedence)
+        /// can never block their caller.
+        /// </summary>
+        public bool TryResolveParameterValue(string projectName, string section, string name, out string value)
+        {
+            value = null;
+            ChainResult chain = BuildChain(projectName);
+            try
+            {
+                LoadOwnParamTable(chain.Own);
+            }
+            catch (ToolException)
+            {
+                // Lenient by contract: a missing/invalid own param table
+                // resolves as absent; Include tables still load below.
+            }
+
+            LoadChainParamTables(chain);
+            foreach (ChainProject project in chain.Projects)
+            {
+                if (project.ParamTable == null)
+                {
+                    continue;
+                }
+
+                foreach (DbfRecord record in project.ParamTable.Table.Records)
+                {
+                    if (record.IsDeleted)
+                    {
+                        continue;
+                    }
+
+                    if (ValuesEqual(FieldString(record.Values, "SECTION"), section)
+                        && ValuesEqual(FieldString(record.Values, "NAME"), name))
+                    {
+                        value = FieldString(record.Values, "DATA");
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
         // ------------------------------------------------------------------
         // bulk_upsert_parameters
         // ------------------------------------------------------------------
