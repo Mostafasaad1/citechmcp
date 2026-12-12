@@ -55,36 +55,6 @@ namespace CitechMcp.Core.Build
             public List<string> RebuildWarnings = new List<string>();
         }
 
-        /// <summary>
-        /// DBF stem (lower-case) to vendor ReIndex key column (ADR 0011).
-        /// Derived from the frozen <see cref="DomainTableCatalog"/>
-        /// identity contracts (NAME where the identity contains it —
-        /// composite SERVER+NAME tables index on NAME; single-server
-        /// projects are unaffected) plus PAGES (identity NAME per the
-        /// graphics library service). Tables absent here are never
-        /// rebuild candidates.
-        /// </summary>
-        private static readonly Dictionary<string, string> IndexKeyColumns = BuildIndexKeyColumns();
-
-        private static Dictionary<string, string> BuildIndexKeyColumns()
-        {
-            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (DomainTableDefinition definition in DomainTableCatalog.All)
-            {
-                string column = definition.IdentityKeyFields.Contains("NAME")
-                    ? "NAME"
-                    : definition.IdentityKeyFields[0];
-                map[definition.DbfFileStem] = column;
-            }
-
-            map["pages"] = "NAME";
-            // Phase N live probe: vendor ReIndex rejects EQUIP on its
-            // logical identity NAME (exit 9) and accepts CLUSTER
-            // (exit 0, index created) — the vendor DbaIndexManager key
-            // for EQUIP is CLUSTER, not our NAME identity contract.
-            map["equip"] = "CLUSTER";
-            return map;
-        }
 
         // ------------------------------------------------------------------
         // pack_project (native DBF compaction — no COM required)
@@ -387,7 +357,7 @@ namespace CitechMcp.Core.Build
 
                 bool needsIndex = rewrittenStems.Contains(stem) || !existingNdxStems.Contains(stem);
                 string keyColumn;
-                if (!needsIndex || !IndexKeyColumns.TryGetValue(stem, out keyColumn))
+                if (!needsIndex || !ProjectIndexHelper.TryGetKeyColumn(stem, out keyColumn))
                 {
                     continue;
                 }

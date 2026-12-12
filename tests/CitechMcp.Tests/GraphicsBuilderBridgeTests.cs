@@ -39,7 +39,10 @@ namespace CitechMcp.Tests
                 null,
                 pageTimeout,
                 null,
-                null);
+                null,
+                null,
+                null,
+                TimeSpan.Zero);
         }
 
         [Fact]

@@ -1,0 +1,104 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using CitechMcp.Core.Tools;
+using CitechMcp.Core.Topology;
+
+namespace CitechMcp.Core.Build
+{
+    /// <summary>
+    /// Shared mapping of Citect DBF file stems to vendor <c>ReIndex.exe</c>
+    /// key columns (ADR 0011) plus the write-through helper that rebuilds a
+    /// table's <c>.ndx</c> immediately after an atomic DBF write while
+    /// Studio is guaranteed closed (Studio Lockout). Keeping indexes fresh
+    /// on write eliminates <c>F4019</c> compile failures and avoids the
+    /// post-graphics <c>pack_project</c> Studio Lockout deadlock.
+    /// </summary>
+    internal static class ProjectIndexHelper
+    {
+        private static readonly Dictionary<string, string> IndexKeyColumns = BuildIndexKeyColumns();
+
+        private static Dictionary<string, string> BuildIndexKeyColumns()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DomainTableDefinition definition in DomainTableCatalog.All)
+            {
+                string column = definition.IdentityKeyFields.Contains("NAME")
+                    ? "NAME"
+                    : definition.IdentityKeyFields[0];
+                map[definition.DbfFileStem] = column;
+            }
+
+            map["pages"] = "NAME";
+            // Phase N live probe: vendor ReIndex rejects EQUIP on its
+            // logical identity NAME (exit 9) and accepts CLUSTER
+            // (exit 0, index created) — the vendor DbaIndexManager key
+            // for EQUIP is CLUSTER, not our NAME identity contract.
+            map["equip"] = "CLUSTER";
+            return map;
+        }
+
+        public static bool TryGetKeyColumn(string stem, out string keyColumn)
+        {
+            keyColumn = null;
+            if (string.IsNullOrWhiteSpace(stem))
+            {
+                return false;
+            }
+
+            return IndexKeyColumns.TryGetValue(stem, out keyColumn);
+        }
+
+        /// <summary>
+        /// Immediately rebuilds the sibling <c>.ndx</c> for a just-written
+        /// known-key DBF table when <see cref="ToolContext.IndexRebuilder"/>
+        /// is wired (production composition). When no rebuilder is wired
+        /// (offline unit tests) or the table stem is not a known project
+        /// table (e.g. <c>MASTER.DBF</c>), this is a no-op. Failures are
+        /// logged as warnings and never roll back the committed DBF write.
+        /// </summary>
+        public static void TryRebuildAfterWrite(ToolContext context, string directory, string actualFileName)
+        {
+            if (context == null || context.IndexRebuilder == null)
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(directory) || string.IsNullOrWhiteSpace(actualFileName))
+            {
+                return;
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(actualFileName);
+            string keyColumn;
+            if (!TryGetKeyColumn(stem, out keyColumn))
+            {
+                return;
+            }
+
+            try
+            {
+                IndexRebuildResult result = context.IndexRebuilder.RebuildIndexes(
+                    directory,
+                    new[] { new IndexRebuildRequest(actualFileName, keyColumn) });
+                if (result != null && result.Failures != null && result.Failures.Count > 0 && context.Logger != null)
+                {
+                    foreach (IndexRebuildFailure failure in result.Failures)
+                    {
+                        context.Logger.Warning(
+                            "Post-write index rebuild failed for '" + failure.DbfFileName + "': " + failure.Reason);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (context.Logger != null)
+                {
+                    context.Logger.Warning(
+                        "Post-write index rebuild threw for '" + actualFileName + "': " + ex.Message);
+                }
+            }
+        }
+    }
+}

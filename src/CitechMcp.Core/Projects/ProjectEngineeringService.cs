@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using CitechMcp.Core.Backups;
+using CitechMcp.Core.Build;
 using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Seams;
@@ -2039,7 +2040,7 @@ namespace CitechMcp.Core.Projects
             }
         }
 
-        private static void DeleteStaleIndex(string directory, string actualFileName)
+        private void DeleteStaleIndex(string directory, string actualFileName)
         {
             if (!Directory.Exists(directory))
             {
@@ -2055,6 +2056,8 @@ namespace CitechMcp.Core.Projects
                     File.Delete(file);
                 }
             }
+
+            ProjectIndexHelper.TryRebuildAfterWrite(_context, directory, actualFileName);
         }
 
         // ------------------------------------------------------------------

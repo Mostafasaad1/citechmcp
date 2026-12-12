@@ -7,6 +7,8 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
 using CitechMcp.Core.Build;
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Projects;
@@ -65,6 +67,9 @@ namespace CitechMcp.Server.GraphicsBuilder
 
         /// <summary>Timeout for preview capture (page open + thumbnail render/clipboard round-trip).</summary>
         public const int PreviewTimeoutSeconds = 60;
+
+        /// <summary>Maximum time to wait for a freshly launched Builder instance to settle ProjectSelect.</summary>
+        public const int ProjectSelectSettleTimeoutSeconds = 15;
 
         /// <summary>Requested pixel size for the <c>PageThumbnailToClipboard</c> lane (<c>nSize</c>, Extensibility help).</summary>
         private const short ClipboardThumbnailSizePixels = 512;
@@ -152,6 +157,8 @@ namespace CitechMcp.Server.GraphicsBuilder
         private readonly TimeSpan _probeTimeout;
         private readonly TimeSpan _compileTimeout;
         private readonly TimeSpan _previewTimeout;
+        private readonly TimeSpan _projectSelectSettleTimeout;
+        private readonly int _projectSelectPollIntervalMs;
         private readonly Func<byte[]> _clipboardReader;
 
         private readonly object _stateGate = new object();
@@ -192,7 +199,9 @@ namespace CitechMcp.Server.GraphicsBuilder
             TimeSpan? probeTimeout,
             TimeSpan? compileTimeout,
             TimeSpan? previewTimeout = null,
-            Func<byte[]> clipboardReader = null)
+            Func<byte[]> clipboardReader = null,
+            TimeSpan? projectSelectSettleTimeout = null,
+            int projectSelectPollIntervalMs = 250)
         {
             _host = host ?? throw new ArgumentNullException("host");
             _logger = logger;
@@ -205,6 +214,8 @@ namespace CitechMcp.Server.GraphicsBuilder
             _probeTimeout = probeTimeout ?? TimeSpan.FromSeconds(ProbeTimeoutSeconds);
             _compileTimeout = compileTimeout ?? TimeSpan.FromSeconds(CompileTimeoutSeconds);
             _previewTimeout = previewTimeout ?? TimeSpan.FromSeconds(PreviewTimeoutSeconds);
+            _projectSelectSettleTimeout = projectSelectSettleTimeout ?? TimeSpan.FromSeconds(ProjectSelectSettleTimeoutSeconds);
+            _projectSelectPollIntervalMs = projectSelectPollIntervalMs > 0 ? projectSelectPollIntervalMs : 1;
             _clipboardReader = clipboardReader ?? delegate { return ClipboardImageReader.ReadDibAsBmp(); };
             _watchdog.EnsurePolling();
         }
@@ -1146,9 +1157,26 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 string expression = Convert.ToString(value, CultureInfo.InvariantCulture);
                 short displayType = DisplayTypeFromBag(properties);
-                InvokeOnSta(
-                    MemberPropertiesDisplayValuePut,
-                    displayType, expression, string.Empty, string.Empty, string.Empty, string.Empty);
+                try
+                {
+                    InvokeOnSta(
+                        MemberPropertiesDisplayValuePut,
+                        displayType, expression, string.Empty, string.Empty, string.Empty, string.Empty);
+                }
+                catch (ComInvocationException ex)
+                {
+                    string objectClass = SafeReadClassOnSta();
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "Object (class '" + (objectClass ?? "unknown") + "') rejected 'display_value': Citect Graphics Builder only supports 'display_value' on Text/Number objects ('text' or 'number_display' primitives). Use 'fill_color', 'visibility', or 'touch_cicode' on shapes and buttons.",
+                        new Dictionary<string, object>
+                        {
+                            { "property", "display_value" },
+                            { "object_class", objectClass },
+                            { "expression", expression },
+                            { "hresult", "0x" + ex.HResultCode.ToString("X8") }
+                        });
+                }
             }
 
             if (properties.TryGetValue("touch_cicode", out value) && value != null)
@@ -1204,6 +1232,18 @@ namespace CitechMcp.Server.GraphicsBuilder
         private string ReadClassOnSta()
         {
             return InvokeOnSta(MemberAttributeClass).ReturnValue as string;
+        }
+
+        private string SafeReadClassOnSta()
+        {
+            try
+            {
+                return ReadClassOnSta();
+            }
+            catch (ComInvocationException)
+            {
+                return null;
+            }
         }
 
         private void PropertyPutOnSta(string member, object value)
@@ -1568,14 +1608,55 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 // We launched this instance ourselves, so selecting the
                 // target Project is safe (no user session to disturb).
+                // On cold start, CtDraw32 opens LASTDATABASE first and
+                // settles ProjectSelect asynchronously; poll briefly
+                // before declaring a mismatch so callers never need
+                // ad-hoc external retry loops.
                 InvokeOnSta(MemberProjectSelect, projectName);
-                _launchSelectDone = true;
                 selected = ReadSelectedProjectOnSta();
                 if (SelectedMatchesProject(selected, projectName))
                 {
+                    _launchSelectDone = true;
                     TrySuppressPropertyDialogsOnSta();
                     MarkVerified(projectName, null);
                     return;
+                }
+
+                if (_projectSelectSettleTimeout > TimeSpan.Zero)
+                {
+                    DateTime started = DateTime.UtcNow;
+                    DateTime deadline = started.Add(_projectSelectSettleTimeout);
+                    DateTime lastSelectIssued = started;
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        Thread.Sleep(_projectSelectPollIntervalMs);
+                        selected = ReadSelectedProjectOnSta();
+                        if (SelectedMatchesProject(selected, projectName))
+                        {
+                            _launchSelectDone = true;
+                            TrySuppressPropertyDialogsOnSta();
+                            MarkVerified(projectName, null);
+                            return;
+                        }
+
+                        if (DateTime.UtcNow.Subtract(lastSelectIssued) >= TimeSpan.FromSeconds(2))
+                        {
+                            try
+                            {
+                                InvokeOnSta(MemberProjectSelect, projectName);
+                            }
+                            catch (ComInvocationException)
+                            {
+                                // Builder may still be initializing; keep polling until deadline.
+                            }
+
+                            lastSelectIssued = DateTime.UtcNow;
+                        }
+                    }
+                }
+                else
+                {
+                    _launchSelectDone = true;
                 }
             }
 
@@ -1756,6 +1837,141 @@ namespace CitechMcp.Server.GraphicsBuilder
                 templates.Add(name);
             }
 
+            if (templates.Count == 0)
+            {
+                // Citect 2018 R2 live evidence: LibraryFirstObject(..., Type=3)
+                // returns empty even for populated .ctt template libraries.
+                // Fall back to reading template object names directly from the
+                // .ctt file on disk so style-only create_graphics_page works.
+                templates.AddRange(DiscoverTemplatesFromCttOnDisk(project, style));
+            }
+
+            string preferred = SelectPreferredTemplate(templates);
+            if (preferred != null)
+            {
+                return preferred;
+            }
+
+            throw new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Template style '" + style + "' in Project '" + project + "' contains no templates to base a Graphics Page on (pass an explicit '<style>.<template>' such as 'tab_style_1.blank@HD1080' or omit template_name for a blank page).",
+                new Dictionary<string, object>
+                {
+                    { "project_name", project },
+                    { "template_style", style }
+                });
+        }
+
+        private static readonly Regex CttTemplateTokenRegex = new Regex(
+            @"^[A-Za-z0-9_]+@(?:HD1080|WUXGA|SXGA|XGA|WXGA|UXGA|SVGA|VGA|HD720|FHD|UHD)$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private List<string> DiscoverTemplatesFromCttOnDisk(string project, string style)
+        {
+            var results = new List<string>();
+            string directory = null;
+            try
+            {
+                directory = _host.ResolveProjectDirectory(project);
+            }
+            catch
+            {
+                return results;
+            }
+
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+            {
+                return results;
+            }
+
+            string targetName = style + ".ctt";
+            string matchedPath = null;
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(directory, "*.ctt"))
+                {
+                    if (string.Equals(Path.GetFileName(file), targetName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedPath = file;
+                        break;
+                    }
+                }
+            }
+            catch
+            {
+                return results;
+            }
+
+            if (matchedPath == null)
+            {
+                return results;
+            }
+
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(matchedPath);
+                return ExtractTemplatesFromCttBytes(bytes);
+            }
+            catch
+            {
+                return results;
+            }
+        }
+
+        /// <summary>
+        /// Extracts Citect template object names (e.g. <c>blank@HD1080</c>,
+        /// <c>normal@XGA</c>) from a binary <c>.ctt</c> template library file.
+        /// </summary>
+        internal static List<string> ExtractTemplatesFromCttBytes(byte[] bytes)
+        {
+            var templates = new List<string>();
+            if (bytes == null || bytes.Length == 0)
+            {
+                return templates;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var sb = new StringBuilder();
+            for (int i = 0; i <= bytes.Length; i++)
+            {
+                byte b = i < bytes.Length ? bytes[i] : (byte)0;
+                if (b >= 0x21 && b <= 0x7E)
+                {
+                    sb.Append((char)b);
+                }
+                else
+                {
+                    if (sb.Length >= 5 && sb.Length <= 64)
+                    {
+                        string token = sb.ToString();
+                        if (CttTemplateTokenRegex.IsMatch(token) && seen.Add(token))
+                        {
+                            templates.Add(token);
+                        }
+                    }
+
+                    sb.Clear();
+                }
+            }
+
+            return templates;
+        }
+
+        internal static string SelectPreferredTemplate(IReadOnlyList<string> templates)
+        {
+            if (templates == null || templates.Count == 0)
+            {
+                return null;
+            }
+
+            foreach (string candidate in templates)
+            {
+                if (string.Equals(candidate, "blank@HD1080", StringComparison.OrdinalIgnoreCase))
+                {
+                    return candidate;
+                }
+            }
+
             foreach (string candidate in templates)
             {
                 if (string.Equals(candidate, "blank", StringComparison.OrdinalIgnoreCase)
@@ -1765,19 +1981,15 @@ namespace CitechMcp.Server.GraphicsBuilder
                 }
             }
 
-            if (templates.Count > 0)
+            foreach (string candidate in templates)
             {
-                return templates[0];
+                if (candidate.EndsWith("@HD1080", StringComparison.OrdinalIgnoreCase))
+                {
+                    return candidate;
+                }
             }
 
-            throw new ToolException(
-                ToolErrorCode.ValidationFailed,
-                "Template style '" + style + "' in Project '" + project + "' contains no templates to base a Graphics Page on.",
-                new Dictionary<string, object>
-                {
-                    { "project_name", project },
-                    { "template_style", style }
-                });
+            return templates[0];
         }
 
         private static IEnumerable<string> LibraryStems(string directory)

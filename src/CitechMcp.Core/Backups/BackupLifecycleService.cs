@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using CitechMcp.Core.Build;
 using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Projects;
@@ -541,7 +542,7 @@ namespace CitechMcp.Core.Backups
             }
         }
 
-        private static void DeleteStaleIndex(string directory, string actualFileName)
+        private void DeleteStaleIndex(string directory, string actualFileName)
         {
             if (!Directory.Exists(directory))
             {
@@ -557,6 +558,8 @@ namespace CitechMcp.Core.Backups
                     File.Delete(file);
                 }
             }
+
+            ProjectIndexHelper.TryRebuildAfterWrite(_context, directory, actualFileName);
         }
 
         private static string FindFileCaseInsensitive(string directory, string fileName)

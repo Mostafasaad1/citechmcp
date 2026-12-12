@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using CitechMcp.Core.Backups;
+using CitechMcp.Core.Build;
 using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Seams;
@@ -3048,7 +3049,7 @@ namespace CitechMcp.Core.Topology
             }
         }
 
-        private static void DeleteStaleIndex(string projectDirectory, string actualFileName)
+        private void DeleteStaleIndex(string projectDirectory, string actualFileName)
         {
             string stem = Path.GetFileNameWithoutExtension(actualFileName);
             string expected = stem + ".ndx";
@@ -3059,6 +3060,8 @@ namespace CitechMcp.Core.Topology
                     File.Delete(file);
                 }
             }
+
+            ProjectIndexHelper.TryRebuildAfterWrite(_context, projectDirectory, actualFileName);
         }
 
         // ------------------------------------------------------------------

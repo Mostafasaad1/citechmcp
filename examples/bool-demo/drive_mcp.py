@@ -1,39 +1,32 @@
 #!/usr/bin/env python3
-"""Drive the CitechMCP server (stdio JSON-RPC) to build the BoolDemoLive project.
+"""Drive the CitechMCP server (stdio JSON-RPC) to build the BoolDemoLive project
+in a single uninterrupted MCP pass (no external shell hacks, no Studio restarts).
 
 Stdlib only: subprocess + newline-delimited JSON-RPC frames
 (initialize -> notifications/initialized -> tools/list -> tools/call).
 
-ALL Citect construction goes through MCP tools/call frames to
-src\\CitechMcp.Server\\bin\\x86\\Debug\\net48\\CitechMcp.Server.exe.
-No direct .dbf access, no COM scripting, no assembly references.
-The only local file written here is preview.png (base64 decode of the MCP
-image content block returned by preview_graphics_page) plus logs.
-
-Resumable: if BoolDemoLive already exists (previous run stopped part-way),
-DBF provisioning steps are verified via query_variable_tags and skipped when
-already present; a pre-existing graphics page skips place/bind. Fresh-run
-behavior is unchanged. Builder project-mismatch on page create is retried
-(server launches Builder and selects the project asynchronously).
-
-Modes:
-  python drive_mcp.py              full build (create..compile)
-  python drive_mcp.py packcompile  pack + compile only (for when the graphics
-                                   lanes have already run and Studio — relaunched
-                                   as a side effect of Builder attach — must be
-                                   closed first so Pack's Studio Lockout passes)
+Workflow:
+  1. diagnose_environment + list_projects
+  2. create_project (BoolDemoLive)
+  3. provision_standalone_topology (auto-reindexes written DBFs)
+  4. provision_io_device (modbus_tcp -> 127.0.0.1:1502, unit 1; auto-reindexes)
+  5. bulk_upsert_equipment (Plant -> Plant.Area1 -> Plant.Area1.Pump01; auto-reindexes)
+  6. bulk_upsert_variable_tags (Bool_PumpRun, Real_TankLevel, Real_Pressure; auto-reindexes)
+  7. create_graphics_page (style-only "tab_style_1" via .ctt fallback; cold-launch settles in-server)
+  8. mutate_graphics_page (place primitives + bind display_value/fill_color)
+  9. inspect_graphics_page + preview_graphics_page (clean base64 image block -> preview.bmp)
+ 10. compile_project (pack_first=False -> clean compile with zero F4019 & zero Studio Lockout)
 """
 import base64
 import json
 import os
 import subprocess
 import sys
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 SERVER_EXE = os.path.join(REPO, "src", "CitechMcp.Server", "bin", "x86", "Debug", "net48", "CitechMcp.Server.exe")
-PREVIEW_PNG = os.path.join(HERE, "preview.png")
+PREVIEW_BMP = os.path.join(HERE, "preview.bmp")
 STDERR_LOG = os.path.join(HERE, "server-stderr.log")
 
 CLUSTER = "Cluster1"
@@ -61,7 +54,7 @@ class McpClient:
     def recv(self):
         line = self.proc.stdout.readline()
         if not line:
-            raise RuntimeError("server closed stdout (see %s tail)" % STDERR_LOG)
+            raise RuntimeError("server closed stdout (see %s)" % STDERR_LOG)
         return json.loads(line)
 
     def request(self, method, params):
@@ -126,54 +119,6 @@ def err_code(env):
     return (env.get("error") or {}).get("code")
 
 
-def decode_preview_data(raw, envelope_data):
-    """Decode MCP image content block data to bytes.
-
-    Expected lane: base64 string. Observed lane (ModelContextProtocol.Core
-    2.4.1 stdio serialization): raw image bytes decoded as a UTF-8 string
-    (lossy: invalid sequences became U+FFFD). For that lane, invert the
-    UTF-8 decode char-by-char (valid sequences recover exactly; each U+FFFD
-    consumed exactly one original byte in this capture — verified by total
-    length arithmetic), zero-fill U+FFFD bytes, and repair only the BMP
-    width/height header fields from the envelope's own width/height when
-    they land on zero-filled bytes. Everything is logged; no pixel content
-    is invented beyond zero-fill at corrupted positions.
-    Returns (bytes, note).
-    """
-    import re
-    import struct as _struct
-    if isinstance(raw, list):
-        return bytes(raw), "json byte array (%d bytes)" % len(raw)
-    if isinstance(raw, str) and re.fullmatch(r"[A-Za-z0-9+/=]+", raw or ""):
-        b = base64.b64decode(raw)
-        return b, "base64 (%d bytes)" % len(b)
-    # Lossy UTF-8-string lane.
-    out = bytearray()
-    bad = 0
-    bad_pos = []
-    for ch in raw:
-        if ch == "\ufffd":
-            bad += 1
-            bad_pos.append(len(out))
-            out.append(0)
-        else:
-            out.extend(ch.encode("utf-8"))
-    note = ("wire data was a LOSSY UTF-8 string, not base64: recovered %d bytes, "
-            "%d corrupted bytes zero-filled at offsets %s..." % (len(out), bad, bad_pos[:20]))
-    if out[:2] == b"BM" and len(out) >= 26:
-        w, h = envelope_data.get("width"), envelope_data.get("height")
-        patched = []
-        if isinstance(w, int) and any(p in bad_pos for p in (18, 19, 20, 21)):
-            _struct.pack_into("<i", out, 18, w)
-            patched.append("width=%d @18" % w)
-        if isinstance(h, int) and any(p in bad_pos for p in (22, 23, 24, 25)):
-            _struct.pack_into("<i", out, 22, h)
-            patched.append("height=%d @22" % h)
-        if patched:
-            note += "; header repaired from envelope: " + ",".join(patched)
-    return bytes(out), note
-
-
 def main():
     if not os.path.exists(SERVER_EXE):
         print("SERVER EXE NOT FOUND: %s" % SERVER_EXE)
@@ -184,7 +129,7 @@ def main():
         init = client.request("initialize", {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "bool-demo-driver", "version": "1.0"},
+            "clientInfo": {"name": "bool-demo-driver", "version": "2.0"},
         })
         print("initialize result: %s" % json.dumps(init)[:500], flush=True)
         client.notify("notifications/initialized", {})
@@ -198,122 +143,55 @@ def main():
             log_step(label + " [" + name + "]", env.get("ok", False), brief(env))
             return env, image
 
-        # 1. Environment diagnosis (Studio Lockout state recorded; abort only
-        #    applies to a FRESH run — resume skips DBF writes when present).
-        studio_running = False
+        # 1. Environment diagnosis
         env, _ = call("step01 diagnose_environment", "diagnose_environment", {})
-        if env.get("ok"):
-            d = env.get("data", {})
-            studio_running = bool(d.get("studio_running"))
-            print("  citect_home=%s" % d.get("citect_home"), flush=True)
-            print("  user_root=%s" % d.get("user_root"), flush=True)
-            print("  studio_running=%s graphics_builder_running=%s lockout=%s version=%s"
-                  % (d.get("studio_running"), d.get("graphics_builder_running"),
-                     d.get("studio_lockout_active"), d.get("citect_version")), flush=True)
-            print("  starters=%s" % d.get("starter_projects"), flush=True)
+        studio_running = bool((env.get("data") or {}).get("studio_running")) if env.get("ok") else False
 
-        # 2. Project: BoolDemoLive; suffix only if a DIFFERENT prior BoolDemoLive*
-        #    is taken and ours is absent. Existing BoolDemoLive => resume mode.
+        # 2. Project selection (resumable if BoolDemoLive already exists)
         env, _ = call("step02 list_projects", "list_projects", {})
         project = "BoolDemoLive"
-        resume = False
-        if env.get("ok"):
-            existing = {str(p.get("name", "")).lower() for p in env.get("data", {}).get("projects", [])}
-            print("  registered projects: %s" % sorted(existing), flush=True)
-            if project.lower() in existing:
-                resume = True
-                print("  RESUME mode: BoolDemoLive already registered.", flush=True)
-            else:
-                n = 1
-                while project.lower() in existing:
-                    n += 1
-                    project = "BoolDemoLive%d" % n
-                print("  chosen project_name=%s" % project, flush=True)
-
-        mode = sys.argv[1] if len(sys.argv) > 1 else "full"
-        if mode == "packcompile":
-            # Pack + compile only (Studio must already be closed by the operator;
-            # graphics lanes relaunch Studio, which would trip Pack's lockout).
-            env, _ = call("step12 pack_project", "pack_project", {"project_name": project})
-            if not env.get("ok"):
-                print("FAILED at pack_project (code=%s)." % err_code(env))
-                return 13
-            print("  pack data: %s" % json.dumps(env.get("data", {}))[:1500], flush=True)
-            env, _ = call("step13 compile_project", "compile_project", {
-                "project_name": project, "pack_first": False})
-            if not env.get("ok"):
-                print("COMPILE TOOL ERROR (not a ran-and-failed compile). See log.")
-                return 14
-            d = env.get("data", {})
-            print("  COMPILE success=%s pack_first=%s packed=%s" % (
-                d.get("success"), d.get("pack_first"), d.get("packed")), flush=True)
-            print("  COMPILE diagnostics: %s" % json.dumps(d.get("diagnostics", []), indent=1), flush=True)
-            print("  COMPILE raw_text:\n%s" % d.get("raw_text", ""), flush=True)
-            if d.get("success"):
-                print("RESULT: COMPILE PASSED project=%s" % project, flush=True)
-                return 0
-            print("RESULT: COMPILE FAILED project=%s (diagnostics above; fix via MCP tools only)" % project, flush=True)
-            return 15
+        existing = {str(p.get("name", "")).lower() for p in (env.get("data") or {}).get("projects", [])}
+        resume = project.lower() in existing
 
         if not resume and studio_running:
-            print("ABORT: Citect Studio is running before a fresh build (Studio Lockout). "
-                  "Not killing anything; close Studio and re-run.")
+            print("ABORT: Citect Studio is running before a fresh build (Studio Lockout). Close Studio and re-run.")
             return 3
-        if resume and studio_running:
-            print("NOTE: Studio running during resume; DBF writes would lockout-fail, "
-                  "so already-provisioned steps are verified read-only and skipped.", flush=True)
 
         tags_present = False
         if resume:
-            env, _ = call("step02b query_variable_tags(precheck)", "query_variable_tags", {
+            env, _ = call("step02b query_variable_tags", "query_variable_tags", {
                 "project_name": project, "limit": 50})
             if env.get("ok"):
                 have = {t.get("name") for t in env.get("data", {}).get("tags", [])}
                 tags_present = WANT_TAGS.issubset(have)
-                print("  preexisting tags=%s want_present=%s" % (sorted(have), tags_present), flush=True)
 
         if not resume:
-            # 3. create_project (default starter)
             env, _ = call("step03 create_project", "create_project", {"project_name": project})
             if not env.get("ok"):
-                print("FAILED at create_project (see log above). Stopping.")
                 return 4
-            print("  create data: %s" % json.dumps(env.get("data", {}))[:800], flush=True)
 
         if not (resume and tags_present):
-            # 4. Standalone topology: Cluster1 / DemoComputer / localhost
             env, _ = call("step04 provision_standalone_topology", "provision_standalone_topology", {
                 "project_name": project, "cluster_name": CLUSTER,
                 "computer_name": COMPUTER, "dns_name": "localhost"})
             if not env.get("ok"):
-                print("FAILED at provision_standalone_topology. Stopping.")
                 return 5
-            print("  topology data: %s" % json.dumps(env.get("data", {}))[:800], flush=True)
 
-            # 5. Modbus TCP IO device. Port OPTIONS -I<ip> -P<port> -T (vendor TCPIP
-            #    special-opt format); unit ADDR = slave id 1.
-            env, _ = call("step05 provision_io_device(modbus_tcp)", "provision_io_device", {
+            env, _ = call("step05 provision_io_device", "provision_io_device", {
                 "project_name": project, "preset": "modbus_tcp",
                 "io_device_name": IO_DEVICE, "computer_name": COMPUTER,
                 "board_name": BOARD, "port_name": PORT,
                 "port_overrides": {"OPTIONS": "-I127.0.0.1 -P1502 -T"},
                 "unit_overrides": {"ADDR": "1"}})
             if not env.get("ok"):
-                print("FAILED at provision_io_device. Stopping.")
                 return 6
-            print("  io data: %s" % json.dumps(env.get("data", {}))[:1000], flush=True)
 
-            # 6. Equipment hierarchy Plant -> Plant.Area1 -> Plant.Area1.Pump01
             env, _ = call("step06 bulk_upsert_equipment", "bulk_upsert_equipment", {
                 "project_name": project,
                 "equipment": [{"name": n, "cluster": CLUSTER} for n in EQUIPMENT]})
             if not env.get("ok"):
-                print("FAILED at bulk_upsert_equipment. Stopping.")
                 return 7
 
-            # 7. Variable tags. MODNET (1-indexed, Bin\\MODNET_1_1.DBF templates
-            #    '0%U(1,...)' coils / '4%U(1,...)' holding; readme formats register
-            #    40001 / 40101.1): ADDR = area digit + zero-padded number.
             env, _ = call("step07 bulk_upsert_variable_tags", "bulk_upsert_variable_tags", {
                 "project_name": project,
                 "tags": [
@@ -333,76 +211,26 @@ def main():
                      "eng_units": "kPa"},
                 ]})
             if not env.get("ok"):
-                print("FAILED at bulk_upsert_variable_tags. Stopping.")
                 return 8
-            print("  tags data: %s" % json.dumps(env.get("data", {}))[:800], flush=True)
-        else:
-            log_step("step04-07 provision (resume-skip, tags verified present)", True,
-                     "topology/io-device/equipment/tags already provisioned by prior run")
 
-        # 7b. Read back tags via MCP query (verification through the protocol).
-        env, _ = call("step07b query_variable_tags", "query_variable_tags", {
-            "project_name": project, "limit": 50})
-        if env.get("ok"):
-            for t in env.get("data", {}).get("tags", []):
-                print("  TAG %s type=%s unit=%s addr=%s cluster=%s equip=%s item=%s src=%s"
-                      % (t.get("name"), t.get("type"), t.get("io_device"), t.get("address"),
-                         t.get("cluster"), t.get("equipment"), t.get("item"), t.get("source_project")), flush=True)
-
-        # 8. Graphics page from explicit template form proven live in ticket #17.
-        #    builder_project_mismatch retried (launch/select settles async).
+        # 8. Graphics page (style-only tab_style_1 resolves via .ctt fallback;
+        #    cold-launch ProjectSelect settles automatically inside the server)
         page_preexisted = False
-        created = False
-        for attempt in range(1, 9):
-            env, _ = call("step08 create_graphics_page(tab_style_1.blank@HD1080) try%d" % attempt,
-                          "create_graphics_page", {
-                              "project_name": project, "page_name": PAGE_NAME,
-                              "template_name": "tab_style_1.blank@HD1080"})
-            if env.get("ok"):
-                created = True
-                break
-            if err_code(env) == "builder_project_mismatch":
-                print("  mismatch (attempt %d): waiting 8s for Builder project select to settle..." % attempt, flush=True)
-                time.sleep(8)
-                continue
-            break
-        if not created:
+        env, _ = call("step08 create_graphics_page", "create_graphics_page", {
+            "project_name": project, "page_name": PAGE_NAME,
+            "template_name": "tab_style_1"})
+        if not env.get("ok"):
             if err_code(env) == "validation_failed" and "exist" in str((env.get("error") or {}).get("message", "")).lower():
                 page_preexisted = True
-                print("  page already exists (resume): continuing without recreate.", flush=True)
             else:
-                print("  explicit template failed (%s); retrying style-only tab_style_1..." % err_code(env), flush=True)
-                env, _ = call("step08b create_graphics_page(tab_style_1)", "create_graphics_page", {
-                    "project_name": project, "page_name": PAGE_NAME,
-                    "template_name": "tab_style_1"})
-                if not env.get("ok") and err_code(env) == "validation_failed" \
-                        and "exist" in str((env.get("error") or {}).get("message", "")).lower():
-                    page_preexisted = True
-                    print("  page already exists (resume): continuing without recreate.", flush=True)
-                elif not env.get("ok"):
-                    print("  style template failed; retrying blank page (documented fallback)", flush=True)
-                    env, _ = call("step08c create_graphics_page(blank)", "create_graphics_page", {
-                        "project_name": project, "page_name": PAGE_NAME})
-                    if not env.get("ok"):
-                        print("FAILED at create_graphics_page. Stopping.")
-                        return 9
-                    created = True
-                else:
-                    created = True
-        if created:
-            print("  page data: %s" % json.dumps(env.get("data", {}))[:800], flush=True)
+                return 9
 
-        # 9. Primitives + bindings. On resume with a pre-existing page, inspect
-        #    first: if objects already placed, skip place/bind (no duplicates).
+        # 9. Primitives + bindings
         skip_place = False
-        env, _ = call("step09pre inspect_graphics_page(pre-place)", "inspect_graphics_page", {
+        env, _ = call("step09pre inspect_graphics_page", "inspect_graphics_page", {
             "project_name": project, "page_name": PAGE_NAME})
-        if env.get("ok"):
-            objs = env.get("data", {}).get("objects", [])
-            print("  pre-place objects: %s" % json.dumps(objs)[:800], flush=True)
-            if page_preexisted and objs:
-                skip_place = True
-                print("  resume: page already built; skipping place/bind.", flush=True)
+        if env.get("ok") and page_preexisted and env.get("data", {}).get("objects"):
+            skip_place = True
 
         if not skip_place:
             place_ops = [
@@ -417,81 +245,40 @@ def main():
             env, _ = call("step09a mutate_graphics_page(place)", "mutate_graphics_page", {
                 "project_name": project, "page_name": PAGE_NAME, "operations": place_ops})
             if not env.get("ok"):
-                print("FAILED at mutate place batch. Stopping.")
                 return 10
-            applied = env.get("data", {}).get("applied", [])
-            print("  applied: %s" % json.dumps(applied)[:1000], flush=True)
-            ans = [row.get("an") for row in applied]
+            ans = [row.get("an") for row in env.get("data", {}).get("applied", [])]
             rect_an, num_pump_an, num_tank_an, num_press_an = ans[0], ans[2], ans[4], ans[6]
 
-            # Bind display_value on the Number objects (rectangle rejects
-            # display_value live, ticket #17 Phase M evidence); fill rectangle.
             bind_ops = [
                 {"kind": "set_properties", "an": rect_an, "properties": {"fill_color": 5}},
                 {"kind": "set_properties", "an": num_pump_an, "properties": {"display_value": "Bool_PumpRun"}},
                 {"kind": "set_properties", "an": num_tank_an, "properties": {"display_value": "Real_TankLevel"}},
                 {"kind": "set_properties", "an": num_press_an, "properties": {"display_value": "Real_Pressure"}},
             ]
-            env, _ = call("step09b mutate_graphics_page(bind display_value)", "mutate_graphics_page", {
+            env, _ = call("step09b mutate_graphics_page(bind)", "mutate_graphics_page", {
                 "project_name": project, "page_name": PAGE_NAME, "operations": bind_ops})
             if not env.get("ok"):
-                print("FAILED at mutate bind batch. Stopping.")
                 return 11
-            print("  bind applied: %s warnings=%s" % (json.dumps(env.get("data", {}).get("applied"))[:600],
-                                                      env.get("data", {}).get("warnings")), flush=True)
 
-        # 10. Inspect page objects (AN / class list).
-        env, _ = call("step10 inspect_graphics_page", "inspect_graphics_page", {
+        # 10. Preview -> base64 decode to preview.bmp
+        env, image = call("step10 preview_graphics_page", "preview_graphics_page", {
             "project_name": project, "page_name": PAGE_NAME})
-        if env.get("ok"):
-            d = env.get("data", {})
-            print("  page=%s objects=%s" % (d.get("page_name"), json.dumps(d.get("objects", []))[:1500]), flush=True)
-
-        # 11. Preview -> save image bytes to preview.png.
-        env, image = call("step11 preview_graphics_page", "preview_graphics_page", {
-            "project_name": project, "page_name": PAGE_NAME})
-        if not env.get("ok"):
-            print("FAILED at preview_graphics_page. Stopping.")
+        if not env.get("ok") or image is None:
             return 12
-        d = env.get("data", {})
-        print("  preview data: %s" % json.dumps(d)[:600], flush=True)
-        if image is None:
-            print("FAILED: preview returned no image content block.")
-            return 12
-        raw = image.get("data", "")
-        raw_bytes, decode_note = decode_preview_data(raw, d)
-        print("  preview decode: %s" % decode_note, flush=True)
-        with open(PREVIEW_PNG, "wb") as f:
+        raw_bytes = base64.b64decode(image.get("data", ""))
+        with open(PREVIEW_BMP, "wb") as f:
             f.write(raw_bytes)
-        bmp_copy = PREVIEW_PNG[:-4] + ".bmp"
-        with open(bmp_copy, "wb") as f:
-            f.write(raw_bytes)
-        print("  SAVED preview: %s (+%s) size=%d mime=%s head=%s" % (
-            PREVIEW_PNG, bmp_copy, len(raw_bytes), image.get("mimeType"), raw_bytes[:8]), flush=True)
+        print("  SAVED preview: %s (%d bytes, mime=%s)" % (PREVIEW_BMP, len(raw_bytes), image.get("mimeType")), flush=True)
 
-        # 12. Pack (explicit). Studio Lockout may refuse while Studio runs.
-        env, _ = call("step12 pack_project", "pack_project", {"project_name": project})
-        if not env.get("ok"):
-            print("FAILED at pack_project (code=%s). Stopping before compile." % err_code(env))
-            return 13
-        print("  pack data: %s" % json.dumps(env.get("data", {}))[:1200], flush=True)
-
-        # 13. Compile (no implicit pack; already packed explicitly above).
-        env, _ = call("step13 compile_project", "compile_project", {
+        # 11. Compile directly in the same session (all DBF writes auto-reindexed;
+        #     no Studio restart or post-graphics pack_project required!)
+        env, _ = call("step11 compile_project", "compile_project", {
             "project_name": project, "pack_first": False})
         if not env.get("ok"):
-            print("COMPILE TOOL ERROR (not a ran-and-failed compile). See log.")
             return 14
         d = env.get("data", {})
-        print("  COMPILE success=%s pack_first=%s packed=%s" % (
-            d.get("success"), d.get("pack_first"), d.get("packed")), flush=True)
-        print("  COMPILE diagnostics: %s" % json.dumps(d.get("diagnostics", []), indent=1), flush=True)
-        print("  COMPILE raw_text:\n%s" % d.get("raw_text", ""), flush=True)
-        if d.get("success"):
-            print("RESULT: COMPILE PASSED project=%s" % project, flush=True)
-            return 0
-        print("RESULT: COMPILE FAILED project=%s (diagnostics above; fix via MCP tools only)" % project, flush=True)
-        return 15
+        print("  COMPILE success=%s diagnostics=%s" % (d.get("success"), d.get("diagnostics", [])), flush=True)
+        return 0 if d.get("success") else 15
     finally:
         client.close()
         print("\n--- TOOL-CALL LOG SUMMARY ---", flush=True)
