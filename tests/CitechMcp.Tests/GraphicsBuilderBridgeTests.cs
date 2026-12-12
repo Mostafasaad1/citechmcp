@@ -225,6 +225,33 @@ namespace CitechMcp.Tests
             }
         }
 
+        /// <summary>
+        /// Live regression (2026-12-12): a bridge-launched Builder that
+        /// cold-opens the first target already (LASTDATABASE match, no
+        /// ProjectSelect needed) must still consume the one allowed
+        /// launch-time select — otherwise a later different-Project
+        /// attach switches selection and poisons every following call.
+        /// </summary>
+        [Fact]
+        public void AttachConsumesLaunchSelectWhenColdLaunchAlreadyMatches()
+        {
+            _host.GraphicsBuilderRunning = false;
+            _invoker.BindThrows = true;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.AttachOrLaunch("qq");
+
+                Assert.True(_invoker.Launched);
+                Assert.Equal(0, _invoker.CallCount("ProjectSelect"));
+                Assert.True(bridge.SessionVerified);
+
+                ToolException ex = Assert.Throws<ToolException>(() => bridge.AttachOrLaunch("OtherProj"));
+                Assert.Equal("builder_project_mismatch", ex.Code.ToWireString());
+                Assert.Equal(0, _invoker.CallCount("ProjectSelect"));
+            }
+        }
+
         [Fact]
         public void AttachDoesNotSelectWhenInstanceWasAlreadyRunning()
         {

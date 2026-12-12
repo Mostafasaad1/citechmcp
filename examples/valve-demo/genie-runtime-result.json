@@ -1,0 +1,1948 @@
+{
+  "non_mcp_actions": [
+    "simulator restart: kill PID 876 if verified plc_simulator.py; on rerun also kill the verified 1503-listener simulator from the previous run of this script; start new plc_simulator.py detached (auto mode); raw Modbus FC1/FC3 sampling + FC5 validation probes",
+    "started simulator detached pid=22804 log=D:\\CitechMcp_project_\\examples\\valve-demo\\plc-genie-stdout.log",
+    "close own Studio/Builder lane (end of Task A (leave only simulator; Runtime launched next)): CloseMainWindow, escalate TerminateProcess on own PIDs only",
+    "runtime launch: plain 'D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2\\Bin\\Citect32.exe' (no documented project switch; install help documents only -i ini form). real citect.ini ['LASTDATABASE=ValveDemoLive', 'LASTDATABASEPATH=D:\\\\ProgramData\\\\AVEVA\\\\Citect SCADA 2018 R2\\\\User\\\\ValveDemoLive'] (read-only harness check). Detached, cwd=Bin."
+  ],
+  "steps": [
+    {
+      "step": "foreign_process_guard",
+      "ok": true,
+      "processes": []
+    },
+    {
+      "step": "simulator_restart_and_raw_checks",
+      "ok": true,
+      "pid876_before": [],
+      "pid876_action": null,
+      "port1503_owner_before_start": [
+        {
+          "ProcessId": 22156,
+          "ParentProcessId": 16468,
+          "Name": "python.exe",
+          "CommandLine": "C:\\Users\\DELL\\miniconda3\\python.exe D:\\CitechMcp_project_\\examples\\valve-demo\\plc_simulator.py",
+          "CreationDate": "/Date(1797064997512)/"
+        }
+      ],
+      "port1503_owner_action": {
+        "pid": 22156,
+        "command_line": "C:\\Users\\DELL\\miniconda3\\python.exe D:\\CitechMcp_project_\\examples\\valve-demo\\plc_simulator.py",
+        "why": "previous run of this script (1503 listener)",
+        "action": "killed (verified simulator)"
+      },
+      "new_simulator_pid": 22804,
+      "coil1_samples": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true
+      ],
+      "coil1_toggled": true,
+      "temp_samples_unique": [
+        22.1096,
+        22.3231,
+        22.5335,
+        22.7425,
+        22.9493,
+        23.1556,
+        23.3583,
+        23.5566,
+        23.7489,
+        23.9381,
+        24.1205,
+        24.2988,
+        24.4683,
+        24.6325,
+        24.7885,
+        24.9369
+      ],
+      "temp_varies": true,
+      "flow_samples_unique": [
+        0.0,
+        4.1009,
+        4.1179,
+        4.292,
+        4.3878,
+        4.4492,
+        4.9604,
+        5.0992,
+        5.1836,
+        5.3874,
+        5.6572,
+        5.7424,
+        5.8702
+      ],
+      "flow_varies": true,
+      "fc5_bad_value_0x1234_at_coil5": [
+        "exception",
+        5,
+        3
+      ],
+      "fc5_expectation": "exception fc=5 code=0x03",
+      "fc5_good_on": [
+        "ok",
+        5,
+        65280
+      ],
+      "coil5_after_on": [
+        "ok",
+        [
+          true
+        ]
+      ],
+      "fc5_good_off": [
+        "ok",
+        5,
+        0
+      ],
+      "coil5_after_off": [
+        "ok",
+        [
+          false
+        ]
+      ],
+      "coil1_at_end_of_checks": [
+        "ok",
+        [
+          true
+        ]
+      ]
+    },
+    {
+      "step": "diagnose_environment",
+      "ok": true,
+      "citect_home": {
+        "path": "D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2",
+        "source": "registry",
+        "source_detail": "registry Uninstall InstallLocation (Citect SCADA 2018 R2)"
+      },
+      "user_root": {
+        "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User",
+        "source": "registry",
+        "source_detail": "citect.ini [CTEDIT] USER via registry DefaultINIPath"
+      },
+      "citect_version": "8.20.0000",
+      "studio_running": false,
+      "graphics_builder_running": false,
+      "studio_lockout_active": false,
+      "warnings": []
+    },
+    {
+      "step": "list_projects",
+      "ok": true,
+      "count": 15,
+      "Example_canonical": "Example",
+      "ValveDemoLive_canonical": "ValveDemoLive"
+    },
+    {
+      "step": "list_graphics_library(before Example)",
+      "ok": true,
+      "kind_counts": {
+        "template": 4,
+        "genie_library": 21,
+        "super_genie_library": 21,
+        "symbol": 0
+      },
+      "chain_projects": [
+        "ValveDemoLive",
+        "Tab_Style_Include",
+        "Library_Controls",
+        "Example",
+        "SxW_Style_Include",
+        "Library_Equipment"
+      ],
+      "total_count": 46,
+      "truncated": false,
+      "boiler_entries": [
+        {
+          "kind": "genie_library",
+          "name": "BOILER",
+          "source_project": "Example",
+          "library": "BOILER",
+          "file_name": "BOILER.ctl"
+        },
+        {
+          "kind": "super_genie_library",
+          "name": "BOILER",
+          "source_project": "Example",
+          "library": "BOILER",
+          "file_name": "BOILER.ctm"
+        }
+      ]
+    },
+    {
+      "step": "inspect_project(before)",
+      "ok": true,
+      "chain_health": "ok",
+      "direct_includes": [
+        "Tab_Style_Include",
+        "Example"
+      ],
+      "chain": [
+        {
+          "project": "ValveDemoLive",
+          "parent": null,
+          "depth": 0,
+          "order": 0,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Tab_Style_Include",
+          "parent": "ValveDemoLive",
+          "depth": 1,
+          "order": 1,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Tab_Style_Include",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Library_Controls",
+          "parent": "Tab_Style_Include",
+          "depth": 2,
+          "order": 2,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Library_Controls",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Example",
+          "parent": "ValveDemoLive",
+          "depth": 1,
+          "order": 3,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "SxW_Style_Include",
+          "parent": "Example",
+          "depth": 2,
+          "order": 4,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\SxW_Style_Include",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Tab_Style_Include",
+          "parent": "SxW_Style_Include",
+          "depth": 3,
+          "order": 5,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Tab_Style_Include",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": true,
+          "cycle_path": []
+        },
+        {
+          "project": "Library_Controls",
+          "parent": "SxW_Style_Include",
+          "depth": 3,
+          "order": 6,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Library_Controls",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": true,
+          "cycle_path": []
+        },
+        {
+          "project": "Library_Equipment",
+          "parent": "Example",
+          "depth": 2,
+          "order": 7,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Library_Equipment",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Library_Controls",
+          "parent": "Library_Equipment",
+          "depth": 3,
+          "order": 8,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Library_Controls",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": true,
+          "cycle_path": []
+        }
+      ]
+    },
+    {
+      "step": "set_project_includes",
+      "ok": true,
+      "skipped": true,
+      "includes": [
+        "Tab_Style_Include",
+        "Example"
+      ]
+    },
+    {
+      "step": "list_graphics_library(after Example)",
+      "ok": true,
+      "kind_counts": {
+        "template": 4,
+        "genie_library": 21,
+        "super_genie_library": 21,
+        "symbol": 0
+      },
+      "chain_projects": [
+        "ValveDemoLive",
+        "Tab_Style_Include",
+        "Library_Controls",
+        "Example",
+        "SxW_Style_Include",
+        "Library_Equipment"
+      ],
+      "total_count": 46,
+      "boiler_entries": [
+        {
+          "kind": "genie_library",
+          "name": "BOILER",
+          "source_project": "Example",
+          "library": "BOILER",
+          "file_name": "BOILER.ctl"
+        },
+        {
+          "kind": "super_genie_library",
+          "name": "BOILER",
+          "source_project": "Example",
+          "library": "BOILER",
+          "file_name": "BOILER.ctm"
+        }
+      ]
+    },
+    {
+      "step": "inspect_genie(Smoke via ValveDemoLive) attempt1",
+      "ok": true,
+      "attempt": 1,
+      "data": {
+        "project_name": "ValveDemoLive",
+        "genie_name": "Smoke",
+        "library": "BOILER",
+        "library_name": "BOILER",
+        "source_project": "ValveDemoLive",
+        "kind": "genie",
+        "parameters": [
+          {
+            "name": "Tag",
+            "default_value": "",
+            "is_likely_standard": true
+          },
+          {
+            "name": "Comment",
+            "default_value": "",
+            "is_likely_standard": false
+          }
+        ],
+        "substitution_parameters": [
+          "Comment"
+        ],
+        "parameter_count": 2,
+        "cached": false
+      },
+      "warnings": []
+    },
+    {
+      "step": "inspect_genie(Smoke via ValveDemoLive) attempt2",
+      "ok": true,
+      "attempt": 2,
+      "data": {
+        "project_name": "ValveDemoLive",
+        "genie_name": "Smoke",
+        "library": "BOILER",
+        "library_name": "BOILER",
+        "source_project": "ValveDemoLive",
+        "kind": "genie",
+        "parameters": [
+          {
+            "name": "Tag",
+            "default_value": "",
+            "is_likely_standard": true
+          },
+          {
+            "name": "Comment",
+            "default_value": "",
+            "is_likely_standard": false
+          }
+        ],
+        "substitution_parameters": [
+          "Comment"
+        ],
+        "parameter_count": 2,
+        "cached": true
+      },
+      "warnings": []
+    },
+    {
+      "step": "inspect_genie(project=Example)",
+      "ok": false,
+      "error": {
+        "code": "builder_project_mismatch",
+        "message": "Graphics Builder has Project 'VALVEDEMOLIVE' open, not 'Example'. Attach refused; Builder was left untouched.",
+        "details": {
+          "expected_project": "Example",
+          "actual_project": "VALVEDEMOLIVE"
+        }
+      }
+    },
+    {
+      "step": "genie_substitutions_decision",
+      "ok": true,
+      "substitutions": {
+        "Comment": "Valve genie live test"
+      },
+      "tag_decision": "Tag NOT in substitution_parameters ['Comment']; params={\"Tag\": {\"name\": \"Tag\", \"default_value\": \"\", \"is_likely_standard\": true}, \"Comment\": {\"name\": \"Comment\", \"default_value\": \"\", \"is_likely_standard\": false}}; Tag omitted"
+    },
+    {
+      "step": "reselection_check(ValveDemo page)",
+      "ok": true,
+      "first_inspect_ok": true
+    },
+    {
+      "step": "create_graphics_page",
+      "ok": true,
+      "attempt1_template": "tab_style_1",
+      "ok1": false,
+      "error1": {
+        "code": "validation_failed",
+        "message": "Graphics Page 'ValveGenieTest' already exists in Project 'ValveDemoLive' (live PAGES row: True; .ctg file: True); creation was refused (no overwrite in V1).",
+        "details": {
+          "project_name": "ValveDemoLive",
+          "page_name": "ValveGenieTest",
+          "reason": "page_exists",
+          "has_pages_row": true,
+          "has_file": true,
+          "issues": [
+            {
+              "field": "page_name",
+              "message": "Graphics Page 'ValveGenieTest' already exists (live PAGES row or .ctg file, case-insensitive)."
+            }
+          ]
+        }
+      },
+      "ok2": false,
+      "error2": {
+        "code": "validation_failed",
+        "message": "Graphics Page 'ValveGenieTest' already exists in Project 'ValveDemoLive' (live PAGES row: True; .ctg file: True); creation was refused (no overwrite in V1).",
+        "details": {
+          "project_name": "ValveDemoLive",
+          "page_name": "ValveGenieTest",
+          "reason": "page_exists",
+          "has_pages_row": true,
+          "has_file": true,
+          "issues": [
+            {
+              "field": "page_name",
+              "message": "Graphics Page 'ValveGenieTest' already exists (live PAGES row or .ctg file, case-insensitive)."
+            }
+          ]
+        }
+      },
+      "inspect_after_both_failed_ok": true,
+      "note": "page already existed (rerun); proceeding to mutate",
+      "proceed_existing_page": true
+    },
+    {
+      "step": "mutate_graphics_page(placements)",
+      "ok": true,
+      "applied": [
+        {
+          "operation_index": 0,
+          "kind": "place_genie",
+          "operation": "place_genie",
+          "an": 8,
+          "animation_number": 8,
+          "ans": [
+            8
+          ],
+          "object_type": "Genie"
+        },
+        {
+          "operation_index": 1,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 10,
+          "animation_number": 10,
+          "ans": [
+            10
+          ],
+          "object_type": "SquareV3"
+        },
+        {
+          "operation_index": 2,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 11,
+          "animation_number": 11,
+          "ans": [
+            11
+          ],
+          "object_type": "Text"
+        }
+      ],
+      "saved": true,
+      "warnings": [
+        {
+          "operation_index": 0,
+          "field": "substitutions.Comment",
+          "reference": "Valve",
+          "kind": "unresolved_reference"
+        },
+        {
+          "operation_index": 0,
+          "field": "substitutions.Comment",
+          "reference": "genie",
+          "kind": "unresolved_reference"
+        },
+        {
+          "operation_index": 0,
+          "field": "substitutions.Comment",
+          "reference": "live",
+          "kind": "unresolved_reference"
+        },
+        {
+          "operation_index": 0,
+          "field": "substitutions.Comment",
+          "reference": "test",
+          "kind": "unresolved_reference"
+        }
+      ]
+    },
+    {
+      "step": "mutate_graphics_page(set_properties)",
+      "ok": true,
+      "applied": [
+        {
+          "operation_index": 0,
+          "kind": "set_properties",
+          "operation": "set_properties",
+          "an": 10,
+          "animation_number": 10,
+          "ans": [
+            10
+          ],
+          "object_type": "SquareV3"
+        },
+        {
+          "operation_index": 1,
+          "kind": "set_properties",
+          "operation": "set_properties",
+          "an": 11,
+          "animation_number": 11,
+          "ans": [
+            11
+          ],
+          "object_type": "Text"
+        }
+      ],
+      "saved": true,
+      "warnings": []
+    },
+    {
+      "step": "inspect_graphics_page(ValveGenieTest)",
+      "ok": true,
+      "object_count": 6,
+      "objects": [
+        {
+          "an": 4,
+          "animation_number": 4,
+          "object_type": "Genie",
+          "class": "Genie"
+        },
+        {
+          "an": 6,
+          "animation_number": 6,
+          "object_type": "SquareV3",
+          "class": "SquareV3"
+        },
+        {
+          "an": 7,
+          "animation_number": 7,
+          "object_type": "Text",
+          "class": "Text"
+        },
+        {
+          "an": 8,
+          "animation_number": 8,
+          "object_type": "Genie",
+          "class": "Genie"
+        },
+        {
+          "an": 10,
+          "animation_number": 10,
+          "object_type": "SquareV3",
+          "class": "SquareV3"
+        },
+        {
+          "an": 11,
+          "animation_number": 11,
+          "object_type": "Text",
+          "class": "Text"
+        }
+      ],
+      "smoke_hits": [],
+      "smoke_an_present": true
+    },
+    {
+      "step": "preview_graphics_page",
+      "ok": true,
+      "capture_source": "com_thumbnail",
+      "mime_type": "image/bmp",
+      "width": 200,
+      "height": 110,
+      "source_project": "ValveDemoLive",
+      "page_name": "ValveGenieTest",
+      "image_block_present": true,
+      "block_mimeType": "image/bmp",
+      "data_len": 117408,
+      "status": "saved_standard_base64",
+      "bytes": 88054,
+      "magic": "424d0e00",
+      "path": "D:\\CitechMcp_project_\\examples\\valve-demo\\preview_genie.bmp"
+    },
+    {
+      "step": "compile_project attempt1",
+      "ok": false,
+      "attempt": 1,
+      "ok_envelope": true,
+      "success": false,
+      "diagnostic_count": 30,
+      "diagnostics": [
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\NETADDR.DBF",
+          "record": "ValveDemoLive",
+          "field": "NAME",
+          "code": "E2021",
+          "message": "Record already defined (E2021)",
+          "severity": "ERROR",
+          "context": "localhost"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\CLUSTER.DBF",
+          "record": "ValveDemoLive",
+          "field": "NAME",
+          "code": "E2021",
+          "message": "Record already defined (E2021)",
+          "severity": "ERROR",
+          "context": "Cluster1"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ALMSRV.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2078",
+          "message": "Cluster not found (E2078)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\REPSRV.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2078",
+          "message": "Cluster not found (E2078)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TRNSRV.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2078",
+          "message": "Cluster not found (E2078)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\SCANNER.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2078",
+          "message": "Cluster not found (E2078)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF",
+          "record": "ValveDemoLive",
+          "field": "SERVER",
+          "code": "W1037",
+          "message": "IO Server is not defined (W1037)",
+          "severity": "WARNING",
+          "context": "IO server \"IOServer\" is not defined."
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\equip.DBF",
+          "record": "ValveDemoLive",
+          "field": "NAME",
+          "code": "E2133",
+          "message": "An equipment record with this name is already present (E2133)",
+          "severity": "ERROR",
+          "context": "Plant"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\PAGEMENU.DBF",
+          "record": "ValveDemoLive",
+          "field": "PAGE",
+          "code": "E2106",
+          "message": "A duplicate menu entry already exists (E2106)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\VARIABLE.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\VARIABLE.DBF",
+          "record": "Example",
+          "field": "UNIT",
+          "code": "E2093",
+          "message": "Cluster not found for the IO Device (E2093)",
+          "severity": "ERROR",
+          "context": "DISK_PLC"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\VARIABLE.DBF",
+          "record": "Example",
+          "field": "EQUIP",
+          "code": "E2123",
+          "message": "Undefined equipment name (E2123)",
+          "severity": "ERROR",
+          "context": "SteelMill.EntryAccumulator"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\VARIABLE.DBF",
+          "record": "Example",
+          "field": "UNIT",
+          "code": "E2100",
+          "message": "Primary IO device not found for the cluster (E2100)",
+          "severity": "ERROR",
+          "context": "EnergyDev"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\PARAM.DBF",
+          "record": "ValveDemoLive",
+          "field": "DATA",
+          "code": "W1030",
+          "message": "This parameter overrides another with different value in one of the subprojects (W1030)",
+          "severity": "WARNING",
+          "context": "StartupCode"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\SCANNER.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": "Line[1]:{}"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TREND.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TREND.DBF",
+          "record": "Example",
+          "field": "EQUIP",
+          "code": "E2123",
+          "message": "Undefined equipment name (E2123)",
+          "severity": "ERROR",
+          "context": "SteelMill.EntryAccumulator"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\SPC.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\DIGALM.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ANAALM.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ADVALM.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ARGDIG.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ARGDIG.DBF",
+          "record": "Example",
+          "field": "EQUIP",
+          "code": "E2123",
+          "message": "Undefined equipment name (E2123)",
+          "severity": "ERROR",
+          "context": "SteelMill.Uncoiler"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ACCUMS.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": null
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ALMSRV.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": "Line[1]:{}"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\REPSRV.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": "Line[1]:{}"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TRNSRV.DBF",
+          "record": "Example",
+          "field": "CLUSTER",
+          "code": "E2090",
+          "message": "Cluster name expected (E2090)",
+          "severity": "ERROR",
+          "context": "Line[1]:{}"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\PGDYNOBJ.DBF",
+          "record": "Example",
+          "field": "FIL",
+          "code": "W1007",
+          "message": "Tag not defined (W1007)",
+          "severity": "WARNING",
+          "context": "Line[2]: Loops.Temperature.{ProcessVariable})^(0.0,150.0)"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\PGDYNOBJ.DBF",
+          "record": "Example",
+          "field": "TXT_STR",
+          "code": "W1007",
+          "message": "Tag not defined (W1007)",
+          "severity": "WARNING",
+          "context": "Line[1]:Loops.Density.{ProcessVariable}"
+        },
+        {
+          "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\PAGES.DBF",
+          "record": "VALVEDEMOLIVE",
+          "field": "NAME",
+          "code": "E2021",
+          "message": "Record already defined (E2021)",
+          "severity": "ERROR",
+          "context": "Line[1]:{Alarm}"
+        }
+      ],
+      "raw_text": "ERROR|ValveDemoLive|NAME|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\NETADDR.DBF|E2021 Record already defined (E2021) {localhost}\r\nERROR|ValveDemoLive|NAME|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\CLUSTER.DBF|E2021 Record already defined (E2021) {Cluster1}\r\nERROR|Example|CLUSTER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ALMSRV.DBF|E2078 Cluster not found (E2078)\r\nERROR|Example|CLUSTER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\REPSRV.DBF|E2078 Cluster not found (E2078)\r\nERROR|Example|CLUSTER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TRNSRV.DBF|E2078 Cluster not found (E2078)\r\nERROR|Example|CLUSTER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\SCANNER.DBF|E2078 Cluster not found (E2078)\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Ser",
+      "warnings": []
+    },
+    {
+      "step": "close_own_lane",
+      "ok": true,
+      "reason": "end of Task A (leave only simulator; Runtime launched next)",
+      "processes": [
+        {
+          "ProcessId": 6044,
+          "ParentProcessId": 1196,
+          "Name": "CtDraw32.exe",
+          "CommandLine": "\"D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2\\Bin\\ctDraw32.exe\" -Embedding",
+          "CreationDate": "/Date(1797065226637)/",
+          "own_by_creation": true
+        },
+        {
+          "ProcessId": 15464,
+          "ParentProcessId": 6044,
+          "Name": "CitectIDE.exe",
+          "CommandLine": "\"D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2\\Bin\\CitectIDE\\CitectIDE.exe\" -I\"D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\Config\\citect.ini\" ",
+          "CreationDate": "/Date(1797065227390)/",
+          "own_by_creation": true
+        }
+      ],
+      "actions": [
+        {
+          "pid": 6044,
+          "name": "CtDraw32.exe",
+          "command_line": "\"D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2\\Bin\\ctDraw32.exe\" -Embedding",
+          "close_sent": true,
+          "alive_after_8s": true,
+          "escalated": "Stop-Process -Force on own PID (graceful failed)"
+        },
+        {
+          "pid": 15464,
+          "name": "CitectIDE.exe",
+          "command_line": "\"D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2\\Bin\\CitectIDE\\CitectIDE.exe\" -I\"D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\Config\\citect.ini\" ",
+          "close_sent": true,
+          "alive_after_8s": false
+        }
+      ]
+    },
+    {
+      "step": "runtime_launch",
+      "ok": true,
+      "exe": "D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2\\Bin\\Citect32.exe",
+      "pid": 5616,
+      "ini_LASTDATABASE_lines": [
+        "LASTDATABASE=ValveDemoLive",
+        "LASTDATABASEPATH=D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive"
+      ],
+      "simulator_log_offset_at_launch": 9428
+    },
+    {
+      "step": "runtime_poll_capture",
+      "ok": false,
+      "polls_observed_seconds": 114.6,
+      "runtime_pid": 5616,
+      "runtime_exit_poll": 0,
+      "fc1_count": 0,
+      "fc1_start1_count": 0,
+      "fc3_start10_count": 0,
+      "fc3_start12_count": 0,
+      "fc3_other_count": 0,
+      "exception_count_runtime_phase": 0,
+      "fc1_excerpt": [],
+      "fc3_start10_excerpt": [],
+      "fc3_start12_excerpt": [],
+      "fc3_other_excerpt": [],
+      "exception_excerpt": [],
+      "dialog_suspects": [],
+      "windows_last": [],
+      "window_snapshot_count": 0,
+      "child_pids_seen": []
+    },
+    {
+      "step": "screenshots",
+      "ok": false,
+      "note": "no runtime polls observed; screenshots skipped (see dialogs)"
+    }
+  ],
+  "server_exe": "D:\\CitechMcp_project_\\src\\CitechMcp.Server\\bin\\x86\\Debug\\net48\\CitechMcp.Server.exe",
+  "started": "2026-12-12 10:46:51",
+  "foreign_citect_at_start": [],
+  "simulator": {
+    "pid": 22804,
+    "checks": {
+      "pid876_before": [],
+      "pid876_action": null,
+      "port1503_owner_before_start": [
+        {
+          "ProcessId": 22156,
+          "ParentProcessId": 16468,
+          "Name": "python.exe",
+          "CommandLine": "C:\\Users\\DELL\\miniconda3\\python.exe D:\\CitechMcp_project_\\examples\\valve-demo\\plc_simulator.py",
+          "CreationDate": "/Date(1797064997512)/"
+        }
+      ],
+      "port1503_owner_action": {
+        "pid": 22156,
+        "command_line": "C:\\Users\\DELL\\miniconda3\\python.exe D:\\CitechMcp_project_\\examples\\valve-demo\\plc_simulator.py",
+        "why": "previous run of this script (1503 listener)",
+        "action": "killed (verified simulator)"
+      },
+      "new_simulator_pid": 22804,
+      "coil1_samples": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+        true,
+        true
+      ],
+      "coil1_toggled": true,
+      "temp_samples_unique": [
+        22.1096,
+        22.3231,
+        22.5335,
+        22.7425,
+        22.9493,
+        23.1556,
+        23.3583,
+        23.5566,
+        23.7489,
+        23.9381,
+        24.1205,
+        24.2988,
+        24.4683,
+        24.6325,
+        24.7885,
+        24.9369
+      ],
+      "temp_varies": true,
+      "flow_samples_unique": [
+        0.0,
+        4.1009,
+        4.1179,
+        4.292,
+        4.3878,
+        4.4492,
+        4.9604,
+        5.0992,
+        5.1836,
+        5.3874,
+        5.6572,
+        5.7424,
+        5.8702
+      ],
+      "flow_varies": true,
+      "fc5_bad_value_0x1234_at_coil5": [
+        "exception",
+        5,
+        3
+      ],
+      "fc5_expectation": "exception fc=5 code=0x03",
+      "fc5_good_on": [
+        "ok",
+        5,
+        65280
+      ],
+      "coil5_after_on": [
+        "ok",
+        [
+          true
+        ]
+      ],
+      "fc5_good_off": [
+        "ok",
+        5,
+        0
+      ],
+      "coil5_after_off": [
+        "ok",
+        [
+          false
+        ]
+      ],
+      "coil1_at_end_of_checks": [
+        "ok",
+        [
+          true
+        ]
+      ]
+    }
+  },
+  "init": {
+    "name": "CitechMCP",
+    "version": "0.1.0"
+  },
+  "task_a": {
+    "diagnose": {
+      "citect_home": {
+        "path": "D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2",
+        "source": "registry",
+        "source_detail": "registry Uninstall InstallLocation (Citect SCADA 2018 R2)"
+      },
+      "user_root": {
+        "path": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User",
+        "source": "registry",
+        "source_detail": "citect.ini [CTEDIT] USER via registry DefaultINIPath"
+      },
+      "citect_version": "8.20.0000",
+      "studio_running": false,
+      "graphics_builder_running": false,
+      "studio_lockout_active": false,
+      "warnings": []
+    },
+    "list_projects_count": 15,
+    "canonical_example": "Example",
+    "canonical_valvedemo": "ValveDemoLive",
+    "library_before": {
+      "kind_counts": {
+        "template": 4,
+        "genie_library": 21,
+        "super_genie_library": 21,
+        "symbol": 0
+      },
+      "chain_projects": [
+        "ValveDemoLive",
+        "Tab_Style_Include",
+        "Library_Controls",
+        "Example",
+        "SxW_Style_Include",
+        "Library_Equipment"
+      ],
+      "total_count": 46,
+      "truncated": false,
+      "boiler_entries": [
+        {
+          "kind": "genie_library",
+          "name": "BOILER",
+          "source_project": "Example",
+          "library": "BOILER",
+          "file_name": "BOILER.ctl"
+        },
+        {
+          "kind": "super_genie_library",
+          "name": "BOILER",
+          "source_project": "Example",
+          "library": "BOILER",
+          "file_name": "BOILER.ctm"
+        }
+      ]
+    },
+    "inspect_project_before": {
+      "chain_health": "ok",
+      "direct_includes": [
+        "Tab_Style_Include",
+        "Example"
+      ],
+      "chain": [
+        {
+          "project": "ValveDemoLive",
+          "parent": null,
+          "depth": 0,
+          "order": 0,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Tab_Style_Include",
+          "parent": "ValveDemoLive",
+          "depth": 1,
+          "order": 1,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Tab_Style_Include",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Library_Controls",
+          "parent": "Tab_Style_Include",
+          "depth": 2,
+          "order": 2,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Library_Controls",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Example",
+          "parent": "ValveDemoLive",
+          "depth": 1,
+          "order": 3,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "SxW_Style_Include",
+          "parent": "Example",
+          "depth": 2,
+          "order": 4,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\SxW_Style_Include",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Tab_Style_Include",
+          "parent": "SxW_Style_Include",
+          "depth": 3,
+          "order": 5,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Tab_Style_Include",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": true,
+          "cycle_path": []
+        },
+        {
+          "project": "Library_Controls",
+          "parent": "SxW_Style_Include",
+          "depth": 3,
+          "order": 6,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Library_Controls",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": true,
+          "cycle_path": []
+        },
+        {
+          "project": "Library_Equipment",
+          "parent": "Example",
+          "depth": 2,
+          "order": 7,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Library_Equipment",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": false,
+          "cycle_path": []
+        },
+        {
+          "project": "Library_Controls",
+          "parent": "Library_Equipment",
+          "depth": 3,
+          "order": 8,
+          "status": "ok",
+          "registered": true,
+          "directory": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Library_Controls",
+          "directory_exists": true,
+          "reason": null,
+          "duplicate_in_chain": true,
+          "cycle_path": []
+        }
+      ]
+    },
+    "set_project_includes": "SKIPPED (Example already in direct includes)",
+    "library_after": {
+      "kind_counts": {
+        "template": 4,
+        "genie_library": 21,
+        "super_genie_library": 21,
+        "symbol": 0
+      },
+      "chain_projects": [
+        "ValveDemoLive",
+        "Tab_Style_Include",
+        "Library_Controls",
+        "Example",
+        "SxW_Style_Include",
+        "Library_Equipment"
+      ],
+      "total_count": 46,
+      "boiler_entries": [
+        {
+          "kind": "genie_library",
+          "name": "BOILER",
+          "source_project": "Example",
+          "library": "BOILER",
+          "file_name": "BOILER.ctl"
+        },
+        {
+          "kind": "super_genie_library",
+          "name": "BOILER",
+          "source_project": "Example",
+          "library": "BOILER",
+          "file_name": "BOILER.ctm"
+        }
+      ]
+    },
+    "inspect_genie_probes": [
+      {
+        "attempt": 1,
+        "ok": true,
+        "data": {
+          "project_name": "ValveDemoLive",
+          "genie_name": "Smoke",
+          "library": "BOILER",
+          "library_name": "BOILER",
+          "source_project": "ValveDemoLive",
+          "kind": "genie",
+          "parameters": [
+            {
+              "name": "Tag",
+              "default_value": "",
+              "is_likely_standard": true
+            },
+            {
+              "name": "Comment",
+              "default_value": "",
+              "is_likely_standard": false
+            }
+          ],
+          "substitution_parameters": [
+            "Comment"
+          ],
+          "parameter_count": 2,
+          "cached": false
+        },
+        "warnings": []
+      },
+      {
+        "attempt": 2,
+        "ok": true,
+        "data": {
+          "project_name": "ValveDemoLive",
+          "genie_name": "Smoke",
+          "library": "BOILER",
+          "library_name": "BOILER",
+          "source_project": "ValveDemoLive",
+          "kind": "genie",
+          "parameters": [
+            {
+              "name": "Tag",
+              "default_value": "",
+              "is_likely_standard": true
+            },
+            {
+              "name": "Comment",
+              "default_value": "",
+              "is_likely_standard": false
+            }
+          ],
+          "substitution_parameters": [
+            "Comment"
+          ],
+          "parameter_count": 2,
+          "cached": true
+        },
+        "warnings": []
+      }
+    ],
+    "inspect_genie_example_project": {
+      "ok": false,
+      "error": {
+        "code": "builder_project_mismatch",
+        "message": "Graphics Builder has Project 'VALVEDEMOLIVE' open, not 'Example'. Attach refused; Builder was left untouched.",
+        "details": {
+          "expected_project": "Example",
+          "actual_project": "VALVEDEMOLIVE"
+        }
+      }
+    },
+    "substitutions_decision": {
+      "substitutions": {
+        "Comment": "Valve genie live test"
+      },
+      "tag_decision": "Tag NOT in substitution_parameters ['Comment']; params={\"Tag\": {\"name\": \"Tag\", \"default_value\": \"\", \"is_likely_standard\": true}, \"Comment\": {\"name\": \"Comment\", \"default_value\": \"\", \"is_likely_standard\": false}}; Tag omitted"
+    },
+    "reselection_check": {
+      "first_inspect_ok": true
+    },
+    "create_graphics_page": {
+      "attempt1_template": "tab_style_1",
+      "ok1": false,
+      "error1": {
+        "code": "validation_failed",
+        "message": "Graphics Page 'ValveGenieTest' already exists in Project 'ValveDemoLive' (live PAGES row: True; .ctg file: True); creation was refused (no overwrite in V1).",
+        "details": {
+          "project_name": "ValveDemoLive",
+          "page_name": "ValveGenieTest",
+          "reason": "page_exists",
+          "has_pages_row": true,
+          "has_file": true,
+          "issues": [
+            {
+              "field": "page_name",
+              "message": "Graphics Page 'ValveGenieTest' already exists (live PAGES row or .ctg file, case-insensitive)."
+            }
+          ]
+        }
+      },
+      "ok2": false,
+      "error2": {
+        "code": "validation_failed",
+        "message": "Graphics Page 'ValveGenieTest' already exists in Project 'ValveDemoLive' (live PAGES row: True; .ctg file: True); creation was refused (no overwrite in V1).",
+        "details": {
+          "project_name": "ValveDemoLive",
+          "page_name": "ValveGenieTest",
+          "reason": "page_exists",
+          "has_pages_row": true,
+          "has_file": true,
+          "issues": [
+            {
+              "field": "page_name",
+              "message": "Graphics Page 'ValveGenieTest' already exists (live PAGES row or .ctg file, case-insensitive)."
+            }
+          ]
+        }
+      },
+      "inspect_after_both_failed_ok": true,
+      "note": "page already existed (rerun); proceeding to mutate",
+      "proceed_existing_page": true
+    },
+    "mutate_placements": {
+      "ok": true,
+      "applied": [
+        {
+          "operation_index": 0,
+          "kind": "place_genie",
+          "operation": "place_genie",
+          "an": 8,
+          "animation_number": 8,
+          "ans": [
+            8
+          ],
+          "object_type": "Genie"
+        },
+        {
+          "operation_index": 1,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 10,
+          "animation_number": 10,
+          "ans": [
+            10
+          ],
+          "object_type": "SquareV3"
+        },
+        {
+          "operation_index": 2,
+          "kind": "place_primitive",
+          "operation": "place_primitive",
+          "an": 11,
+          "animation_number": 11,
+          "ans": [
+            11
+          ],
+          "object_type": "Text"
+        }
+      ],
+      "saved": true,
+      "warnings": [
+        {
+          "operation_index": 0,
+          "field": "substitutions.Comment",
+          "reference": "Valve",
+          "kind": "unresolved_reference"
+        },
+        {
+          "operation_index": 0,
+          "field": "substitutions.Comment",
+          "reference": "genie",
+          "kind": "unresolved_reference"
+        },
+        {
+          "operation_index": 0,
+          "field": "substitutions.Comment",
+          "reference": "live",
+          "kind": "unresolved_reference"
+        },
+        {
+          "operation_index": 0,
+          "field": "substitutions.Comment",
+          "reference": "test",
+          "kind": "unresolved_reference"
+        }
+      ]
+    },
+    "ans": {
+      "genie": 8,
+      "rectangle": 10,
+      "number_display": 11
+    },
+    "mutate_set_properties": {
+      "ok": true,
+      "applied": [
+        {
+          "operation_index": 0,
+          "kind": "set_properties",
+          "operation": "set_properties",
+          "an": 10,
+          "animation_number": 10,
+          "ans": [
+            10
+          ],
+          "object_type": "SquareV3"
+        },
+        {
+          "operation_index": 1,
+          "kind": "set_properties",
+          "operation": "set_properties",
+          "an": 11,
+          "animation_number": 11,
+          "ans": [
+            11
+          ],
+          "object_type": "Text"
+        }
+      ],
+      "saved": true,
+      "warnings": []
+    },
+    "inspect_graphics_page_genie": {
+      "ok": true,
+      "object_count": 6,
+      "objects": [
+        {
+          "an": 4,
+          "animation_number": 4,
+          "object_type": "Genie",
+          "class": "Genie"
+        },
+        {
+          "an": 6,
+          "animation_number": 6,
+          "object_type": "SquareV3",
+          "class": "SquareV3"
+        },
+        {
+          "an": 7,
+          "animation_number": 7,
+          "object_type": "Text",
+          "class": "Text"
+        },
+        {
+          "an": 8,
+          "animation_number": 8,
+          "object_type": "Genie",
+          "class": "Genie"
+        },
+        {
+          "an": 10,
+          "animation_number": 10,
+          "object_type": "SquareV3",
+          "class": "SquareV3"
+        },
+        {
+          "an": 11,
+          "animation_number": 11,
+          "object_type": "Text",
+          "class": "Text"
+        }
+      ],
+      "smoke_hits": [],
+      "smoke_an_present": true
+    },
+    "preview": {
+      "ok": true,
+      "capture_source": "com_thumbnail",
+      "mime_type": "image/bmp",
+      "width": 200,
+      "height": 110,
+      "source_project": "ValveDemoLive",
+      "page_name": "ValveGenieTest",
+      "image_block_present": true,
+      "block_mimeType": "image/bmp",
+      "data_len": 117408,
+      "status": "saved_standard_base64",
+      "bytes": 88054,
+      "magic": "424d0e00",
+      "path": "D:\\CitechMcp_project_\\examples\\valve-demo\\preview_genie.bmp"
+    },
+    "compile_attempts": [
+      {
+        "attempt": 1,
+        "ok_envelope": true,
+        "success": false,
+        "diagnostic_count": 30,
+        "diagnostics": [
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\NETADDR.DBF",
+            "record": "ValveDemoLive",
+            "field": "NAME",
+            "code": "E2021",
+            "message": "Record already defined (E2021)",
+            "severity": "ERROR",
+            "context": "localhost"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\CLUSTER.DBF",
+            "record": "ValveDemoLive",
+            "field": "NAME",
+            "code": "E2021",
+            "message": "Record already defined (E2021)",
+            "severity": "ERROR",
+            "context": "Cluster1"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ALMSRV.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2078",
+            "message": "Cluster not found (E2078)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\REPSRV.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2078",
+            "message": "Cluster not found (E2078)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TRNSRV.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2078",
+            "message": "Cluster not found (E2078)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\SCANNER.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2078",
+            "message": "Cluster not found (E2078)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF",
+            "record": "ValveDemoLive",
+            "field": "SERVER",
+            "code": "W1037",
+            "message": "IO Server is not defined (W1037)",
+            "severity": "WARNING",
+            "context": "IO server \"IOServer\" is not defined."
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\equip.DBF",
+            "record": "ValveDemoLive",
+            "field": "NAME",
+            "code": "E2133",
+            "message": "An equipment record with this name is already present (E2133)",
+            "severity": "ERROR",
+            "context": "Plant"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\PAGEMENU.DBF",
+            "record": "ValveDemoLive",
+            "field": "PAGE",
+            "code": "E2106",
+            "message": "A duplicate menu entry already exists (E2106)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\VARIABLE.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\VARIABLE.DBF",
+            "record": "Example",
+            "field": "UNIT",
+            "code": "E2093",
+            "message": "Cluster not found for the IO Device (E2093)",
+            "severity": "ERROR",
+            "context": "DISK_PLC"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\VARIABLE.DBF",
+            "record": "Example",
+            "field": "EQUIP",
+            "code": "E2123",
+            "message": "Undefined equipment name (E2123)",
+            "severity": "ERROR",
+            "context": "SteelMill.EntryAccumulator"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\VARIABLE.DBF",
+            "record": "Example",
+            "field": "UNIT",
+            "code": "E2100",
+            "message": "Primary IO device not found for the cluster (E2100)",
+            "severity": "ERROR",
+            "context": "EnergyDev"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\PARAM.DBF",
+            "record": "ValveDemoLive",
+            "field": "DATA",
+            "code": "W1030",
+            "message": "This parameter overrides another with different value in one of the subprojects (W1030)",
+            "severity": "WARNING",
+            "context": "StartupCode"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\SCANNER.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": "Line[1]:{}"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TREND.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TREND.DBF",
+            "record": "Example",
+            "field": "EQUIP",
+            "code": "E2123",
+            "message": "Undefined equipment name (E2123)",
+            "severity": "ERROR",
+            "context": "SteelMill.EntryAccumulator"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\SPC.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\DIGALM.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ANAALM.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ADVALM.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ARGDIG.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ARGDIG.DBF",
+            "record": "Example",
+            "field": "EQUIP",
+            "code": "E2123",
+            "message": "Undefined equipment name (E2123)",
+            "severity": "ERROR",
+            "context": "SteelMill.Uncoiler"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ACCUMS.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": null
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ALMSRV.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": "Line[1]:{}"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\REPSRV.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": "Line[1]:{}"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TRNSRV.DBF",
+            "record": "Example",
+            "field": "CLUSTER",
+            "code": "E2090",
+            "message": "Cluster name expected (E2090)",
+            "severity": "ERROR",
+            "context": "Line[1]:{}"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\PGDYNOBJ.DBF",
+            "record": "Example",
+            "field": "FIL",
+            "code": "W1007",
+            "message": "Tag not defined (W1007)",
+            "severity": "WARNING",
+            "context": "Line[2]: Loops.Temperature.{ProcessVariable})^(0.0,150.0)"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\PGDYNOBJ.DBF",
+            "record": "Example",
+            "field": "TXT_STR",
+            "code": "W1007",
+            "message": "Tag not defined (W1007)",
+            "severity": "WARNING",
+            "context": "Line[1]:Loops.Density.{ProcessVariable}"
+          },
+          {
+            "table": "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\PAGES.DBF",
+            "record": "VALVEDEMOLIVE",
+            "field": "NAME",
+            "code": "E2021",
+            "message": "Record already defined (E2021)",
+            "severity": "ERROR",
+            "context": "Line[1]:{Alarm}"
+          }
+        ],
+        "raw_text": "ERROR|ValveDemoLive|NAME|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\NETADDR.DBF|E2021 Record already defined (E2021) {localhost}\r\nERROR|ValveDemoLive|NAME|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive\\CLUSTER.DBF|E2021 Record already defined (E2021) {Cluster1}\r\nERROR|Example|CLUSTER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\ALMSRV.DBF|E2078 Cluster not found (E2078)\r\nERROR|Example|CLUSTER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\REPSRV.DBF|E2078 Cluster not found (E2078)\r\nERROR|Example|CLUSTER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\TRNSRV.DBF|E2078 Cluster not found (E2078)\r\nERROR|Example|CLUSTER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\SCANNER.DBF|E2078 Cluster not found (E2078)\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Server is not defined (W1037) {IO server \"IOServer\" is not defined.}\r\nWARNING|ValveDemoLive|SERVER|D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Example\\UNITS.DBF|W1037 IO Ser",
+        "warnings": []
+      }
+    ]
+  },
+  "server_exit_code": 0,
+  "task_b": {
+    "launch": {
+      "exe": "D:\\Program Files (x86)\\AVEVA\\Citect SCADA 2018 R2\\Bin\\Citect32.exe",
+      "pid": 5616,
+      "ini_LASTDATABASE_lines": [
+        "LASTDATABASE=ValveDemoLive",
+        "LASTDATABASEPATH=D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\ValveDemoLive"
+      ],
+      "simulator_log_offset_at_launch": 9428
+    },
+    "runtime_phase": {
+      "polls_observed_seconds": 114.6,
+      "runtime_pid": 5616,
+      "runtime_exit_poll": 0,
+      "fc1_count": 0,
+      "fc1_start1_count": 0,
+      "fc3_start10_count": 0,
+      "fc3_start12_count": 0,
+      "fc3_other_count": 0,
+      "exception_count_runtime_phase": 0,
+      "fc1_excerpt": [],
+      "fc3_start10_excerpt": [],
+      "fc3_start12_excerpt": [],
+      "fc3_other_excerpt": [],
+      "exception_excerpt": [],
+      "dialog_suspects": [],
+      "windows_last": [],
+      "window_snapshot_count": 0,
+      "child_pids_seen": []
+    },
+    "window_snapshots": [],
+    "screenshots_note": "no runtime polls observed; screenshots skipped (see dialogs)",
+    "left_running": {
+      "simulator_pid": 22804,
+      "runtime_pid": 5616,
+      "runtime_poll": 0
+    }
+  },
+  "final_processes": [],
+  "exit_code": 0
+}

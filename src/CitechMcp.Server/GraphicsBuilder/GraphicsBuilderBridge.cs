@@ -1653,6 +1653,15 @@ namespace CitechMcp.Server.GraphicsBuilder
             string selected = ReadSelectedProjectOnSta();
             if (SelectedMatchesProject(selected, projectName))
             {
+                // A cold launch that already opens the first target
+                // (LASTDATABASE) consumes the one allowed launch-time
+                // select too (live evidence 2026-12-12: otherwise a later
+                // different-Project call consumed it, switched selection,
+                // and every subsequent correct-Project attach refused).
+                if (_launchedByUs)
+                {
+                    _launchSelectDone = true;
+                }
                 TrySuppressPropertyDialogsOnSta();
                 MarkVerified(projectName, _verifiedPage);
                 return;
