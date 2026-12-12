@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -134,7 +135,12 @@ namespace CitechMcp.Server
                 content.Add(new ImageContentBlock
                 {
                     MimeType = result.ImageMimeType ?? "application/octet-stream",
-                    Data = result.ImageBytes
+                    // SDK 2.4.1: ImageContentBlock.Data holds the base64 TEXT
+                    // (the serializer UTF-8-decodes the memory into the JSON
+                    // string). Stuffing raw image bytes here corrupts invalid
+                    // UTF-8 sequences into U+FFFD on the wire (live demo
+                    // evidence, ticket #17) — store base64 ASCII bytes instead.
+                    Data = Encoding.ASCII.GetBytes(Convert.ToBase64String(result.ImageBytes))
                 });
             }
 

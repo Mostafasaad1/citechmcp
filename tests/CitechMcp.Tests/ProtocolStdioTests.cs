@@ -2,7 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Threading;
+using CitechMcp.Core.Tools;
+using CitechMcp.Server;
+using ModelContextProtocol.Protocol;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -20,6 +24,30 @@ namespace CitechMcp.Tests
     {
         private const int ResponseTimeoutMs = 30000;
         private const int ExitTimeoutMs = 20000;
+
+        [Fact]
+        public void BuildCallToolResult_ImageBlockSerializesBase64WithoutLoss()
+        {
+            byte[] imageBytes = { 0x42, 0x4D, 0xFF, 0x00, 0xFE, 0x41, 0x80, 0x7F };
+            ToolResult result = ToolResult.Success(
+                new Dictionary<string, object> { { "page_name", "BoolDemo" } },
+                null,
+                imageBytes,
+                "image/bmp");
+
+            CallToolResult call = McpStdioServer.BuildCallToolResult(result);
+
+            Assert.Equal(2, call.Content.Count);
+            ImageContentBlock block = Assert.IsType<ImageContentBlock>(call.Content[1]);
+            // Transport contract: Data holds base64 TEXT bytes (the SDK
+            // transport serializer writes that memory verbatim as the JSON
+            // string — proven on the live wire in the ticket #17 demo).
+            // Default STJ serialization would double-encode, so pin the
+            // Data contract itself rather than a serializer round-trip.
+            string dataText = Encoding.ASCII.GetString(block.Data.ToArray());
+            Assert.Equal(Convert.ToBase64String(imageBytes), dataText);
+            Assert.Equal(imageBytes, Convert.FromBase64String(dataText));
+        }
 
         [Fact]
         public void HandshakeToolsCallPingResourcesAndCleanExit()

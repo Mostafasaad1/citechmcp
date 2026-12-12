@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Server;
@@ -265,17 +266,24 @@ namespace CitechMcp.Tests
 
         private static byte[] ImageBlockBytes(ImageContentBlock block)
         {
-            // The SDK models Data as a memory<byte> flavour; unwrap
-            // without pinning the exact spelling in the test.
+            // Transport contract (live-proved wire probe, ticket #17 demo):
+            // ImageContentBlock.Data carries the base64 TEXT bytes — the SDK
+            // transport serializer writes that memory verbatim as the JSON
+            // string. Decode it back to the original image bytes.
             object data = block.GetType().GetProperty("Data").GetValue(block, null);
             var asBytes = data as byte[];
+            byte[] memoryBytes;
             if (asBytes != null)
             {
-                return asBytes;
+                memoryBytes = asBytes;
+            }
+            else
+            {
+                var toArray = data.GetType().GetMethod("ToArray", Type.EmptyTypes);
+                memoryBytes = (byte[])toArray.Invoke(data, null);
             }
 
-            var toArray = data.GetType().GetMethod("ToArray", Type.EmptyTypes);
-            return (byte[])toArray.Invoke(data, null);
+            return Convert.FromBase64String(Encoding.ASCII.GetString(memoryBytes));
         }
     }
 }

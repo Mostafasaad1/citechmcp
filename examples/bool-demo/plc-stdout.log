@@ -1,0 +1,30 @@
+[plc] Modbus TCP emulator listening on 127.0.0.1:1502 unit=1 pid=23092
+[plc] Coil0 PumpRun cycles 3s on / 2s off; HR0-1 TankLevel, HR2-3 Pressure (REAL ABCD) update 1s
+[plc] client connected ('127.0.0.1', 59542)
+[plc] FC1 ReadCoils addr=0 qty=1 -> [True]
+[plc] client connected ('127.0.0.1', 59543)
+[plc] FC3 ReadHolding addr=0 qty=4 -> regs=[17049, 31856, 16443, 39673] TankLevel=76.743 Pressure=2.931
+[plc] client connected ('127.0.0.1', 59544)
+[plc] FC1 ReadCoils addr=0 qty=1 -> [True]
+[plc] client connected ('127.0.0.1', 59545)
+[plc] FC3 ReadHolding addr=0 qty=4 -> regs=[17055, 63759, 16408, 38280] TankLevel=79.986 Pressure=2.384
+[plc] client connected ('127.0.0.1', 59546)
+[plc] FC1 ReadCoils addr=0 qty=1 -> [False]
+[plc] client connected ('127.0.0.1', 59547)
+[plc] FC3 ReadHolding addr=0 qty=4 -> regs=[17052, 49648, 16388, 12466] TankLevel=78.379 Pressure=2.065
+[plc] client connected ('127.0.0.1', 59549)
+[plc] FC1 ReadCoils addr=0 qty=1 -> [True]
+[plc] client connected ('127.0.0.1', 59550)
+[plc] FC3 ReadHolding addr=0 qty=4 -> regs=[17047, 49505, 16370, 25316] TankLevel=75.878 Pressure=1.894
+[plc] client connected ('127.0.0.1', 59558)
+[plc] FC1 ReadCoils addr=0 qty=1 -> [False]
+[plc] client connected ('127.0.0.1', 59559)
+[plc] FC3 ReadHolding addr=0 qty=4 -> regs=[17040, 44961, 16354, 45583] TankLevel=72.343 Pressure=1.771
+[plc] client connected ('127.0.0.1', 59665)
+[plc] FC1 ReadCoils addr=0 qty=1 -> [True]
+[plc] client connected ('127.0.0.1', 59666)
+[plc] FC3 ReadHolding addr=0 qty=4 -> regs=[16849, 16762, 16359, 65434] TankLevel=26.157 Pressure=1.812
+[plc] client connected ('127.0.0.1', 59668)
+[plc] FC1 ReadCoils addr=0 qty=1 -> [True]
+[plc] client connected ('127.0.0.1', 59669)
+[plc] FC3 ReadHolding addr=0 qty=4 -> regs=[16919, 17201, 16347, 14432] TankLevel=37.816 Pressure=1.713
