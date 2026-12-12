@@ -81,7 +81,12 @@ namespace CitechMcp.Tests
         RegisteredExampleTabG4,
 
         /// <summary>Phase I G4b: like G4 but without the Tab_Style_Include row (folder still copied; own INCLUDE row removed).</summary>
-        RegisteredExampleOnlyG4b
+        RegisteredExampleOnlyG4b,
+
+        /// <summary>Ticket #41 V3 gate: ValveDemoV3 with a Starter-Style chain
+        /// (SA chain by default, Tab+Include when the style selector says so);
+        /// sibling Data\Config\citect.ini with a seeded stale [Page]Startup.</summary>
+        ValveDemoV3
     }
 
     /// <summary>
@@ -2121,6 +2126,872 @@ namespace CitechMcp.Tests
             Assert.Equal(pidsBefore, pidsAfter);
         }
 
+        // --------------------------------------------------------------
+        // Ticket #41 V3 live hardening & done gate (ValveDemoV3).
+        // One opt-in [LiveFact] zero-touch loop on a disposable temp
+        // project: list_starter_styles -> create_project(starter_style)
+        // + set_project_includes add/remove -> topology/equipment/tags
+        // -> search_graphics_library (template + valve/motor/pump/
+        // indicator, cached) -> create_graphics_page from a real
+        // discovered Template + REAL industrial Symbol/Genie placement
+        // (zero raw rectangle/circle fallback) -> full-window preview
+        // -> [Page]Startup in param.dbf -> pack -> clean compile ->
+        // configure_computer_setup (dry-run + live + idempotent, stale
+        // [Page]Startup cleared) -> bounded Runtime launch/screenshot.
+        // The Runtime step is honest-bounded (Spike A keyless modal):
+        // a blocked screenshot is logged verbatim, never faked.
+        // --------------------------------------------------------------
+
+        private Dictionary<string, object> V3RequireOk(ToolResult result, string step)
+        {
+            if (!result.Ok)
+            {
+                _output.WriteLine("V3 step '" + step + "' FAILED verbatim: " + DescribeToolError(result) + ".");
+            }
+
+            return LiveFixture.DataOf(result);
+        }
+
+        private static List<string> V3StringList(Dictionary<string, object> data, string key)
+        {
+            var values = new List<string>();
+            object raw;
+            if (data != null && data.TryGetValue(key, out raw) && raw is IEnumerable<object>)
+            {
+                foreach (object item in (IEnumerable<object>)raw)
+                {
+                    values.Add(Convert.ToString(item));
+                }
+            }
+
+            return values;
+        }
+
+        private static int V3PlacementRank(Dictionary<string, object> entry)
+        {
+            string kind = (Convert.ToString(entry["kind"]) ?? string.Empty).ToLowerInvariant();
+            string name = (Convert.ToString(entry["name"]) ?? string.Empty).ToLowerInvariant();
+            string library = (Convert.ToString(entry["library"]) ?? string.Empty).ToLowerInvariant();
+            bool valve = name.Contains("valve") || library.Contains("valve");
+            bool motorPump = name.Contains("motor") || name.Contains("pump");
+            if (string.Equals(kind, "symbol", StringComparison.Ordinal) && valve) return 0;
+            if (string.Equals(kind, "super_genie", StringComparison.Ordinal) && name.Contains("valve")) return 1;
+            if (string.Equals(kind, "super_genie", StringComparison.Ordinal) && library.Contains("valve")) return 2;
+            if (string.Equals(kind, "symbol", StringComparison.Ordinal) && motorPump) return 3;
+            if (string.Equals(kind, "super_genie", StringComparison.Ordinal) && motorPump) return 4;
+            if (string.Equals(kind, "symbol", StringComparison.Ordinal)) return 5;
+            if (string.Equals(kind, "super_genie", StringComparison.Ordinal)) return 6;
+            return 99;
+        }
+
+        private void SaveV3Png(byte[] bytes, string fileName)
+        {
+            Assert.True(bytes != null && bytes.Length > 0, "PNG evidence bytes missing for " + fileName + ".");
+            string directory = Environment.GetEnvironmentVariable("CITECHMCP_V3_EVIDENCE_DIR");
+            const string preferredDirectory = @"C:\Users\DELL\.t3\userdata\providers\antigravity\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\antigravity-acp\brain\b38dfbc7-4099-44db-b3c5-102b5ba9d58d\scratch";
+            if (string.IsNullOrWhiteSpace(directory))
+            {
+                directory = Directory.Exists(preferredDirectory) ? preferredDirectory : Path.GetTempPath();
+            }
+
+            try
+            {
+                Directory.CreateDirectory(directory);
+                string destination = Path.Combine(directory, fileName);
+                File.WriteAllBytes(destination, bytes);
+                _output.WriteLine("V3 saved PNG evidence copy: " + destination + " (" + bytes.Length + " bytes).");
+            }
+            catch (Exception ex)
+            {
+                _output.WriteLine(
+                    "V3 PNG evidence save to '" + directory + "' failed (non-fatal, bytes still asserted in-run): "
+                    + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        [LiveFact]
+        public void Live_V3_ZeroTouchRealScadaLoop_ValveDemoV3()
+        {
+            LiveGuard.EnsureLive();
+
+            const string proj = "ValveDemoV3";
+            const string page = "ValveMain";
+            const string cluster = "Cluster1";
+            const string computer = "ValveServer";
+            const string ioDevice = "MemDev1";
+            const string equipment = "Plant.Valve01";
+            const string boolTag = "Bool_ValveOpen";
+            const string realTag = "Real_ValvePos";
+
+            string starterStyle = EnvOrDefault("CITECHMCP_V3_STARTER_STYLE", "situational_awareness").Trim().ToLowerInvariant();
+            _output.WriteLine(
+                "V3 gate start: project=" + proj + ", starter_style='"
+                + starterStyle + "' (env CITECHMCP_V3_STARTER_STYLE or default situational_awareness).");
+
+            // Real workstation files: hash-recorded before, asserted after.
+            var hostProbe = new CitectHostEnvironment();
+            string realUserRoot = hostProbe.ResolveUserRootPath().Path;
+            string realDataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            string realMasterPath = Path.Combine(realUserRoot, "MASTER.DBF");
+            string realIniPath = Path.Combine(realDataRoot, "Config", "citect.ini");
+            string masterHashBefore = FileSha256(realMasterPath);
+            string iniHashBefore = FileSha256(realIniPath);
+            _output.WriteLine("V3 real MASTER.DBF sha256(before)=" + masterHashBefore + " (" + realMasterPath + ").");
+            _output.WriteLine("V3 real citect.ini sha256(before)=" + iniHashBefore + " (" + realIniPath + ").");
+
+            _fixture = new LiveFixture(_output, RegistryVariant.ValveDemoV3, proj);
+            _fixture.V3StarterStyle = starterStyle;
+
+            // ---------- Step A: list_starter_styles ----------
+            ToolResult stylesResult = _fixture.Call("list_starter_styles", Args());
+            Dictionary<string, object> stylesData = V3RequireOk(stylesResult, "list_starter_styles");
+            List<Dictionary<string, object>> styleRows = Rows(stylesData["styles"]);
+            _output.WriteLine(
+                "V3 StepA list_starter_styles: total_starters=" + Convert.ToInt32(stylesData["total_starters"])
+                + ", styles=[" + string.Join(", ", styleRows.Select(s => Convert.ToString(s["style"])).ToArray()) + "].");
+            foreach (Dictionary<string, object> styleRow in styleRows)
+            {
+                _output.WriteLine(
+                    "V3 StepA style '" + Convert.ToString(styleRow["style"]) + "': default_starter='"
+                    + Convert.ToString(styleRow["default_starter"]) + "', starters=["
+                    + string.Join(", ", V3StringList(styleRow, "starters").ToArray()) + "], default_includes=["
+                    + string.Join(", ", V3StringList(styleRow, "default_includes").ToArray()) + "], transitive_includes=["
+                    + string.Join(", ", V3StringList(styleRow, "transitive_includes").ToArray()) + "], sample_templates=["
+                    + string.Join(", ", V3StringList(styleRow, "sample_templates").ToArray()) + "].");
+            }
+
+            Assert.Contains(styleRows, s => string.Equals(Convert.ToString(s["style"]), "situational_awareness", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(styleRows, s => string.Equals(Convert.ToString(s["style"]), "tab_style", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(styleRows, s => string.Equals(Convert.ToString(s["style"]), starterStyle, StringComparison.OrdinalIgnoreCase));
+
+            // ---------- Step B: create_project + set_project_includes add/remove ----------
+            Dictionary<string, object> createArgs = Args("project_name", proj, "starter_style", starterStyle);
+            if (string.Equals(starterStyle, "tab_style", StringComparison.Ordinal))
+            {
+                createArgs["includes"] = new List<object> { "Include" };
+            }
+
+            ToolResult createResult = _fixture.Call("create_project", createArgs);
+            Dictionary<string, object> createData = V3RequireOk(createResult, "create_project(starter_style=" + starterStyle + ")");
+            _output.WriteLine(
+                "V3 StepB create_project: starter_name='" + Convert.ToString(createData["starter_name"])
+                + "', starter_style='" + Convert.ToString(createData["starter_style"]) + "', directory='"
+                + Convert.ToString(createData["directory"]) + "', includes=["
+                + string.Join(", ", V3StringList(createData, "includes").ToArray()) + "].");
+            Assert.Equal(_fixture.ProjectDirectoryPath, Convert.ToString(createData["directory"]));
+            Assert.Equal(starterStyle, Convert.ToString(createData["starter_style"]));
+
+            string scratchInclude = string.Equals(starterStyle, "tab_style", StringComparison.Ordinal)
+                ? "Library_Controls"
+                : "Include";
+            ToolResult addResult = _fixture.Call("set_project_includes", Args(
+                "project_name", proj, "mode", "add", "includes", new List<object> { scratchInclude }));
+            Dictionary<string, object> addData = V3RequireOk(addResult, "set_project_includes(mode=add, " + scratchInclude + ")");
+            _output.WriteLine(
+                "V3 StepB set_project_includes(add " + scratchInclude + "): mode='" + Convert.ToString(addData["mode"])
+                + "', chain_health='" + Convert.ToString(addData["chain_health"]) + "', includes=["
+                + string.Join(", ", V3StringList(addData, "includes").ToArray()) + "].");
+            Assert.Equal("add", Convert.ToString(addData["mode"]));
+            Assert.Contains(scratchInclude, V3StringList(addData, "includes"),
+                StringComparer.OrdinalIgnoreCase);
+
+            ToolResult removeResult = _fixture.Call("set_project_includes", Args(
+                "project_name", proj, "mode", "remove", "includes", new List<object> { scratchInclude }));
+            Dictionary<string, object> removeData = V3RequireOk(removeResult, "set_project_includes(mode=remove, " + scratchInclude + ")");
+            _output.WriteLine(
+                "V3 StepB set_project_includes(remove " + scratchInclude + "): mode='" + Convert.ToString(removeData["mode"])
+                + "', chain_health='" + Convert.ToString(removeData["chain_health"]) + "', includes=["
+                + string.Join(", ", V3StringList(removeData, "includes").ToArray()) + "].");
+            Assert.Equal("remove", Convert.ToString(removeData["mode"]));
+            Assert.DoesNotContain(scratchInclude, V3StringList(removeData, "includes"),
+                StringComparer.OrdinalIgnoreCase);
+
+            // ---------- Step C: topology + equipment + tags ----------
+            Dictionary<string, object> topoData = V3RequireOk(_fixture.Call("provision_standalone_topology", Args(
+                "project_name", proj,
+                "cluster_name", cluster,
+                "computer_name", computer,
+                "dns_name", "localhost")), "provision_standalone_topology");
+            _output.WriteLine("V3 StepC provision_standalone_topology: " + FlattenValue(topoData) + ".");
+
+            Dictionary<string, object> ioData = V3RequireOk(_fixture.Call("provision_io_device", Args(
+                "project_name", proj,
+                "preset", "memory_disk",
+                "io_device_name", ioDevice,
+                "computer_name", computer)), "provision_io_device(memory_disk)");
+            _output.WriteLine("V3 StepC provision_io_device: " + FlattenValue(ioData) + ".");
+
+            Dictionary<string, object> equipData = V3RequireOk(_fixture.Call("bulk_upsert_equipment", Args(
+                "project_name", proj,
+                "equipment", new List<object>
+                {
+                    Args("name", "Plant", "cluster", cluster),
+                    Args("name", equipment, "cluster", cluster)
+                })), "bulk_upsert_equipment");
+            _output.WriteLine("V3 StepC bulk_upsert_equipment: " + FlattenValue(equipData) + ".");
+
+            Dictionary<string, object> tagData = V3RequireOk(_fixture.Call("bulk_upsert_variable_tags", Args(
+                "project_name", proj,
+                "tags", new List<object>
+                {
+                    // Memory (DISK) device addressing is type-prefixed
+                    // (Example DISK_PLC rows: DIGITAL=Dnnn, REAL=Rnnn, INT=Inn);
+                    // Modbus-style 00002/40001 addresses fail E2014 on a
+                    // MEMORY=TRUE device (first V3 live run evidence).
+                    Args("name", boolTag, "type", "DIGITAL", "io_device", ioDevice, "address", "D2",
+                        "cluster", cluster, "equipment", equipment, "item", "ValveOpen"),
+                    Args("name", realTag, "type", "REAL", "io_device", ioDevice, "address", "R1",
+                        "cluster", cluster, "equipment", equipment, "item", "ValvePos")
+                })), "bulk_upsert_variable_tags");
+            _output.WriteLine("V3 StepC bulk_upsert_variable_tags: " + FlattenValue(tagData) + ".");
+            foreach (string tagName in new[] { boolTag, realTag })
+            {
+                Dictionary<string, object> queried = V3RequireOk(_fixture.Call("query_variable_tags", Args(
+                    "project_name", proj, "name_pattern", tagName)), "query_variable_tags(" + tagName + ")");
+                _output.WriteLine(
+                    "V3 StepC query_variable_tags(" + tagName + "): total_count=" + Convert.ToInt32(queried["total_count"]) + ".");
+                Assert.True(Convert.ToInt32(queried["total_count"]) >= 1,
+                    "Tag '" + tagName + "' must be queryable after upsert.");
+            }
+
+            // ---------- Step D: search_graphics_library ----------
+            Dictionary<string, object> templateData = V3RequireOk(_fixture.Call("search_graphics_library", Args(
+                "project_name", proj, "kind", "template", "limit", 50)), "search_graphics_library(kind=template)");
+            List<Dictionary<string, object>> templateEntries = Rows(templateData["entries"]);
+            _output.WriteLine(
+                "V3 StepD search(kind=template): total_count=" + Convert.ToInt32(templateData["total_count"])
+                + ", cached=" + Convert.ToString(templateData["cached"]) + ", chain=["
+                + string.Join(", ", V3StringList(templateData, "chain_projects").ToArray()) + "], first=["
+                + string.Join(" ;; ", templateEntries.Take(5).Select(e =>
+                    Convert.ToString(e["kind"]) + "/" + Convert.ToString(e["name"]) + "@"
+                    + Convert.ToString(e["library"]) + "(" + Convert.ToString(e["source_project"]) + ")").ToArray()) + "].");
+            Assert.True(Convert.ToInt32(templateData["total_count"]) > 0,
+                "Template search must return real Templates from the active Include chain.");
+
+            Dictionary<string, object> chosenTemplate =
+                templateEntries.FirstOrDefault(e => string.Equals(Convert.ToString(e["name"]), "blank@-HD1080", StringComparison.OrdinalIgnoreCase))
+                ?? templateEntries.FirstOrDefault(e => string.Equals(Convert.ToString(e["name"]), "blank@HD1080", StringComparison.OrdinalIgnoreCase))
+                ?? templateEntries.FirstOrDefault(e => (Convert.ToString(e["name"]) ?? string.Empty).StartsWith("blank@", StringComparison.OrdinalIgnoreCase))
+                ?? templateEntries.First();
+            string templateLibrary = Convert.ToString(chosenTemplate["library"]);
+            string templateName = Convert.ToString(chosenTemplate["name"]);
+            string templateSource = Convert.ToString(chosenTemplate["source_project"]);
+            string templateRef = templateLibrary + "." + templateName;
+            _output.WriteLine(
+                "V3 StepD chosen template: '" + templateRef + "' (library_file='"
+                + Convert.ToString(chosenTemplate["library_file"]) + "', source_project='" + templateSource + "').");
+
+            Dictionary<string, object> valveData = V3RequireOk(_fixture.Call("search_graphics_library", Args(
+                "project_name", proj, "query", "valve", "limit", 500)), "search_graphics_library(query=valve)");
+            List<Dictionary<string, object>> valveEntries = Rows(valveData["entries"]);
+            int valveTotal = Convert.ToInt32(valveData["total_count"]);
+            _output.WriteLine(
+                "V3 StepD search(query=valve): total_count=" + valveTotal
+                + ", cached=" + Convert.ToString(valveData["cached"]) + ", first=["
+                + string.Join(" ;; ", valveEntries.Take(10).Select(e =>
+                    Convert.ToString(e["kind"]) + "/" + Convert.ToString(e["name"]) + "@"
+                    + Convert.ToString(e["library"]) + "(" + Convert.ToString(e["source_project"]) + ")").ToArray()) + "].");
+            Assert.True(valveTotal > 0, "Valve search must return real industrial Symbols/Genies (zero COM, metadata-only).");
+
+            Dictionary<string, object> valveCached = V3RequireOk(_fixture.Call("search_graphics_library", Args(
+                "project_name", proj, "query", "valve", "limit", 500)), "search_graphics_library(query=valve, repeat)");
+            Assert.True((bool)valveCached["cached"],
+                "Second identical search must be served from the in-memory catalog (cached=true, zero COM).");
+            Assert.Equal(valveTotal, Convert.ToInt32(valveCached["total_count"]));
+            _output.WriteLine(
+                "V3 StepD search(query=valve, repeat): cached=true, total_count=" + Convert.ToInt32(valveCached["total_count"]) + " (catalog cache proved).");
+
+            var placementPool = new List<Dictionary<string, object>>();
+            var poolKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<List<Dictionary<string, object>>> addToPool = delegate (List<Dictionary<string, object>> entries)
+            {
+                foreach (Dictionary<string, object> entry in entries)
+                {
+                    string key = Convert.ToString(entry["kind"]) + "|" + Convert.ToString(entry["source_project"])
+                        + "|" + Convert.ToString(entry["library"]) + "|" + Convert.ToString(entry["name"]);
+                    if (poolKeys.Add(key))
+                    {
+                        placementPool.Add(entry);
+                    }
+                }
+            };
+            addToPool(valveEntries);
+            foreach (string query in new[] { "motor", "pump", "indicator" })
+            {
+                Dictionary<string, object> qData = V3RequireOk(_fixture.Call("search_graphics_library", Args(
+                    "project_name", proj, "query", query, "limit", 100)), "search_graphics_library(query=" + query + ")");
+                int qTotal = Convert.ToInt32(qData["total_count"]);
+                _output.WriteLine(
+                    "V3 StepD search(query=" + query + "): total_count=" + qTotal
+                    + ", first=["
+                    + string.Join(" ;; ", Rows(qData["entries"]).Take(5).Select(e =>
+                        Convert.ToString(e["kind"]) + "/" + Convert.ToString(e["name"]) + "@"
+                        + Convert.ToString(e["library"]) + "(" + Convert.ToString(e["source_project"]) + ")").ToArray()) + "].");
+                Assert.True(qTotal > 0,
+                    "Search query '" + query + "' must return real industrial entries on the canonical machine.");
+                addToPool(Rows(qData["entries"]));
+            }
+
+            List<Dictionary<string, object>> candidates = placementPool
+                .Where(e => V3PlacementRank(e) < 99)
+                .OrderBy(e => V3PlacementRank(e))
+                .ThenBy(e => Convert.ToString(e["name"]), StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            _output.WriteLine(
+                "V3 StepD placement candidates (ranked, top 10): ["
+                + string.Join(" ;; ", candidates.Take(10).Select(e =>
+                    "#" + V3PlacementRank(e) + " " + Convert.ToString(e["kind"]) + "/" + Convert.ToString(e["name"])
+                    + "@" + Convert.ToString(e["library"]) + "(" + Convert.ToString(e["source_project"]) + ")").ToArray()) + "].");
+            Assert.True(candidates.Count > 0, "No placeable Symbol/Genie candidates from the library searches.");
+
+            // ---------- Studio-first session (graphics lane) ----------
+            bool accepted = _fixture.AttemptStudioVariant();
+            _output.WriteLine("V3 session attempt: accepted=" + accepted + " verified=" + _fixture.LastAttemptVerified + ".");
+            Assert.True(accepted && _fixture.LastAttemptVerified,
+                "Studio-first session did not verify ProjectSelected == '" + proj + "'. Outcome: " + _fixture.VariantOutcomeSummary);
+            Assert.True(
+                _fixture.LaunchPairedBuilderAndPoll(),
+                "Paired Builder launch did not verify ProjectSelected == '" + proj + "'. Paired: " + _fixture.PairedDiagnostic);
+
+            // ---------- Step E: graphics page with a REAL Symbol/Genie ----------
+            ToolResult createPage = _fixture.Call("create_graphics_page", Args(
+                "project_name", proj, "page_name", page, "template_name", templateRef));
+            string createLane = "explicit-template";
+            if (!createPage.Ok)
+            {
+                _output.WriteLine(
+                    "V3 StepE explicit-template create ('" + templateRef + "') failed verbatim: "
+                    + DescribeToolError(createPage) + "; trying style-only template create ('" + templateLibrary + "').");
+                createPage = _fixture.Call("create_graphics_page", Args(
+                    "project_name", proj, "page_name", page, "template_name", templateLibrary));
+                createLane = "style-only";
+            }
+
+            Dictionary<string, object> createPageData = _fixture.RequireBuilderOk(createPage, "create_graphics_page(" + page + ")");
+            _output.WriteLine(
+                "V3 StepE create_graphics_page: lane='" + createLane + "', template='" + templateRef
+                + "' (source_project='" + templateSource + "'), data=" + FlattenValue(createPageData) + ".");
+
+            Dictionary<string, object> chosenPlacement = null;
+            int placedAn = -1;
+            Dictionary<string, object> placedAppliedRow = null;
+            int placementAttempts = 0;
+            foreach (Dictionary<string, object> candidate in candidates)
+            {
+                if (placementAttempts >= 8)
+                {
+                    break;
+                }
+
+                string candKind = Convert.ToString(candidate["kind"]);
+                string candName = Convert.ToString(candidate["name"]);
+                string candLibrary = Convert.ToString(candidate["library"]);
+                string candSource = Convert.ToString(candidate["source_project"]);
+                Dictionary<string, object> placeOp = null;
+                if (string.Equals(candKind, "symbol", StringComparison.OrdinalIgnoreCase))
+                {
+                    placeOp = Op("kind", "place_symbol", "library_name", candLibrary, "symbol_name", candName,
+                        "library_project_name", candSource, "x", 300, "y", 250);
+                }
+                else if (string.Equals(candKind, "super_genie", StringComparison.OrdinalIgnoreCase))
+                {
+                    ToolResult genieProbe = _fixture.Call("inspect_genie", Args(
+                        "project_name", proj, "genie_name", candName, "library_name", candLibrary));
+                    if (!genieProbe.Ok)
+                    {
+                        _output.WriteLine(
+                            "V3 StepE candidate super_genie '" + candName + "@" + candLibrary + "' (" + candSource
+                            + ") probe failed verbatim: " + DescribeToolError(genieProbe) + "; trying next candidate.");
+                        placementAttempts++;
+                        continue;
+                    }
+
+                    Dictionary<string, object> probeData = LiveFixture.DataOf(genieProbe);
+                    var substitutions = new Dictionary<string, object>();
+                    foreach (Dictionary<string, object> paramRow in Rows(probeData["parameters"]))
+                    {
+                        string paramName = Convert.ToString(paramRow["name"]);
+                        if (string.IsNullOrWhiteSpace(paramName))
+                        {
+                            continue;
+                        }
+
+                        if (string.Equals(paramName.Trim(), "Tag", StringComparison.OrdinalIgnoreCase))
+                        {
+                            substitutions[paramName] = boolTag;
+                            continue;
+                        }
+
+                        string defaultValue = paramRow.ContainsKey("default_value")
+                            ? Convert.ToString(paramRow["default_value"])
+                            : null;
+                        substitutions[paramName] = !string.IsNullOrWhiteSpace(defaultValue)
+                            ? defaultValue
+                            : (paramName.IndexOf("equip", StringComparison.OrdinalIgnoreCase) >= 0 ? equipment : boolTag);
+                    }
+
+                    _output.WriteLine(
+                        "V3 StepE candidate super_genie '" + candName + "@" + candLibrary + "' (" + candSource
+                        + ") probed: substitutions=[" + string.Join(", ", substitutions.Keys.ToArray()) + "].");
+                    placeOp = Op("kind", "place_genie", "library_name", candLibrary, "genie_name", candName,
+                        "library_project_name", candSource, "x", 300, "y", 250, "substitutions", substitutions);
+                }
+                else
+                {
+                    continue;
+                }
+
+                placementAttempts++;
+                var ops = new List<object>
+                {
+                    placeOp,
+                    Op("kind", "place_primitive", "primitive_type", "text", "x", 70, "y", 90,
+                        "text", "ValveDemoV3 ValveMain")
+                };
+                _output.WriteLine(
+                    "V3 StepE placement attempt " + placementAttempts + ": kind=" + candKind + " name='"
+                    + candName + "' library='" + candLibrary + "' source='" + candSource
+                    + "' (place_symbol/place_genie + title Text only; ZERO rectangle/ellipse ops).");
+                ToolResult mutate = _fixture.Call("mutate_graphics_page", Args(
+                    "project_name", proj, "page_name", page, "operations", ops));
+                if (!mutate.Ok)
+                {
+                    _output.WriteLine(
+                        "V3 StepE placement attempt " + placementAttempts + " failed verbatim: "
+                        + DescribeToolError(mutate) + "; trying next candidate.");
+                    continue;
+                }
+
+                Dictionary<string, object> mutateData = LiveFixture.DataOf(mutate);
+                List<Dictionary<string, object>> appliedRows = Rows(mutateData["applied"]);
+                Assert.True(appliedRows.Count >= 1, "Placement batch must report at least one applied operation.");
+                chosenPlacement = candidate;
+                placedAppliedRow = appliedRows[0];
+                placedAn = Convert.ToInt32(appliedRows[0]["an"]);
+                _output.WriteLine(
+                    "V3 StepE placement SUCCEEDED on attempt " + placementAttempts + ": " + candKind + " '"
+                    + candName + "@" + candLibrary + "' (" + candSource + ") AN=" + placedAn
+                    + ", applied=" + FlattenValue(appliedRows) + ".");
+                break;
+            }
+
+            Assert.True(chosenPlacement != null,
+                "No real industrial Symbol/Genie candidate could be placed after "
+                + placementAttempts + " attempts (see verbatim per-attempt failures above).");
+            _output.WriteLine(
+                "V3 StepE chosen placement: kind='" + Convert.ToString(chosenPlacement["kind"]) + "' name='"
+                + Convert.ToString(chosenPlacement["name"]) + "' library='" + Convert.ToString(chosenPlacement["library"])
+                + "' source_project='" + Convert.ToString(chosenPlacement["source_project"]) + "' AN=" + placedAn
+                + ", applied object_type='" + Convert.ToString(DictValue(placedAppliedRow, "object_type")) + "'.");
+
+            ToolResult inspectResult = _fixture.Call("inspect_graphics_page", Args(
+                "project_name", proj, "page_name", page));
+            Dictionary<string, object> inspectData = _fixture.RequireBuilderOk(inspectResult, "inspect_graphics_page(" + page + ")");
+            List<Dictionary<string, object>> pageObjects = Rows(inspectData["objects"]);
+            foreach (Dictionary<string, object> obj in pageObjects)
+            {
+                _output.WriteLine(
+                    "V3 StepE inspect object AN=" + Convert.ToString(obj["an"]) + " type='"
+                    + Convert.ToString(obj["object_type"]) + "' genie_name='"
+                    + Convert.ToString(DictValue(obj, "genie_name")) + "' genie_library='"
+                    + Convert.ToString(DictValue(obj, "genie_library")) + "' text='"
+                    + Convert.ToString(DictValue(obj, "text")) + "'.");
+            }
+
+            Dictionary<string, object> placedRow = pageObjects.FirstOrDefault(o => Convert.ToInt32(o["an"]) == placedAn);
+            Assert.True(placedRow != null,
+                "inspect_graphics_page must show the placed real Symbol/Genie AN " + placedAn + " on page " + page + ".");
+            string placedType = Convert.ToString(placedRow["object_type"]) ?? string.Empty;
+            Assert.False(
+                string.Equals(placedType, "SquareV3", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(placedType, "CircleV2", StringComparison.OrdinalIgnoreCase),
+                "Placed object must be a real Symbol/Genie, not a raw rectangle/circle primitive (type='" + placedType + "').");
+            string placedGenieName = Convert.ToString(DictValue(placedRow, "genie_name"));
+            if (!string.IsNullOrWhiteSpace(placedGenieName))
+            {
+                Assert.Equal(Convert.ToString(chosenPlacement["name"]), placedGenieName);
+            }
+
+            Assert.True(pageObjects.Any(o =>
+                    string.Equals(Convert.ToString(o["object_type"]), "Text", StringComparison.OrdinalIgnoreCase)
+                    && (Convert.ToString(DictValue(o, "text")) ?? string.Empty).IndexOf("ValveDemoV3", StringComparison.Ordinal) >= 0),
+                "Page must carry the readable title Text label placed with the real Symbol/Genie.");
+            _output.WriteLine(
+                "V3 StepE inspect verdict: placed AN " + placedAn + " present as type='" + placedType
+                + "' genie_name='" + (placedGenieName ?? "(absent)") + "' (chosen '" + Convert.ToString(chosenPlacement["name"]) + "'); title Text present.");
+
+            ToolResult previewResult = _fixture.Call("preview_graphics_page", Args(
+                "project_name", proj, "page_name", page, "mode", "full"));
+            Dictionary<string, object> previewData = _fixture.RequireBuilderOk(previewResult, "preview_graphics_page(full)");
+            int previewW = Convert.ToInt32(previewData["width"]);
+            int previewH = Convert.ToInt32(previewData["height"]);
+            _output.WriteLine(
+                "V3 StepE preview(full): capture_source='" + Convert.ToString(previewData["capture_source"])
+                + "', dims=" + previewW + "x" + previewH + ", bytes="
+                + (previewResult.ImageBytes != null ? previewResult.ImageBytes.Length : 0) + ".");
+            Assert.Equal("full_window", Convert.ToString(previewData["capture_source"]));
+            Assert.True(previewW > 200 && previewH > 110,
+                "Full-window preview must exceed thumbnail dims 200x110 (got " + previewW + "x" + previewH + ").");
+            AssertPngWithDims(previewResult.ImageBytes, previewW, previewH, "V3 preview full");
+            SaveV3Png(previewResult.ImageBytes, "v3-valvedemo-preview.png");
+
+            // ---------- Step F: param Startup + pack + clean compile ----------
+            _fixture.CloseLaunchedSessionForPack();
+
+            var paramRows = new List<object>
+            {
+                Args("section", "Page", "name", "Startup", "value", page, "comment", "V3 live gate startup page"),
+                Args("section", "V3Gate", "name", "ScratchToDelete", "value", "scratch", "comment", "V3 delete_parameters scratch")
+            };
+            if (string.Equals(starterStyle, "situational_awareness", StringComparison.Ordinal))
+            {
+                // SA starters drive Runtime startup from the MultiMonitors
+                // screen profile ([MultiMonitors]StartupPageScreen1 =
+                // Master_PageMenu1_HD1080 in the SA starter param.DBF; no
+                // (Page,Startup)/(Client,StartupCode) rows exist there), so
+                // [Page]Startup alone lands on the empty SA master workspace
+                // (fourth V3 live run screenshot). Point Screen1's startup
+                // page at the built page as well; [Page]Startup remains the
+                // project-portable declaration configure_computer_setup
+                // keys its INI clearing on.
+                paramRows.Add(Args("section", "MultiMonitors", "name", "StartupPageScreen1", "value", page,
+                    "comment", "V3 live gate SA screen startup page"));
+            }
+
+            ToolResult paramUpsert = _fixture.Call("bulk_upsert_parameters", Args(
+                "project_name", proj,
+                "parameters", paramRows));
+            Dictionary<string, object> paramData = V3RequireOk(paramUpsert, "bulk_upsert_parameters([Page]Startup)");
+            string paramWarnings = string.Join(" ;; ", paramUpsert.Warnings.ToArray());
+            _output.WriteLine(
+                "V3 StepF bulk_upsert_parameters: created=" + FlattenValue(paramData["created"])
+                + ", updated=" + FlattenValue(paramData["updated"]) + ", warnings=[" + paramWarnings + "].");
+            Assert.DoesNotContain(paramUpsert.Warnings, w =>
+                w.IndexOf("startup_page_not_found", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            Dictionary<string, object> startupList = V3RequireOk(_fixture.Call("list_parameters", Args(
+                "project_name", proj, "section", "Page", "name", "Startup", "include_inherited", false)),
+                "list_parameters([Page]Startup)");
+            List<Dictionary<string, object>> startupRows = Rows(startupList["parameters"]);
+            _output.WriteLine(
+                "V3 StepF list_parameters([Page]Startup, own): rows=" + startupRows.Count
+                + (startupRows.Count > 0
+                    ? ", value='" + Convert.ToString(startupRows[0]["value"]) + "', source_project='"
+                        + Convert.ToString(startupRows[0]["source_project"]) + "'"
+                    : string.Empty) + ".");
+            Assert.Single(startupRows);
+            Assert.Equal(page, Convert.ToString(startupRows[0]["value"]));
+
+            if (string.Equals(starterStyle, "situational_awareness", StringComparison.Ordinal))
+            {
+                Dictionary<string, object> mmList = V3RequireOk(_fixture.Call("list_parameters", Args(
+                    "project_name", proj, "section", "MultiMonitors", "name", "StartupPageScreen1", "include_inherited", false)),
+                    "list_parameters([MultiMonitors]StartupPageScreen1)");
+                List<Dictionary<string, object>> mmRows = Rows(mmList["parameters"]);
+                _output.WriteLine(
+                    "V3 StepF list_parameters([MultiMonitors]StartupPageScreen1, own): rows=" + mmRows.Count
+                    + (mmRows.Count > 0
+                        ? ", value='" + Convert.ToString(mmRows[0]["value"]) + "' (starter-shipped Master_PageMenu1_HD1080 overridden)"
+                        : string.Empty) + ".");
+                Assert.Single(mmRows);
+                Assert.Equal(page, Convert.ToString(mmRows[0]["value"]));
+            }
+
+            Dictionary<string, object> paramDelete = V3RequireOk(_fixture.Call("delete_parameters", Args(
+                "project_name", proj,
+                "parameters", new List<object> { Args("section", "V3Gate", "name", "ScratchToDelete") })),
+                "delete_parameters(scratch)");
+            _output.WriteLine("V3 StepF delete_parameters(scratch): deleted=" + FlattenValue(paramDelete["deleted"]) + ".");
+            Dictionary<string, object> scratchList = V3RequireOk(_fixture.Call("list_parameters", Args(
+                "project_name", proj, "section", "V3Gate", "name", "ScratchToDelete", "include_inherited", false)),
+                "list_parameters(scratch after delete)");
+            Assert.Empty(Rows(scratchList["parameters"]));
+
+            Dictionary<string, object> packData = V3RequireOk(_fixture.Call("pack_project", Args("project_name", proj)), "pack_project");
+            _output.WriteLine(
+                "V3 StepF pack_project: removed_records=" + Convert.ToInt32(packData["removed_records"])
+                + ", indexes_rebuilt=[" + string.Join(", ", V3StringList(packData, "indexes_rebuilt").ToArray()) + "].");
+
+            _fixture.RelaunchStudioFirstSession();
+            DateTime? errlogBefore = _fixture.ErrlogLastWriteUtc();
+            Dictionary<string, object> compileData = CompileLiveV3("V3 gate clean compile");
+            DateTime? errlogAfter = _fixture.ErrlogLastWriteUtc();
+            // Recorded, not asserted: a fully clean compile (0 diagnostics)
+            // leaves Errlog.dbf untouched, so its mtime does not advance
+            // (second V3 live run evidence). success=true + zero
+            // diagnostics from the bridge's compiler-exit wait is the verdict.
+            _output.WriteLine(
+                "V3 StepF Errlog.dbf mtime (clean compile): " + FormatMtime(errlogBefore)
+                + " -> " + FormatMtime(errlogAfter) + " (not asserted; clean compiles may not rewrite Errlog.dbf).");
+            AssertCleanCompileV3(compileData, "V3 gate clean compile");
+            _output.WriteLine("V3 StepF compile verdict: success=true with zero ERROR/FATAL diagnostics (asserted).");
+
+            // ---------- Step G: configure_computer_setup ----------
+            _fixture.CloseLaunchedSessionForPack();
+
+            string iniPath = _fixture.TempIniPathValue;
+            _output.WriteLine("V3 StepG temp ini: " + iniPath);
+            Assert.True(!string.IsNullOrEmpty(iniPath) && File.Exists(iniPath),
+                "Temp sibling Config\\citect.ini must exist for configure_computer_setup.");
+            string iniHashDryBefore = FileSha256(iniPath);
+            string iniTextBeforeDry = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+            Assert.Contains("Startup=OldStalePage", iniTextBeforeDry);
+            Assert.Contains("; V3-live-gate preserved comment", iniTextBeforeDry);
+            _output.WriteLine("V3 StepG ini sha256(before dry_run)=" + iniHashDryBefore + " (stale [Page]Startup=OldStalePage seeded).");
+
+            Dictionary<string, object> dryData = V3RequireOk(_fixture.Call("configure_computer_setup", Args(
+                "project_name", proj, "dry_run", true)), "configure_computer_setup(dry_run:true)");
+            List<Dictionary<string, object>> dryChanges = Rows(dryData["changes"]);
+            _output.WriteLine(
+                "V3 StepG configure(dry_run:true): ini_path='" + Convert.ToString(dryData["ini_path"])
+                + "', cluster='" + Convert.ToString(dryData["cluster"]) + "', startup_page_from_param='"
+                + Convert.ToString(dryData["startup_page_from_param"]) + "', change_count="
+                + Convert.ToInt32(dryData["change_count"]) + ", backups=" + FlattenValue(dryData["backups"]) + ".");
+            foreach (Dictionary<string, object> change in dryChanges)
+            {
+                _output.WriteLine(
+                    "V3 StepG dry change: [" + Convert.ToString(change["section"]) + "] "
+                    + Convert.ToString(change["key"]) + ": '" + (Convert.ToString(change["before"]) ?? "(absent)")
+                    + "' -> '" + (Convert.ToString(change["after"]) ?? "(removed)") + "'.");
+            }
+
+            Assert.Equal(iniPath, Convert.ToString(dryData["ini_path"]));
+            Assert.True((bool)dryData["dry_run"]);
+            Assert.Empty((List<object>)dryData["backups"]);
+            Assert.Equal(iniHashDryBefore, FileSha256(iniPath));
+            _output.WriteLine("V3 StepG dry_run left temp ini bytes UNCHANGED (sha256 identical).");
+            Assert.Equal(page, Convert.ToString(dryData["startup_page_from_param"]));
+            Assert.Contains(dryChanges, c =>
+                string.Equals(Convert.ToString(c["section"]), "Page", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Convert.ToString(c["key"]), "Startup", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Convert.ToString(c["before"]), "OldStalePage", StringComparison.Ordinal)
+                && c["after"] == null);
+            // [CtEdit]RUN is already converged before Step G (Studio rewrites
+            // RUN to the opened Project in the temp ini during the graphics/
+            // compile sessions), so it correctly produces NO dry change; the
+            // remaining CtEdit diff is LASTSETUPPATH. RUN convergence itself
+            // is asserted on the ini text below (before and after live).
+            string runLineBefore = iniTextBeforeDry.Split('\n')
+                .Select(l => l.Trim())
+                .FirstOrDefault(l => l.StartsWith("RUN=", StringComparison.OrdinalIgnoreCase));
+            _output.WriteLine("V3 StepG [CtEdit]RUN line before dry_run: '" + (runLineBefore ?? "(absent)") + "'.");
+            Assert.True(runLineBefore != null
+                && string.Equals(runLineBefore.Substring(4).Trim(), _fixture.ProjectDirectoryPath, StringComparison.OrdinalIgnoreCase),
+                "[CtEdit]RUN must already point at the temp ValveDemoV3 directory before configure (Studio-converged; absent from the dry diff for that reason).");
+            Assert.Contains(dryChanges, c =>
+                string.Equals(Convert.ToString(c["section"]), "CtEdit", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Convert.ToString(c["key"]), "LASTSETUPPATH", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Convert.ToString(c["after"]), _fixture.ProjectDirectoryPath, StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(dryChanges, c =>
+                string.Equals(Convert.ToString(c["section"]), "Client", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(dryChanges, c =>
+                (Convert.ToString(c["section"]) ?? string.Empty).IndexOf("IOServer.", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            Dictionary<string, object> liveData = V3RequireOk(_fixture.Call("configure_computer_setup", Args(
+                "project_name", proj, "dry_run", false)), "configure_computer_setup(dry_run:false)");
+            List<Dictionary<string, object>> liveChanges = Rows(liveData["changes"]);
+            _output.WriteLine(
+                "V3 StepG configure(live): operation_id='" + Convert.ToString(liveData["operation_id"])
+                + "', backups=" + FlattenValue(liveData["backups"]) + ", change_count="
+                + Convert.ToInt32(liveData["change_count"]) + ", changes_match_dry="
+                + (V3ChangeTuples(dryChanges).SequenceEqual(V3ChangeTuples(liveChanges))) + ".");
+            Assert.False(string.IsNullOrWhiteSpace(Convert.ToString(liveData["operation_id"])));
+            Assert.True(((List<object>)liveData["backups"]).Count >= 1,
+                "Live configure must take a Snapshot Backup of the temp ini first.");
+            Assert.True(V3ChangeTuples(dryChanges).SequenceEqual(V3ChangeTuples(liveChanges)),
+                "Live configure changes must exactly match the dry_run diff (same ini, no intervening write).");
+
+            string iniTextAfterLive = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+            Assert.DoesNotContain("Startup=OldStalePage", iniTextAfterLive);
+            Assert.Contains("; V3-live-gate preserved comment", iniTextAfterLive);
+            Assert.Contains("ScanTime=250", iniTextAfterLive);
+            Assert.Contains("[Client]", iniTextAfterLive);
+            Assert.Contains("ComputerRole=0", iniTextAfterLive);
+            Assert.Contains("RUN=" + _fixture.ProjectDirectoryPath, iniTextAfterLive);
+            foreach (Dictionary<string, object> serverRow in Rows(liveData["servers"]))
+            {
+                string sectionName = Convert.ToString(serverRow["section"]);
+                _output.WriteLine(
+                    "V3 StepG live server section: [" + sectionName + "] role='"
+                    + Convert.ToString(serverRow["role"]) + "' name='" + Convert.ToString(serverRow["name"]) + "'.");
+                Assert.Contains("[" + sectionName + "]", iniTextAfterLive);
+            }
+            _output.WriteLine(
+                "V3 StepG live ini verdict: stale [Page]Startup removed, preserved comment + [Page]ScanTime=250 + [Client]ComputerRole=0 + [CtEdit]RUN written (asserted in text).");
+
+            Dictionary<string, object> secondData = V3RequireOk(_fixture.Call("configure_computer_setup", Args(
+                "project_name", proj, "dry_run", false)), "configure_computer_setup(second live, idempotency)");
+            _output.WriteLine(
+                "V3 StepG configure(second live): change_count=" + Convert.ToInt32(secondData["change_count"])
+                + ", operation_id='" + Convert.ToString(secondData["operation_id"]) + "' (idempotent convergence asserted).");
+            Assert.Equal(0, Convert.ToInt32(secondData["change_count"]));
+            Assert.Empty(Rows(secondData["changes"]));
+
+            // ---------- Step H: bounded Runtime launch + screenshot ----------
+            _output.WriteLine("V3 StepH runtime attempt (single bounded attempt, Spike A verdict): launching Runtime from the configure-written temp ini.");
+            List<int> runtimeBefore = _fixture.SnapshotRuntimePids();
+            _output.WriteLine(
+                "V3 StepH runtime pids before: [" + string.Join(", ", runtimeBefore.Select(p => p.ToString()).ToArray()) + "].");
+            bool screenshotProved = false;
+            string screenshotEvidence = "(not attempted)";
+            try
+            {
+                ToolResult startResult = _fixture.Call("runtime_start", Args("project_name", proj));
+                _output.WriteLine(
+                    "V3 StepH runtime_start: ok=" + startResult.Ok
+                    + (startResult.Ok
+                        ? ", data=" + FlattenValue(startResult.Data)
+                        : ", verbatim error=" + DescribeToolError(startResult))
+                    + ", warnings=[" + string.Join(" ;; ", startResult.Warnings.ToArray()) + "].");
+
+                DateTime deadline = DateTime.UtcNow.AddSeconds(90);
+                bool modalDismissed = false;
+                string lastWindowsDescription = "(none yet)";
+                while (DateTime.UtcNow < deadline && !screenshotProved)
+                {
+                    List<int> ownedNow = _fixture.SnapshotRuntimePids()
+                        .Where(p => !runtimeBefore.Contains(p)).ToList();
+                    string windowsNow = _fixture.DescribeRuntimeWindows(ownedNow);
+                    if (!string.Equals(windowsNow, lastWindowsDescription, StringComparison.Ordinal))
+                    {
+                        // Change-only logging: the owned tree-stable window list
+                        // is long and repeats verbatim every poll otherwise.
+                        string trimmedWindows = windowsNow.Length > 600
+                            ? windowsNow.Substring(0, 600) + "...(truncated)"
+                            : windowsNow;
+                        _output.WriteLine(
+                            "V3 StepH poll (windows changed): owned runtime pids=[" + string.Join(", ", ownedNow.Select(p => p.ToString()).ToArray())
+                            + "], windows: " + trimmedWindows + ".");
+                        lastWindowsDescription = windowsNow;
+                    }
+
+                    if (ownedNow.Count > 0 && !modalDismissed)
+                    {
+                        modalDismissed = _fixture.DismissRuntimeDemoModeModal(ownedNow);
+                    }
+
+                    ToolResult shot = _fixture.Call("runtime_capture_screenshot", Args("project_name", proj));
+                    string shotLane = "project_name-filtered";
+                    if (!shot.Ok)
+                    {
+                        // SA Client window titles are template-driven
+                        // ("Master (startup) page for HD1080 res", fourth V3
+                        // live run) and contain no Project name, so the
+                        // project-filtered lane legitimately finds nothing.
+                        // Fall back to the tool's documented no-filter lane
+                        // (first visible titled Citect32 window); safety here
+                        // rests on the before-set being empty, so the only
+                        // visible titled Citect32 Client can be this test's
+                        // own launched Runtime. Both lanes logged verbatim.
+                        _output.WriteLine(
+                            "V3 StepH project-filtered screenshot failed verbatim: " + DescribeToolError(shot)
+                            + "; trying no-filter lane (Args() with no project_name).");
+                        shot = _fixture.Call("runtime_capture_screenshot", Args());
+                        shotLane = "no-filter";
+                    }
+
+                    if (shot.Ok)
+                    {
+                        Dictionary<string, object> shotData = LiveFixture.DataOf(shot);
+                        int shotW = Convert.ToInt32(shotData["width"]);
+                        int shotH = Convert.ToInt32(shotData["height"]);
+                        _output.WriteLine(
+                            "V3 StepH runtime_capture_screenshot (" + shotLane + " lane): capture_source='"
+                            + Convert.ToString(shotData["capture_source"]) + "', dims=" + shotW + "x" + shotH
+                            + ", bytes=" + (shot.ImageBytes != null ? shot.ImageBytes.Length : 0)
+                            + ", project_name='" + Convert.ToString(shotData["project_name"]) + "'.");
+                        if (shotW > 200 && shotH > 110 && shot.ImageBytes != null && shot.ImageBytes.Length > 24
+                            && shot.ImageBytes[0] == (byte)0x89)
+                        {
+                            AssertPngWithDims(shot.ImageBytes, shotW, shotH, "V3 runtime screenshot");
+                            SaveV3Png(shot.ImageBytes, "v3-valvedemo-runtime.png");
+                            screenshotProved = true;
+                            screenshotEvidence = "runtime_capture_screenshot ok (" + shotLane + " lane), capture_source='"
+                                + Convert.ToString(shotData["capture_source"]) + "', " + shotW + "x" + shotH
+                                + " PNG, saved v3-valvedemo-runtime.png";
+                            break;
+                        }
+
+                        screenshotEvidence = "capture returned " + shotW + "x" + shotH
+                            + " (modal-sized or non-PNG); continuing bounded poll";
+                        _output.WriteLine("V3 StepH " + screenshotEvidence + ".");
+                    }
+                    else
+                    {
+                        screenshotEvidence = "runtime_capture_screenshot verbatim: " + DescribeToolError(shot);
+                        _output.WriteLine("V3 StepH screenshot attempt: " + screenshotEvidence + ".");
+                    }
+
+                    Thread.Sleep(3000);
+                }
+            }
+            finally
+            {
+                List<int> ownedAtTeardown = _fixture.SnapshotRuntimePids()
+                    .Where(p => !runtimeBefore.Contains(p)).ToList();
+                screenshotEvidence = screenshotProved
+                    ? screenshotEvidence
+                    : screenshotEvidence + "; final owned pids=["
+                        + string.Join(", ", ownedAtTeardown.Select(p => p.ToString()).ToArray()) + "], windows: "
+                        + _fixture.DescribeRuntimeWindows(ownedAtTeardown);
+                _fixture.TeardownRuntimeProcesses(runtimeBefore);
+                List<int> runtimeAfter = _fixture.SnapshotRuntimePids();
+                _output.WriteLine(
+                    "V3 StepH runtime pids after teardown: [" + string.Join(", ", runtimeAfter.Select(p => p.ToString()).ToArray())
+                    + "] (before-set preserved verbatim).");
+                Assert.True(new HashSet<int>(runtimeAfter).SetEquals(runtimeBefore),
+                    "Runtime teardown must leave exactly the before-set (foreign pids untouched, owned pids gone).");
+            }
+
+            _output.WriteLine(
+                screenshotProved
+                    ? "V3 StepH RUNTIME_SCREENSHOT_PROVED: " + screenshotEvidence + "."
+                    : "V3 StepH RUNTIME_SCREENSHOT_NOT_PROVED (keyless Demo Mode / RuntimeManager bounded attempt exhausted; recorded honestly): "
+                        + screenshotEvidence + ".");
+
+            // Real workstation files untouched throughout.
+            string masterHashAfter = FileSha256(realMasterPath);
+            string iniHashAfter = FileSha256(realIniPath);
+            _output.WriteLine("V3 real MASTER.DBF sha256(after)=" + masterHashAfter + " (unchanged=" + (masterHashAfter == masterHashBefore) + ").");
+            _output.WriteLine("V3 real citect.ini sha256(after)=" + iniHashAfter + " (unchanged=" + (iniHashAfter == iniHashBefore) + ").");
+            Assert.Equal(masterHashBefore, masterHashAfter);
+            Assert.Equal(iniHashBefore, iniHashAfter);
+
+            _output.WriteLine(
+                "V3 gate complete: Steps A-G proved live (see verdicts above); StepH screenshotProved="
+                + screenshotProved + ".");
+        }
+
+        private Dictionary<string, object> CompileLiveV3(string label)
+        {
+            ToolResult compile = _fixture.Call("compile_project", Args(
+                "project_name", "ValveDemoV3", "pack_first", false));
+            Dictionary<string, object> data = _fixture.RequireBuilderOk(compile, "compile_project(" + label + ")");
+            List<object> diagnostics = Assert.IsType<List<object>>(data["diagnostics"]);
+            _output.WriteLine(
+                "V3 compile [" + label + "]: success=" + (bool)data["success"]
+                + ", diagnostics=" + diagnostics.Count
+                + ", raw_head='" + Head(Convert.ToString(data["raw_text"]) ?? string.Empty, 200) + "'."
+                + " diagnostics_verbatim: " + DescribeAllDiagnosticRows(diagnostics) + ".");
+            return data;
+        }
+
+        private void AssertCleanCompileV3(Dictionary<string, object> data, string label)
+        {
+            List<object> diagnostics = Assert.IsType<List<object>>(data["diagnostics"]);
+            Assert.True((bool)data["success"],
+                "Compile [" + label + "] must succeed. Diagnostics: " + DescribeAllDiagnosticRows(diagnostics));
+            Assert.DoesNotContain(diagnostics, HasBlockingSeverity);
+        }
+
+        private static List<string> V3ChangeTuples(List<Dictionary<string, object>> changes)
+        {
+            return changes.Select(c =>
+                Convert.ToString(c["section"]) + "|" + Convert.ToString(c["key"]) + "|"
+                + (Convert.ToString(c["before"]) ?? "(absent)") + "->"
+                + (Convert.ToString(c["after"]) ?? "(removed)")).ToList();
+        }
+
         private void AssertMtimeAdvanced(DateTime? before, DateTime? after, string label)
         {
             bool advanced = after.HasValue && (!before.HasValue || after.Value > before.Value);
@@ -2697,6 +3568,31 @@ namespace CitechMcp.Tests
             private readonly RegistryVariant _variant;
             private string _realMasterSourcePath;
             private string _registryDiffSummary = "(none captured)";
+            private readonly string _effectiveProjectName;
+            private string _v3StarterStyle = "situational_awareness";
+
+            /// <summary>Ticket #41: the Project this fixture builds (Live17Proj by
+            /// default; ValveDemoV3 for the V3 gate). Paths/polls that must name
+            /// the built Project (LASTDATABASE, ProjectSelected verification,
+            /// PROJECT.CIT stamp) use this instead of the V1 const.</summary>
+            public string EffectiveProjectName
+            {
+                get { return _effectiveProjectName ?? ProjectName; }
+            }
+
+            /// <summary>Ticket #41: Starter Style the V3 sequence creates with
+            /// ("situational_awareness" by default; read by ApplyRegistryVariant
+            /// to pick the temp-registry keep-set). Set before AttemptStudioVariant.</summary>
+            public string V3StarterStyle
+            {
+                get { return _v3StarterStyle; }
+                set { _v3StarterStyle = value; }
+            }
+
+            public string ProjectDirectoryPath { get { return _projectDirectory; } }
+            public string UserRootPath { get { return _userRoot; } }
+            public string RootPath { get { return _root; } }
+            public string TempIniPathValue { get { return _tempIniPath; } }
 
             /// <summary>Phase E per-variant outcome bundle text (set by AttemptStudioVariant).</summary>
             public string VariantOutcomeSummary { get; private set; }
@@ -2722,10 +3618,11 @@ namespace CitechMcp.Tests
             /// <summary>Phase E paired-launch diagnostic bundle text (set by LaunchPairedBuilderAndPoll).</summary>
             public string PairedDiagnostic { get; private set; }
 
-            public LiveFixture(ITestOutputHelper output, RegistryVariant variant = RegistryVariant.EnginePrunedV1)
+            public LiveFixture(ITestOutputHelper output, RegistryVariant variant = RegistryVariant.EnginePrunedV1, string projectNameOverride = null)
             {
                 _output = output;
                 _variant = variant;
+                _effectiveProjectName = string.IsNullOrWhiteSpace(projectNameOverride) ? ProjectName : projectNameOverride.Trim();
 
                 CitectHostEnvironment probe = new CitectHostEnvironment();
                 ResolvedPath realHome = probe.ResolveCitectHomePath();
@@ -2753,7 +3650,7 @@ namespace CitechMcp.Tests
                 string dataRoot = Path.Combine(_root, "Data");
                 _userRoot = Path.Combine(dataRoot, "User");
                 string starterDirectory = Path.Combine(dataRoot, "Starter");
-                _projectDirectory = Path.Combine(_userRoot, ProjectName);
+                _projectDirectory = Path.Combine(_userRoot, EffectiveProjectName);
                 Directory.CreateDirectory(_userRoot);
                 Directory.CreateDirectory(starterDirectory);
                 Directory.CreateDirectory(Path.Combine(_root, "AppData", "CitechMcp", "locks"));
@@ -2910,7 +3807,7 @@ namespace CitechMcp.Tests
                     "Restarted session verify: " + verified + " timeline=" + timeline + ".");
                 Assert.True(
                     verified,
-                    "Restarted session did not verify ProjectSelected == '" + ProjectName
+                    "Restarted session did not verify ProjectSelected == '" + EffectiveProjectName
                     + "'. Last error: " + lastError + ". Timeline: " + timeline);
                 _output.WriteLine("Builder PID identity after restart: " + _builderPid + ".");
             }
@@ -3030,7 +3927,7 @@ namespace CitechMcp.Tests
                     "Relaunched session verify: " + verified + " timeline=" + timeline + ".");
                 Assert.True(
                     verified,
-                    "Relaunched session did not verify ProjectSelected == '" + ProjectName
+                    "Relaunched session did not verify ProjectSelected == '" + EffectiveProjectName
                     + "'. Last error: " + lastError + ". Timeline: " + timeline);
                 LastAttemptVerified = verified;
                 _output.WriteLine("Builder PID identity after relaunch: " + _builderPid + ".");
@@ -3622,6 +4519,241 @@ namespace CitechMcp.Tests
                 }
             }
 
+            // ----------------------------------------------------------
+            // Ticket #41 Step H: Runtime tracking/teardown helpers.
+            // Only processes in the Runtime name set that were NOT in the
+            // caller's before-snapshot are ever touched (the V3 gate
+            // asserts the before-set is empty, so anything appearing is
+            // this test's own launch tree; the pump simulator is a
+            // `python` process and can never match).
+            // ----------------------------------------------------------
+
+            private static readonly string[] RuntimeProcessNames =
+            {
+                "Citect32", "RuntimeManager", "SE.SCADA.RuntimeManager.BackEndHost"
+            };
+
+            public List<int> SnapshotRuntimePids()
+            {
+                var pids = new SortedSet<int>();
+                foreach (string processName in RuntimeProcessNames)
+                {
+                    try
+                    {
+                        foreach (Process process in Process.GetProcessesByName(processName))
+                        {
+                            pids.Add(process.Id);
+                            process.Dispose();
+                        }
+                    }
+                    catch
+                    {
+                        // Name-based probe is best-effort per name.
+                    }
+                }
+
+                return new List<int>(pids);
+            }
+
+            /// <summary>Top-level window titles owned by the given PIDs, plus
+            /// joined child texts for dialog-class windows (licence modal evidence).</summary>
+            public string DescribeRuntimeWindows(List<int> pids)
+            {
+                var owned = new HashSet<int>(pids);
+                var parts = new List<string>();
+                EnumWindowProc collect = delegate (IntPtr hWnd, IntPtr lParam)
+                {
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (!owned.Contains((int)pid))
+                    {
+                        return true;
+                    }
+
+                    string title = WindowTextOf(hWnd);
+                    string entry = "pid=" + pid + " title='" + (title ?? string.Empty) + "'";
+                    if (string.Equals(GetClassName(hWnd), "#32770", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var childTexts = new List<string>();
+                        EnumWindowProc child = delegate (IntPtr childHWnd, IntPtr childLParam)
+                        {
+                            string text = WindowTextOf(childHWnd);
+                            if (!string.IsNullOrWhiteSpace(text))
+                            {
+                                childTexts.Add(text.Trim());
+                            }
+
+                            return true;
+                        };
+                        EnumChildWindows(hWnd, child, IntPtr.Zero);
+                        entry += " dialogTexts=[" + string.Join(" | ", childTexts.ToArray()) + "]";
+                    }
+
+                    parts.Add(entry);
+                    return true;
+                };
+                EnumWindows(collect, IntPtr.Zero);
+                return parts.Count == 0 ? "(no top-level windows for tracked runtime pids)" : string.Join("; ", parts.ToArray());
+            }
+
+            /// <summary>
+            /// Dismiss the keyless-machine licence modal ("No protection key
+            /// found / Press OK to run in Demo Mode?", Spike A) when it is
+            /// owned by one of THIS test's tracked Runtime PIDs. Returns true
+            /// when an OK click was posted and the dialog is gone.
+            /// </summary>
+            public bool DismissRuntimeDemoModeModal(List<int> ownedPids)
+            {
+                var owned = new HashSet<int>(ownedPids);
+                IntPtr dialog = IntPtr.Zero;
+                string dialogTitle = null;
+                string dialogTexts = null;
+                EnumWindowProc collect = delegate (IntPtr hWnd, IntPtr lParam)
+                {
+                    if (dialog != IntPtr.Zero || !IsWindowVisible(hWnd))
+                    {
+                        return true;
+                    }
+
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (!owned.Contains((int)pid))
+                    {
+                        return true;
+                    }
+
+                    var texts = new List<string>();
+                    EnumWindowProc child = delegate (IntPtr childHWnd, IntPtr childLParam)
+                    {
+                        string text = WindowTextOf(childHWnd);
+                        if (!string.IsNullOrWhiteSpace(text))
+                        {
+                            texts.Add(text.Trim());
+                        }
+
+                        return true;
+                    };
+                    EnumChildWindows(hWnd, child, IntPtr.Zero);
+                    string joined = string.Join(" | ", texts.ToArray());
+                    string title = WindowTextOf(hWnd) ?? string.Empty;
+                    if (joined.IndexOf("protection key", StringComparison.OrdinalIgnoreCase) >= 0
+                        || joined.IndexOf("Demo Mode", StringComparison.OrdinalIgnoreCase) >= 0
+                        || string.Equals(title.Trim(), "Error", StringComparison.OrdinalIgnoreCase)
+                            && joined.IndexOf("protection", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        dialog = hWnd;
+                        dialogTitle = title;
+                        dialogTexts = joined;
+                    }
+
+                    return true;
+                };
+                EnumWindows(collect, IntPtr.Zero);
+                if (dialog == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                _output.WriteLine(
+                    "Runtime demo-mode modal found on a tracked pid: title='" + dialogTitle + "' texts=[" + dialogTexts + "]; clicking OK (our own temp Runtime only).");
+                IntPtr okButton = IntPtr.Zero;
+                EnumWindowProc findOk = delegate (IntPtr childHWnd, IntPtr lParam)
+                {
+                    if (okButton != IntPtr.Zero
+                        || !string.Equals(GetClassName(childHWnd), "BUTTON", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    string text = (WindowTextOf(childHWnd) ?? string.Empty).Trim();
+                    int id = GetDlgCtrlID(childHWnd);
+                    if (string.Equals(text, "OK", StringComparison.OrdinalIgnoreCase) || id == 1 || id == 2)
+                    {
+                        okButton = childHWnd;
+                    }
+
+                    return true;
+                };
+                EnumChildWindows(dialog, findOk, IntPtr.Zero);
+                if (okButton == IntPtr.Zero)
+                {
+                    _output.WriteLine("Runtime demo-mode modal has no OK button; leaving it untouched.");
+                    return false;
+                }
+
+                PostMessage(okButton, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+                Thread.Sleep(1000);
+                bool gone = !IsWindow(dialog);
+                _output.WriteLine("Runtime demo-mode modal OK clicked; dialog gone=" + gone + ".");
+                return gone;
+            }
+
+            /// <summary>
+            /// Tear down ONLY Runtime processes absent from
+            /// <paramref name="beforePids"/> (this test's own launch tree):
+            /// graceful CloseMainWindow first, then Kill sweeps until the
+            /// tracked set is empty (bounded). Foreign PIDs are never touched.
+            /// </summary>
+            public void TeardownRuntimeProcesses(List<int> beforePids)
+            {
+                var before = new HashSet<int>(beforePids);
+                for (int sweep = 1; sweep <= 4; sweep++)
+                {
+                    List<int> owned = SnapshotRuntimePids().Where(pid => !before.Contains(pid)).ToList();
+                    if (owned.Count == 0)
+                    {
+                        _output.WriteLine("Runtime teardown sweep " + sweep + ": no owned runtime processes remain.");
+                        return;
+                    }
+
+                    _output.WriteLine(
+                        "Runtime teardown sweep " + sweep + ": owned pids=[" + string.Join(", ", owned.Select(p => p.ToString()).ToArray()) + "].");
+                    foreach (int pid in owned)
+                    {
+                        try
+                        {
+                            using (Process process = Process.GetProcessById(pid))
+                            {
+                                bool closed = false;
+                                try { closed = process.CloseMainWindow(); } catch { closed = false; }
+                                _output.WriteLine("Runtime teardown: pid " + pid + " (" + process.ProcessName + ") CloseMainWindow=" + closed + ".");
+                            }
+                        }
+                        catch (ArgumentException)
+                        {
+                            // Already exited between snapshot and close.
+                        }
+                    }
+
+                    Thread.Sleep(5000);
+                    foreach (int pid in SnapshotRuntimePids().Where(p => !before.Contains(p)).ToList())
+                    {
+                        try
+                        {
+                            using (Process process = Process.GetProcessById(pid))
+                            {
+                                _output.WriteLine("Runtime teardown: killing owned pid " + pid + " (" + process.ProcessName + ").");
+                                process.Kill();
+                            }
+                        }
+                        catch (ArgumentException)
+                        {
+                            // Already exited.
+                        }
+                        catch (Exception ex)
+                        {
+                            _output.WriteLine("Runtime teardown: kill pid " + pid + " failed: " + ex.GetType().Name + ": " + ex.Message);
+                        }
+                    }
+
+                    Thread.Sleep(2000);
+                }
+
+                List<int> remaining = SnapshotRuntimePids().Where(pid => !before.Contains(pid)).ToList();
+                _output.WriteLine(
+                    "Runtime teardown: remaining owned pids after sweeps=[" + string.Join(", ", remaining.Select(p => p.ToString()).ToArray()) + "] (before-snapshot preserved: [" + string.Join(", ", beforePids.Select(p => p.ToString()).ToArray()) + "]).");
+            }
+
             private bool CommandLineContainsTempIni(string commandLine)
             {
                 return !string.IsNullOrEmpty(commandLine)
@@ -3721,7 +4853,8 @@ namespace CitechMcp.Tests
                     || _variant == RegistryVariant.ChainSubsetG2
                     || _variant == RegistryVariant.MinimalAlignedG3
                     || _variant == RegistryVariant.RegisteredExampleTabG4
-                    || _variant == RegistryVariant.RegisteredExampleOnlyG4b)
+                    || _variant == RegistryVariant.RegisteredExampleOnlyG4b
+                    || _variant == RegistryVariant.ValveDemoV3)
                 {
                     // V2: verbatim byte copy (no engine rewrite, no
                     // PATH remap) + empty placeholder folders for
@@ -3774,9 +4907,33 @@ namespace CitechMcp.Tests
                 }
             }
 
-            private static void CopyStarterCtz(string starterDirectory, string realUserRoot)
+            private void CopyStarterCtz(string starterDirectory, string realUserRoot)
             {
                 string dataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (_variant == RegistryVariant.ValveDemoV3)
+                {
+                    // Ticket #41: copy EVERY installed starter archive so
+                    // list_starter_styles discovery from the temp sibling
+                    // Starter folder sees the SA + Tab (+ SxW) families
+                    // exactly as installed (host discovery also sees the
+                    // real folder first and dedupes by name).
+                    string starterSourceDirectory = dataRoot == null ? null : Path.Combine(dataRoot, "Starter");
+                    string[] archives = starterSourceDirectory != null && Directory.Exists(starterSourceDirectory)
+                        ? Directory.GetFiles(starterSourceDirectory, "*.ctz")
+                        : new string[0];
+                    Assert.True(archives.Length > 0,
+                        "No starter .ctz archives found beside the real User root (" + (starterSourceDirectory ?? "(unknown)") + ").");
+                    foreach (string archive in archives)
+                    {
+                        CopyFileWithRetry(archive, Path.Combine(starterDirectory, Path.GetFileName(archive)));
+                    }
+
+                    _output.WriteLine(
+                        "V3 copied " + archives.Length + " starter .ctz archive(s) into the temp Starter folder: ["
+                        + string.Join(", ", archives.Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray()) + "].");
+                    return;
+                }
+
                 string source = dataRoot == null
                     ? null
                     : Path.Combine(dataRoot, "Starter", "Tab_Style_1_HD1080_titlebar.ctz");
@@ -3806,6 +4963,44 @@ namespace CitechMcp.Tests
                 CopyDirectoryRecursive(
                     Path.Combine(realUserRoot, "Library_Controls"),
                     Path.Combine(_userRoot, "Library_Controls"));
+
+                if (_variant == RegistryVariant.ValveDemoV3)
+                {
+                    // Ticket #41: the V3 gate searches/places real industrial
+                    // Symbols/Genies/Templates across the FULL active Include
+                    // chain (SA chain by default, Tab+Include on fallback), so
+                    // every chain Project folder is copied in FULL (read-only
+                    // real source -> temp): System, Include (its .ctl/.ctt
+                    // payloads carry the real valve/motor/pump symbols the
+                    // catalog must find), SA_Include, SA_Library, SA_Controls.
+                    // Remaining shipped projects get tables/indexes only
+                    // (compiler chain completeness, Phase M evidence below).
+                    foreach (string chainProject in new[]
+                    {
+                        "System", "Include", "SA_Include", "SA_Library", "SA_Controls"
+                    })
+                    {
+                        string source = Path.Combine(realUserRoot, chainProject);
+                        Assert.True(Directory.Exists(source),
+                            "V3 chain project folder missing from the real User root: " + source);
+                        CopyDirectoryRecursive(source, Path.Combine(_userRoot, chainProject));
+                        _output.WriteLine("V3 copied chain project in full: " + chainProject + ".");
+                    }
+
+                    foreach (string shipped in new[]
+                    {
+                        "SxW_Style_Include", "Library_Equipment", "CSV_Include"
+                    })
+                    {
+                        string source = Path.Combine(realUserRoot, shipped);
+                        if (Directory.Exists(source))
+                        {
+                            CopyIncludeProjectTables(source, Path.Combine(_userRoot, shipped));
+                        }
+                    }
+
+                    return;
+                }
 
                 // Phase G variants keep System/Include rows registered,
                 // so populate those folders too (otherwise acceptance
@@ -4003,7 +5198,7 @@ namespace CitechMcp.Tests
                 var replacements = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
                     { "USER", _userRoot },
-                    { "LASTDATABASE", ProjectName },
+                    { "LASTDATABASE", EffectiveProjectName },
                     { "LASTDATABASEPATH", _projectDirectory },
                     { "Logs", builderLogs }
                 };
@@ -4068,7 +5263,84 @@ namespace CitechMcp.Tests
                     _output.WriteLine("Alt-ini appended missing [CTEDIT] keys: " + string.Join(", ", missing.ToArray()) + ".");
                 }
 
-                string configDirectory = Path.Combine(_root, "Config");
+                if (_variant == RegistryVariant.ValveDemoV3)
+                {
+                    // Ticket #41: seed a stale machine-local [Page]Startup in
+                    // the TEMP ini so configure_computer_setup's conditional
+                    // clearing (param.dbf defines [Page]Startup -> INI key
+                    // removed, Spike A verdict: INI wins over param.dbf) is
+                    // proved live. A marker comment + ScanTime key in the
+                    // same section prove surgical preservation of unrelated
+                    // lines. Temp copy only; the real ini is never written.
+                    var seeded = new List<string>();
+                    string pageSection = null;
+                    bool pageSeeded = false;
+                    bool scanTimePresent = false;
+                    foreach (string rawLine in lines)
+                    {
+                        string trimmedLine = rawLine.Trim();
+                        if (trimmedLine.StartsWith("[") && trimmedLine.EndsWith("]"))
+                        {
+                            pageSection = trimmedLine.Substring(1, trimmedLine.Length - 2).Trim();
+                            seeded.Add(rawLine);
+                            if (string.Equals(pageSection, "Page", StringComparison.OrdinalIgnoreCase) && !pageSeeded)
+                            {
+                                seeded.Add("; V3-live-gate preserved comment");
+                                pageSeeded = true;
+                            }
+
+                            continue;
+                        }
+
+                        if (string.Equals(pageSection, "Page", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int eq = rawLine.IndexOf('=');
+                            string pageKey = eq > 0 ? rawLine.Substring(0, eq).Trim() : null;
+                            if (string.Equals(pageKey, "Startup", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _output.WriteLine(
+                                    "Alt-ini V3 seed: [Page]Startup '" + rawLine.Substring(eq + 1).Trim() + "' -> 'OldStalePage'.");
+                                seeded.Add("Startup=OldStalePage");
+                                continue;
+                            }
+
+                            if (string.Equals(pageKey, "ScanTime", StringComparison.OrdinalIgnoreCase))
+                            {
+                                scanTimePresent = true;
+                            }
+                        }
+
+                        seeded.Add(rawLine);
+                    }
+
+                    if (!pageSeeded)
+                    {
+                        seeded.Add("[Page]");
+                        seeded.Add("; V3-live-gate preserved comment");
+                        seeded.Add("Startup=OldStalePage");
+                        pageSeeded = true;
+                    }
+
+                    if (!scanTimePresent)
+                    {
+                        int startupIndex = seeded.FindIndex(l =>
+                            string.Equals(l.Trim(), "Startup=OldStalePage", StringComparison.OrdinalIgnoreCase));
+                        seeded.Insert(startupIndex >= 0 ? startupIndex + 1 : seeded.Count, "ScanTime=250");
+                    }
+
+                    lines = seeded.ToArray();
+                    _output.WriteLine("Alt-ini V3 seed: stale [Page]Startup=OldStalePage + preserved comment + ScanTime=250 written into the temp ini only.");
+                }
+
+                // Ticket #41: the V3 temp ini lives at the sibling
+                // <dataRoot>\Config\citect.ini the --user-root-isolated
+                // resolver (CitectIniPathResolver) resolves for
+                // configure_computer_setup / runtime_start, i.e.
+                // <temp root>\Data\Config\citect.ini beside the temp
+                // <temp root>\Data\User root.
+                string configDirectory = _variant == RegistryVariant.ValveDemoV3
+                    ? Path.Combine(_root, "Data", "Config")
+                    : Path.Combine(_root, "Config");
                 Directory.CreateDirectory(configDirectory);
                 string tempIni = Path.Combine(configDirectory, "citect.ini");
                 File.WriteAllLines(tempIni, lines, iniEncoding);
@@ -4347,8 +5619,8 @@ namespace CitechMcp.Tests
                 string variantResult = "(not attempted)";
                 if (!verified && CurrentBuilderPids().Count > 0)
                 {
-                    variantResult = TrySelectProjectViaSta(ProjectName);
-                    _output.WriteLine("Paired variant ProjectSelect('" + ProjectName + "'): " + variantResult);
+                    variantResult = TrySelectProjectViaSta(EffectiveProjectName);
+                    _output.WriteLine("Paired variant ProjectSelect('" + EffectiveProjectName + "'): " + variantResult);
                     if (!verified)
                     {
                         bool repoll = PollBindOnly(30, out string repollTimeline, out string repollError);
@@ -4543,6 +5815,26 @@ namespace CitechMcp.Tests
                         CopyLibrariesIntoOwnProject();
                         AppendExampleIncludeRow();
                         RemoveTabIncludeRowFromOwnProject();
+                        break;
+
+                    case RegistryVariant.ValveDemoV3:
+                        // Ticket #41: keep exactly the active Starter-Style
+                        // chain registered (verbatim rows) so Studio/Builder
+                        // resolve the chain from the temp root. SA default:
+                        // System/Include/SA_Include/SA_Library/SA_Controls;
+                        // Tab fallback: System/Include/Tab_Style_Include/
+                        // Library_Controls. No own-dir library copies: the
+                        // chain folders are copied in full and placements
+                        // name their explicit source Project.
+                        HashSet<string> v3Keep = string.Equals(_v3StarterStyle, "tab_style", StringComparison.OrdinalIgnoreCase)
+                            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                                { "System", "Include", "Tab_Style_Include", "Library_Controls", EffectiveProjectName }
+                            : new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                                { "System", "Include", "SA_Include", "SA_Library", "SA_Controls", EffectiveProjectName };
+                        FilterMasterRowsRaw(v3Keep, "V3-" + _v3StarterStyle);
+                        VerifyProductionStamp();
+                        _output.WriteLine(
+                            "V3 registry: no own-dir library copies (full chain folders copied at fixture build; explicit library_project_name placements resolve source Projects).");
                         break;
 
                     default:
@@ -4824,11 +6116,11 @@ namespace CitechMcp.Tests
             {
                 string internalName = ProjectCitReader.TryReadInternalName(_projectDirectory);
                 Assert.True(
-                    string.Equals(internalName, ProjectName, StringComparison.OrdinalIgnoreCase),
+                    string.Equals(internalName, EffectiveProjectName, StringComparison.OrdinalIgnoreCase),
                     "Production PROJECT.CIT stamp missing: internal name='" + (internalName ?? "(null)")
-                    + "' expected '" + ProjectName + "'.");
+                    + "' expected '" + EffectiveProjectName + "'.");
                 _output.WriteLine(
-                    "Production PROJECT.CIT stamp verified: internal name == '" + ProjectName + "'.");
+                    "Production PROJECT.CIT stamp verified: internal name == '" + EffectiveProjectName + "'.");
             }
 
             /// <summary>
@@ -5464,10 +6756,10 @@ namespace CitechMcp.Tests
                                 lastSelected = selected;
                             }
 
-                            if (string.Equals(selected, ProjectName, StringComparison.OrdinalIgnoreCase))
+                            if (string.Equals(selected, EffectiveProjectName, StringComparison.OrdinalIgnoreCase))
                             {
                                 verified = true;
-                                log("ProjectSelected verified == '" + ProjectName + "'.");
+                                log("ProjectSelected verified == '" + EffectiveProjectName + "'.");
                                 break;
                             }
                         }
@@ -6761,7 +8053,7 @@ namespace CitechMcp.Tests
                 if (wireCode == "builder_project_mismatch")
                 {
                     throw LiveSkip.Because(
-                        LiveGuard.OpenByPathBlocker(ProjectName, step)
+                        LiveGuard.OpenByPathBlocker(EffectiveProjectName, step)
                         + " Builder error: " + result.Error.Message);
                 }
 
