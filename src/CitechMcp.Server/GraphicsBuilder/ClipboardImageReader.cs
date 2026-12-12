@@ -30,8 +30,8 @@ namespace CitechMcp.Server.GraphicsBuilder
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool CloseClipboard();
 
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool IsClipboardFormat(uint format);
+        [DllImport("user32.dll", EntryPoint = "IsClipboardFormatAvailable", SetLastError = true)]
+        private static extern bool IsClipboardFormatAvailable(uint format);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr GetClipboardData(uint format);
@@ -54,7 +54,7 @@ namespace CitechMcp.Server.GraphicsBuilder
 
             try
             {
-                uint format = IsClipboardFormat(CfDibV5) ? CfDibV5 : (IsClipboardFormat(CfDib) ? CfDib : (uint)0);
+                uint format = IsClipboardFormatAvailable(CfDibV5) ? CfDibV5 : (IsClipboardFormatAvailable(CfDib) ? CfDib : (uint)0);
                 if (format == 0)
                 {
                     return null;

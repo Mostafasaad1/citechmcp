@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Server.GraphicsBuilder;
@@ -164,6 +166,59 @@ namespace CitechMcp.Tests
                 var failures = Assert.IsType<List<object>>(details["lane_failures"]);
                 Assert.Equal(2, failures.Count);
             }
+        }
+
+        [Fact]
+        public void ClipboardReaderThrowingFallsThroughToPreviewFailed()
+        {
+            // Regression: Lane 2 must catch ANY clipboard-reader
+            // failure (not only ComInvocationException) and fall
+            // through cleanly to preview_failed.
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageGetThumbnail", new byte[0]);
+            _invoker.OnReturns("PageThumbnailToClipboard", null);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                clipboardReader: delegate { throw new InvalidOperationException("clipboard exploded"); }))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    () => bridge.CapturePreview("qq", "Home", PreviewModes.Thumbnail));
+
+                Assert.Equal("preview_failed", ex.Code.ToWireString());
+                Dictionary<string, object> details = Assert.IsType<Dictionary<string, object>>(ex.Details);
+                Assert.Equal("preview_failed", details["reason"]);
+                var lanes = Assert.IsType<List<object>>(details["lanes_attempted"]);
+                Assert.Contains("clipboard_thumbnail", lanes.Select(o => o.ToString()));
+                var failures = Assert.IsType<List<object>>(details["lane_failures"]);
+                Assert.Equal(2, failures.Count);
+                Assert.Contains("clipboard exploded", failures[1].ToString());
+            }
+        }
+
+        [Fact]
+        public void ClipboardImageReaderOnStaThreadDoesNotThrowEntryPointNotFound()
+        {
+            // Regression: the P/Invoke must bind the real Win32 export
+            // IsClipboardFormatAvailable (the old IsClipboardFormat
+            // entry point does not exist). On an STA thread the read
+            // either returns bytes or null (no DIB on the clipboard);
+            // it must never throw EntryPointNotFoundException.
+            Exception failure = null;
+            bool completed = false;
+            var thread = new Thread((ThreadStart)delegate
+            {
+                try { ClipboardImageReader.ReadDibAsBmp(); }
+                catch (Exception ex) { failure = ex; }
+                completed = true;
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(10)));
+            Assert.True(completed);
+            Assert.Null(failure);
+            Assert.False(failure is EntryPointNotFoundException);
+            Assert.False(failure is ExternalException && failure.Message.Contains("IsClipboardFormat"));
         }
 
         [Fact]

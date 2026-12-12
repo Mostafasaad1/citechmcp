@@ -698,6 +698,9 @@ namespace CitechMcp.Tests
         [Fact]
         public void StaTimeoutMarksSessionUnverifiedAndNextCallReverifies()
         {
+            // Verify* is bind-only now: a running Builder must be
+            // reported for the bind lane to engage (never launches).
+            _host.GraphicsBuilderRunning = true;
             var release = new ManualResetEventSlim(false);
             _invoker.On("ProjectSelected", delegate
             {
@@ -717,6 +720,149 @@ namespace CitechMcp.Tests
                 Thread.Sleep(400);
                 Assert.True(bridge.VerifyActiveProject("qq"));
                 Assert.True(_invoker.CallCount("ProjectSelected") >= 2);
+            }
+        }
+
+        [Fact]
+        public void VerifyActivePageAfterBuilderDeathReturnsFalseNotCachedTrue()
+        {
+            // Ticket #32 live evidence: after the Builder process exits,
+            // a cached verification made delete_graphics_page refuse on
+            // a dead COM session (RPC 0x800706BA) instead of proceeding.
+            // VerifyActivePage must re-read live and report false (and
+            // mark the session unverified) once the Builder is gone.
+            // Bind-only verify: Builder reported as running so the
+            // initial bind engages (the death itself is scripted RPC).
+            _host.GraphicsBuilderRunning = true;
+            _invoker.OnSequence("ProjectSelected",
+                FakeComInvoker.Returns("qq"),
+                FakeComInvoker.Throws(unchecked((int)0x800706BA), "RPC server unavailable"),
+                FakeComInvoker.Throws(unchecked((int)0x800706BA), "RPC server unavailable"));
+            _invoker.OnReturns("PageName", "Home");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                Assert.True(bridge.VerifyActivePage("qq", "Home"));
+                Assert.True(bridge.SessionVerified);
+
+                Assert.False(bridge.VerifyActivePage("qq", "Home"));
+                Assert.False(bridge.SessionVerified);
+            }
+        }
+
+        [Fact]
+        public void VerifyActivePageAfterBuilderDeathRebindsAndSucceedsOnNextCall()
+        {
+            // Regression: RPC session loss must clear the dead RCW on
+            // the STA thread. The next verify must re-bind via
+            // BindActiveApplication (count increments) and succeed,
+            // instead of invoking the dead _application forever.
+            _host.GraphicsBuilderRunning = true;
+            _invoker.OnSequence("ProjectSelected",
+                FakeComInvoker.Returns("qq"),
+                FakeComInvoker.Throws(unchecked((int)0x800706BA), "RPC server unavailable"),
+                FakeComInvoker.Returns("qq"));
+            _invoker.OnReturns("PageName", "Home");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                Assert.True(bridge.VerifyActivePage("qq", "Home"));
+                Assert.Equal(1, _invoker.CallCount("BindActiveApplication"));
+
+                Assert.False(bridge.VerifyActivePage("qq", "Home"));
+                Assert.False(bridge.SessionVerified);
+
+                Assert.True(bridge.VerifyActivePage("qq", "Home"));
+                Assert.True(bridge.SessionVerified);
+                Assert.Equal(2, _invoker.CallCount("BindActiveApplication"));
+                Assert.Equal(0, _invoker.CallCount("LaunchApplication"));
+            }
+        }
+
+        [Fact]
+        public void VerifyActiveProjectAfterBuilderDeathReturnsFalseNotCachedTrueAndRebinds()
+        {
+            // VerifyActiveProject had the same stale cache fast-path:
+            // after Builder death it must return false (not cached
+            // true), clear the dead RCW, and re-bind on the next call.
+            _host.GraphicsBuilderRunning = true;
+            _invoker.OnSequence("ProjectSelected",
+                FakeComInvoker.Returns("qq"),
+                FakeComInvoker.Throws(unchecked((int)0x800706BA), "RPC server unavailable"),
+                FakeComInvoker.Returns("qq"));
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                Assert.True(bridge.VerifyActiveProject("qq"));
+                Assert.True(bridge.SessionVerified);
+                Assert.Equal(1, _invoker.CallCount("BindActiveApplication"));
+
+                Assert.False(bridge.VerifyActiveProject("qq"));
+                Assert.False(bridge.SessionVerified);
+
+                Assert.True(bridge.VerifyActiveProject("qq"));
+                Assert.True(bridge.SessionVerified);
+                Assert.Equal(2, _invoker.CallCount("BindActiveApplication"));
+                Assert.Equal(0, _invoker.CallCount("LaunchApplication"));
+            }
+        }
+
+        [Fact]
+        public void VerifyActivePageAndProjectNeverLaunchWhenBuilderNotRunning()
+        {
+            // Bind-only verification: with no Builder running and no
+            // bound application, Verify* must return false without
+            // ever launching CtDraw32.exe (or even binding).
+            _host.GraphicsBuilderRunning = false;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                Assert.False(bridge.VerifyActivePage("qq", "Home"));
+                Assert.False(bridge.VerifyActiveProject("qq"));
+                Assert.False(bridge.SessionVerified);
+            }
+
+            Assert.Equal(0, _invoker.CallCount("LaunchApplication"));
+            Assert.Equal(0, _invoker.CallCount("BindActiveApplication"));
+            Assert.False(_invoker.Launched);
+        }
+
+        [Fact]
+        public void StaComQueueTimeoutLateCompletionDoesNotKillWorkerThread()
+        {
+            // Regression: after a timeout disposes the done event,
+            // the late STA completion must not throw
+            // ObjectDisposedException from its finally and kill the
+            // worker. The same queue must process subsequent work
+            // on the same STA thread.
+            var release = new ManualResetEventSlim(false);
+            int slowThreadId = 0;
+            using (var queue = new StaComQueue())
+            {
+                Assert.Throws<ComTimeoutException>(delegate
+                {
+                    queue.Invoke<int>(delegate
+                    {
+                        slowThreadId = Thread.CurrentThread.ManagedThreadId;
+                        release.Wait(TimeSpan.FromSeconds(10));
+                        return 1;
+                    }, TimeSpan.FromMilliseconds(200), "slow-op");
+                });
+
+                release.Set();
+                // Let the timed-out item finish late on the STA thread.
+                Thread.Sleep(500);
+
+                int secondThreadId = queue.Invoke<int>(
+                    delegate { return Thread.CurrentThread.ManagedThreadId; },
+                    TimeSpan.FromSeconds(5),
+                    "after-timeout");
+                Assert.Equal(7, queue.Invoke<int>(
+                    delegate { return 7; }, TimeSpan.FromSeconds(5), "after-timeout-value"));
+                Assert.NotEqual(0, slowThreadId);
+                Assert.Equal(slowThreadId, secondThreadId);
             }
         }
 

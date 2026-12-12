@@ -47,7 +47,15 @@ namespace CitechMcp.Server.GraphicsBuilder
                 {
                     try { result = work(); }
                     catch (Exception ex) { failure = ex; }
-                    finally { done.Set(); }
+                    finally
+                    {
+                        // After a caller timeout the done event may
+                        // already be disposed by the abandoned Invoke;
+                        // a late-completing STA item must never fault
+                        // (and kill) the STA worker thread from its finally.
+                        try { done.Set(); }
+                        catch (ObjectDisposedException) { }
+                    }
                 });
 
                 if (!done.Wait(timeout))

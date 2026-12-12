@@ -7,6 +7,7 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using CitechMcp.Core.Build;
@@ -319,20 +320,18 @@ namespace CitechMcp.Server.GraphicsBuilder
         public bool VerifyActiveProject(string projectName)
         {
             if (string.IsNullOrWhiteSpace(projectName)) return false;
-            lock (_stateGate)
-            {
-                if (_sessionVerified && _verifiedProject != null
-                    && string.Equals(_verifiedProject, projectName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
 
+            // No stale _sessionVerified cache fast-path (matching
+            // VerifyActivePage): a cached "true" after the Builder
+            // process exited made callers trust a dead COM session.
+            // Always re-read live through the bind-only lane below —
+            // verification must NEVER launch CtDraw32.exe just to ask
+            // whether a Project is selected.
             try
             {
                 return RunSta<bool>("VerifyActiveProject", _pageTimeout, delegate
                 {
-                    string selected = ReadSelectedProjectOnSta();
+                    string selected = ReadSelectedProjectBindOnlyOnSta();
                     bool match = SelectedMatchesProject(selected, projectName);
                     if (match) MarkVerified(projectName, null);
                     else MarkUnverified();
@@ -351,21 +350,21 @@ namespace CitechMcp.Server.GraphicsBuilder
         public bool VerifyActivePage(string projectName, string pageName)
         {
             if (string.IsNullOrWhiteSpace(projectName) || string.IsNullOrWhiteSpace(pageName)) return false;
-            lock (_stateGate)
-            {
-                if (_sessionVerified
-                    && string.Equals(_verifiedProject, projectName, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(_verifiedPage, pageName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
 
+            // Ticket #32 live evidence: a cached-verification fast path
+            // here returned true after the Builder process had exited
+            // (delete_graphics_page then refused on a dead COM session,
+            // RPC 0x800706BA, instead of proceeding with its Core
+            // fallback). Always re-read live; the catch below maps any
+            // unreachable Builder to "not the active page" + unverified.
             try
             {
                 return RunSta<bool>("VerifyActivePage", _pageTimeout, delegate
                 {
-                    string selected = ReadSelectedProjectOnSta();
+                    // Bind-only: verification must NEVER launch
+                    // CtDraw32.exe just to ask whether a page is open
+                    // (e.g. delete_graphics_page on a closed machine).
+                    string selected = ReadSelectedProjectBindOnlyOnSta();
                     if (!SelectedMatchesProject(selected, projectName))
                     {
                         MarkUnverified();
@@ -785,7 +784,10 @@ namespace CitechMcp.Server.GraphicsBuilder
         /// </summary>
         private ToolException BuilderSessionLost(ComInvocationException ex, string projectName, string pageName, int? an)
         {
-            MarkUnverified();
+            // Runs on the STA thread (all rich-inspection reads do):
+            // clear the dead RCW so the next call re-binds instead of
+            // forever invoking the corpse of the exited Builder.
+            ResetComSessionOnSta();
             string hresult = "0x" + ex.HResultCode.ToString("X8");
             var details = new Dictionary<string, object>
             {
@@ -2014,8 +2016,12 @@ namespace CitechMcp.Server.GraphicsBuilder
                         return capture;
                     }
                 }
-                catch (ComInvocationException ex)
+                catch (Exception ex)
                 {
+                    // Any clipboard-lane failure (COM or the local
+                    // clipboard reader — e.g. ExternalException /
+                    // InvalidOperationException) falls through cleanly
+                    // to preview_failed, consistent with Lane 0.
                     laneFailures.Add(PreviewCaptureSources.ClipboardThumbnail + ": " + ex.Message);
                 }
 
@@ -2156,7 +2162,21 @@ namespace CitechMcp.Server.GraphicsBuilder
                 return _queue.Invoke(delegate
                 {
                     _staEpoch = epoch;
-                    return work();
+                    try
+                    {
+                        return work();
+                    }
+                    catch (ComInvocationException ex)
+                    {
+                        // On the STA thread, before this becomes a
+                        // ToolException on the caller thread: an RPC
+                        // session loss means the cached RCW is dead —
+                        // release it so EnsureBoundOnSta re-binds (or
+                        // relaunches) on the next call instead of
+                        // invoking the corpse forever.
+                        if (IsRpcSessionLoss(ex)) ResetComSessionOnSta();
+                        throw;
+                    }
                 }, timeout, operation);
             }
             catch (ComTimeoutException ex)
@@ -2192,6 +2212,82 @@ namespace CitechMcp.Server.GraphicsBuilder
         private ComInvocationResult InvokeOnSta(string member, params object[] args)
         {
             return _invoker.Invoke(_application, member, args);
+        }
+
+        /// <summary>
+        /// Clears a dead COM session on the STA thread (RPC session
+        /// loss 0x800706BA/0x800706BE: CtDraw32 exited or crashed):
+        /// releases the dead RCW best-effort and resets every
+        /// bound-session field, so the next call re-binds via
+        /// <see cref="EnsureBoundOnSta"/> instead of invoking the
+        /// corpse forever. Also marks the session unverified.
+        /// </summary>
+        private void ResetComSessionOnSta()
+        {
+            object application = _application;
+            _application = null;
+            _launchedByUs = false;
+            _launchSelectDone = false;
+            _boundBuilderProcessId = 0;
+            _propertyDialogsSuppressed = false;
+            if (application != null)
+            {
+                try
+                {
+                    if (Marshal.IsComObject(application))
+                    {
+                        Marshal.FinalReleaseComObject(application);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Best-effort: the RCW is already unreachable/dead;
+                    // clearing the cached reference above is what matters.
+                }
+            }
+
+            MarkUnverified();
+        }
+
+        /// <summary>
+        /// Bind-only lane for verification reads: reuses the bound
+        /// application when present, otherwise binds the already-running
+        /// Builder — and NEVER launches CtDraw32.exe. Returns false
+        /// (leaving <see cref="_application"/> null) when no Builder is
+        /// running or the bind fails, so verification callers can
+        /// report "not verified" instead of spawning a visible Builder
+        /// just to ask whether a Project/Page is open.
+        /// </summary>
+        private bool TryBindExistingOnSta()
+        {
+            if (_application != null) return true;
+            if (!_host.IsGraphicsBuilderRunning())
+            {
+                return false;
+            }
+
+            try
+            {
+                _application = _invoker.BindActiveApplication();
+                _launchedByUs = false;
+                _launchSelectDone = false;
+                _propertyDialogsSuppressed = false;
+                _boundBuilderProcessId = SoleBuilderProcessId(BuilderProcessIdsSnapshot());
+                LogInfo("Attached to the running Graphics Builder instance.");
+                return _application != null;
+            }
+            catch (ComInvocationException ex)
+            {
+                // No usable running instance to bind (or it died
+                // mid-bind): stay unbound; never launch from here.
+                _application = null;
+                if (IsRpcSessionLoss(ex))
+                {
+                    ResetComSessionOnSta();
+                }
+
+                return false;
+            }
         }
 
         private void EnsureBoundOnSta()
@@ -2316,14 +2412,32 @@ namespace CitechMcp.Server.GraphicsBuilder
             return value as string;
         }
 
+        /// <summary>
+        /// Bind-only selected-project read for the Verify* lanes:
+        /// null when no Builder is running / bindable (never launches).
+        /// An RPC failure on the live read propagates so RunSta's STA
+        /// catch clears the dead RCW via <see cref="ResetComSessionOnSta"/>.
+        /// </summary>
+        private string ReadSelectedProjectBindOnlyOnSta()
+        {
+            if (!TryBindExistingOnSta())
+            {
+                return null;
+            }
+
+            object value = InvokeOnSta(MemberProjectSelected).ReturnValue;
+            return value as string;
+        }
+
         private string SafeReadPageNameOnSta()
         {
             try
             {
                 return InvokeOnSta(MemberPageName).ReturnValue as string;
             }
-            catch (ComInvocationException)
+            catch (ComInvocationException ex)
             {
+                if (IsRpcSessionLoss(ex)) ResetComSessionOnSta();
                 return null;
             }
         }
@@ -2435,6 +2549,12 @@ namespace CitechMcp.Server.GraphicsBuilder
             }
             catch (ComInvocationException ex)
             {
+                if (IsRpcSessionLoss(ex))
+                {
+                    ResetComSessionOnSta();
+                    return;
+                }
+
                 _propertyDialogsSuppressed = true;
                 LogWarning("Could not set OptionDisplayPropertiesOnNew: " + ex.Message);
             }
@@ -2481,14 +2601,26 @@ namespace CitechMcp.Server.GraphicsBuilder
                     {
                         current = InvokeOnSta(MemberProjectNextInclude).ReturnValue as string;
                     }
-                    catch (ComInvocationException)
+                    catch (ComInvocationException ex)
                     {
+                        if (IsRpcSessionLoss(ex))
+                        {
+                            ResetComSessionOnSta();
+                            throw;
+                        }
+
                         break;
                     }
                 }
             }
-            catch (ComInvocationException)
+            catch (ComInvocationException ex)
             {
+                if (IsRpcSessionLoss(ex))
+                {
+                    ResetComSessionOnSta();
+                    throw;
+                }
+
                 // No include cursor available; the Project itself is the chain.
             }
 

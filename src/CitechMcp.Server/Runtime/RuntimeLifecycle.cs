@@ -5,6 +5,92 @@ using System.IO;
 namespace CitechMcp.Server.Runtime
 {
     /// <summary>
+    /// Identity of an owned Runtime process captured at ownership
+    /// time (PID-recycling guard): a bare PID can be reused by
+    /// Windows for an unrelated process after the owned
+    /// <c>Citect32</c> exits, so <c>runtime_stop</c> must prove the
+    /// live process at that PID is still the captured one before
+    /// closing or killing it. <see cref="ProcessName"/> /
+    /// <see cref="StartTimeUtc"/> are null when they could not be read
+    /// at capture time (graceful fallback to the checks that remain).
+    /// </summary>
+    internal sealed class OwnedProcessIdentity
+    {
+        public OwnedProcessIdentity(int pid, string processName, DateTime? startTimeUtc)
+        {
+            Pid = pid;
+            ProcessName = processName;
+            StartTimeUtc = startTimeUtc;
+        }
+
+        public int Pid { get; }
+
+        public string ProcessName { get; }
+
+        public DateTime? StartTimeUtc { get; }
+
+        /// <summary>
+        /// Tolerance for start-time comparison (process start times
+        /// are read through different handles/layers; 1s absorbs the
+        /// jitter without admitting a recycled PID).
+        /// </summary>
+        internal const int StartTimeToleranceSeconds = 1;
+
+        internal static bool IsCitectRuntimeProcessName(string processName)
+        {
+            return string.Equals(processName, "Citect32", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(processName, "RuntimeManager", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// True when a live process with the given name/start time is
+        /// still the captured identity: the captured name (when known)
+        /// must match case-insensitively and be a Citect runtime
+        /// process; with no captured name the live process must be a
+        /// Citect runtime process. When a start time was captured the
+        /// live start time must be present and match within tolerance.
+        /// </summary>
+        internal bool Matches(string actualProcessName, DateTime? actualStartTimeUtc)
+        {
+            if (Pid <= 0)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(ProcessName))
+            {
+                if (!IsCitectRuntimeProcessName(ProcessName))
+                {
+                    return false;
+                }
+
+                if (!string.Equals(ProcessName, actualProcessName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            else if (!IsCitectRuntimeProcessName(actualProcessName))
+            {
+                return false;
+            }
+
+            if (StartTimeUtc.HasValue)
+            {
+                if (!actualStartTimeUtc.HasValue)
+                {
+                    return false;
+                }
+
+                TimeSpan delta = StartTimeUtc.Value.Subtract(actualStartTimeUtc.Value);
+                if (delta < TimeSpan.Zero) delta = delta.Negate();
+                return delta <= TimeSpan.FromSeconds(StartTimeToleranceSeconds);
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Injectable process seam for the Runtime lifecycle lane (ticket #31):
     /// the Server adapter's launch/ownership/polling logic runs against
     /// this interface so offline tests substitute a recording fake
@@ -27,6 +113,24 @@ namespace CitechMcp.Server.Runtime
 
         /// <summary>Force-terminates exactly <paramref name="pid"/> (never a process tree, so foreign descendants are untouched).</summary>
         void Kill(int pid);
+
+        /// <summary>
+        /// Captures the identity (name + start time when readable) of
+        /// the live process at <paramref name="pid"/>, or null when no
+        /// such live process exists. Recorded at ownership time so a
+        /// later PID reuse cannot redirect close/kill at a foreign
+        /// process.
+        /// </summary>
+        OwnedProcessIdentity TryCaptureIdentity(int pid);
+
+        /// <summary>Identity-aware liveness: true only while the live process at the identity's pid still matches the captured identity.</summary>
+        bool IsRunning(OwnedProcessIdentity identity);
+
+        /// <summary>Identity-aware graceful close: no-op (false) when the live process no longer matches the captured identity.</summary>
+        bool RequestCloseMainWindow(OwnedProcessIdentity identity);
+
+        /// <summary>Identity-aware force-terminate: no-op when the live process no longer matches the captured identity.</summary>
+        void Kill(OwnedProcessIdentity identity);
     }
 
     /// <summary>
@@ -138,6 +242,134 @@ namespace CitechMcp.Server.Runtime
             {
                 // Already gone: the caller's liveness re-check decides success.
             }
+        }
+
+        public OwnedProcessIdentity TryCaptureIdentity(int pid)
+        {
+            if (pid <= 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                using (Process process = Process.GetProcessById(pid))
+                {
+                    if (process.HasExited)
+                    {
+                        return null;
+                    }
+
+                    string name = null;
+                    try { name = process.ProcessName; }
+                    catch (Exception) { name = null; }
+
+                    DateTime? startTimeUtc = null;
+                    try { startTimeUtc = process.StartTime.ToUniversalTime(); }
+                    catch (Exception) { startTimeUtc = null; }
+
+                    return new OwnedProcessIdentity(pid, name, startTimeUtc);
+                }
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+            catch (InvalidOperationException)
+            {
+                return null;
+            }
+        }
+
+        public bool IsRunning(OwnedProcessIdentity identity)
+        {
+            if (identity == null || identity.Pid <= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                using (Process process = Process.GetProcessById(identity.Pid))
+                {
+                    return !process.HasExited && IdentityMatches(process, identity);
+                }
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        public bool RequestCloseMainWindow(OwnedProcessIdentity identity)
+        {
+            if (identity == null || identity.Pid <= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                using (Process process = Process.GetProcessById(identity.Pid))
+                {
+                    if (process.HasExited || !IdentityMatches(process, identity))
+                    {
+                        return false;
+                    }
+
+                    return process.CloseMainWindow();
+                }
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                // No main window (e.g. RuntimeManager): nothing to close gracefully.
+                return false;
+            }
+        }
+
+        public void Kill(OwnedProcessIdentity identity)
+        {
+            if (identity == null || identity.Pid <= 0)
+            {
+                return;
+            }
+
+            try
+            {
+                using (Process process = Process.GetProcessById(identity.Pid))
+                {
+                    if (!process.HasExited && IdentityMatches(process, identity))
+                    {
+                        process.Kill();
+                    }
+                }
+            }
+            catch (ArgumentException)
+            {
+                // Already gone (or recycled): never kill a process whose
+                // identity was not proven to be the owned one.
+            }
+        }
+
+        private static bool IdentityMatches(Process process, OwnedProcessIdentity identity)
+        {
+            string actualName = null;
+            try { actualName = process.ProcessName; }
+            catch (Exception) { actualName = null; }
+
+            DateTime? actualStartTimeUtc = null;
+            try { actualStartTimeUtc = process.StartTime.ToUniversalTime(); }
+            catch (Exception) { actualStartTimeUtc = null; }
+
+            return identity.Matches(actualName, actualStartTimeUtc);
         }
     }
 

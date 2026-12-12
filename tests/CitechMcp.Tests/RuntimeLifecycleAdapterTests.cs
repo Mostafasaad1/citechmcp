@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using CitechMcp.Core.Seams;
 using CitechMcp.Server.Runtime;
+using CitechMcp.Tests.Fakes;
 using Xunit;
 
 namespace CitechMcp.Tests
@@ -29,7 +30,44 @@ namespace CitechMcp.Tests
         }
 
         private readonly Dictionary<int, string> _live = new Dictionary<int, string>();
+        private readonly Dictionary<int, DateTime> _startTimes = new Dictionary<int, DateTime>();
         private int _nextPid = 4100;
+        private int _startSequence;
+
+        private DateTime NextStartTime()
+        {
+            // Distinct, well-separated start times so identity
+            // matching (1s tolerance) is deterministic in tests.
+            return new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+                .AddSeconds(10 * _startSequence++);
+        }
+
+        private void SetLive(int pid, string processName)
+        {
+            _live[pid] = processName;
+            _startTimes[pid] = NextStartTime();
+        }
+
+        private void RemoveLive(int pid)
+        {
+            _live.Remove(pid);
+            _startTimes.Remove(pid);
+        }
+
+        /// <summary>
+        /// Simulates Windows PID recycling: the pid now belongs to a
+        /// different process (new name and/or a far-later start time)
+        /// than the identity captured at ownership time.
+        /// </summary>
+        public void RecycleLiveProcess(int pid, string newProcessName)
+        {
+            _live[pid] = newProcessName;
+            DateTime captured;
+            DateTime basis = _startTimes.TryGetValue(pid, out captured)
+                ? captured
+                : new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            _startTimes[pid] = basis.AddHours(1);
+        }
 
         public List<LaunchRecord> Launches { get; } = new List<LaunchRecord>();
 
@@ -47,7 +85,7 @@ namespace CitechMcp.Tests
 
         public void AddLiveProcess(string processName, int pid)
         {
-            _live[pid] = processName;
+            SetLive(pid, processName);
         }
 
         public IReadOnlyList<RuntimeServerProcess> ProbeLive()
@@ -83,8 +121,8 @@ namespace CitechMcp.Tests
 
             if (SpawnOnLaunch)
             {
-                _live[pid] = "Citect32";
-                _live[_nextPid++] = "RuntimeManager";
+                SetLive(pid, "Citect32");
+                SetLive(_nextPid++, "RuntimeManager");
             }
 
             return pid;
@@ -105,7 +143,7 @@ namespace CitechMcp.Tests
 
             if (GracefulCloses)
             {
-                _live.Remove(pid);
+                RemoveLive(pid);
             }
 
             return true;
@@ -114,7 +152,65 @@ namespace CitechMcp.Tests
         public void Kill(int pid)
         {
             KillRequests.Add(pid);
-            _live.Remove(pid);
+            RemoveLive(pid);
+        }
+
+        public OwnedProcessIdentity TryCaptureIdentity(int pid)
+        {
+            string name;
+            if (!_live.TryGetValue(pid, out name))
+            {
+                return null;
+            }
+
+            DateTime start;
+            DateTime? startUtc = _startTimes.TryGetValue(pid, out start) ? (DateTime?)start : null;
+            return new OwnedProcessIdentity(pid, name, startUtc);
+        }
+
+        public bool IsRunning(OwnedProcessIdentity identity)
+        {
+            if (identity == null)
+            {
+                return false;
+            }
+
+            string name;
+            if (!_live.TryGetValue(identity.Pid, out name))
+            {
+                return false;
+            }
+
+            DateTime start;
+            DateTime? startUtc = _startTimes.TryGetValue(identity.Pid, out start) ? (DateTime?)start : null;
+            return identity.Matches(name, startUtc);
+        }
+
+        public bool RequestCloseMainWindow(OwnedProcessIdentity identity)
+        {
+            if (!IsRunning(identity))
+            {
+                return false;
+            }
+
+            CloseRequests.Add(identity.Pid);
+            if (GracefulCloses)
+            {
+                RemoveLive(identity.Pid);
+            }
+
+            return true;
+        }
+
+        public void Kill(OwnedProcessIdentity identity)
+        {
+            if (!IsRunning(identity))
+            {
+                return;
+            }
+
+            KillRequests.Add(identity.Pid);
+            RemoveLive(identity.Pid);
         }
     }
 
@@ -690,6 +786,192 @@ namespace CitechMcp.Tests
             Assert.Empty(runner.Launches);
             Assert.Equal(0, iniStore.WriteCount);
             Assert.True(BytesEqual(before, File.ReadAllBytes(_iniPath)));
+        }
+
+        [Fact]
+        public void ResolveDefaultIniPath_CliOverrideUsesSiblingIniNotRegistry()
+        {
+            string overrideRoot = Path.Combine(_root, "override-cli");
+            string overrideUserRoot = Path.Combine(overrideRoot, "User");
+            string siblingIni = Path.Combine(overrideRoot, "Config", "citect.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(siblingIni));
+            File.WriteAllBytes(siblingIni, _originalIniBytes);
+
+            string registryIni = Path.Combine(_root, "registry-cli", "Config", "citect.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(registryIni));
+            File.WriteAllBytes(registryIni, _originalIniBytes);
+
+            var host = new FakeCitectHostEnvironment
+            {
+                UserRoot = overrideUserRoot,
+                UserRootSource = PathResolutionSource.CliOverride
+            };
+
+            string resolved = CtApiRuntimeAdapter.ResolveDefaultIniPath(
+                host, delegate { return registryIni; });
+
+            Assert.Equal(siblingIni, resolved);
+        }
+
+        [Fact]
+        public void ResolveDefaultIniPath_EnvironmentOverrideMissingSiblingReturnsNullNotRegistry()
+        {
+            string overrideRoot = Path.Combine(_root, "override-env");
+            string overrideUserRoot = Path.Combine(overrideRoot, "User");
+            Directory.CreateDirectory(overrideUserRoot);
+            // Deliberately NO <overrideRoot>\Config\citect.ini sibling.
+
+            string registryIni = Path.Combine(_root, "registry-env", "Config", "citect.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(registryIni));
+            File.WriteAllBytes(registryIni, _originalIniBytes);
+
+            var host = new FakeCitectHostEnvironment
+            {
+                UserRoot = overrideUserRoot,
+                UserRootSource = PathResolutionSource.EnvironmentVariable
+            };
+
+            string resolved = CtApiRuntimeAdapter.ResolveDefaultIniPath(
+                host, delegate { return registryIni; });
+
+            Assert.Null(resolved);
+        }
+
+        [Fact]
+        public void ResolveDefaultIniPath_RegistryUsedWhenNoOverride()
+        {
+            string registryIni = Path.Combine(_root, "registry-plain", "citect.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(registryIni));
+            File.WriteAllBytes(registryIni, _originalIniBytes);
+
+            var host = new FakeCitectHostEnvironment
+            {
+                UserRoot = Path.Combine(_root, "plain", "User"),
+                UserRootSource = PathResolutionSource.Registry
+            };
+
+            string resolved = CtApiRuntimeAdapter.ResolveDefaultIniPath(
+                host, delegate { return registryIni; });
+
+            Assert.Equal(registryIni, resolved);
+        }
+
+        [Fact]
+        public void Utf8BomIniWithCtEditOnFirstLineParsesAndSwitchPreservesBom()
+        {
+            // [CtEdit] is the very first line, behind a UTF-8 BOM:
+            // DecodeIniBytes must strip U+FEFF or the section parser
+            // misses it (ctedit_section_missing), and the switch
+            // rewrite must preserve the BOM byte-for-byte.
+            byte[] bomLessText = Encoding.UTF8.GetBytes(MakeIniText(_otherProjectDirectory));
+            var bomBytes = new byte[3 + bomLessText.Length];
+            bomBytes[0] = 0xEF;
+            bomBytes[1] = 0xBB;
+            bomBytes[2] = 0xBF;
+            Buffer.BlockCopy(bomLessText, 0, bomBytes, 3, bomLessText.Length);
+            File.WriteAllBytes(_iniPath, bomBytes);
+
+            Assert.StartsWith("[CtEdit]", CtApiRuntimeAdapter.DecodeIniBytes(bomBytes));
+
+            var runner = new FakeRuntimeProcessRunner();
+            var iniStore = new FakeRuntimeIniStore(_iniPath);
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
+            {
+                RuntimeStartResult result = adapter.StartRuntime(StartRequest(switchActiveProject: true));
+
+                Assert.Equal(RuntimeStartOutcome.Started, result.Outcome);
+                Assert.True(result.IniSwitched);
+                Assert.Single(result.Backups);
+                Assert.True(BytesEqual(bomBytes, File.ReadAllBytes(result.Backups[0])));
+            }
+
+            byte[] rewritten = File.ReadAllBytes(_iniPath);
+            Assert.True(rewritten.Length > 3);
+            Assert.Equal(0xEF, rewritten[0]);
+            Assert.Equal(0xBB, rewritten[1]);
+            Assert.Equal(0xBF, rewritten[2]);
+            Assert.Equal(
+                MakeIniText(_projectDirectory),
+                Encoding.UTF8.GetString(rewritten, 3, rewritten.Length - 3));
+        }
+
+        [Fact]
+        public void StopRecycledPidDifferentProcessNameTreatedAsExitedAndUntouched()
+        {
+            RewriteIni(_projectDirectory);
+            var runner = new FakeRuntimeProcessRunner();
+            var iniStore = new FakeRuntimeIniStore(_iniPath);
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
+            {
+                RuntimeStartResult started = adapter.StartRuntime(StartRequest(switchActiveProject: false));
+                Assert.Equal(RuntimeStartOutcome.Started, started.Outcome);
+                List<int> owned = new List<int>(started.Pids);
+                Assert.Equal(2, owned.Count);
+
+                // Owned processes exit; Windows recycles both PIDs
+                // for an unrelated process.
+                foreach (int pid in owned)
+                {
+                    runner.RecycleLiveProcess(pid, "Notepad");
+                }
+
+                RuntimeStopResult stopped = adapter.StopRuntime(null);
+
+                Assert.Equal(RuntimeStopOutcome.Stopped, stopped.Outcome);
+                Assert.Equal(owned, stopped.Pids);
+                Assert.Empty(runner.CloseRequests);
+                Assert.Empty(runner.KillRequests);
+                foreach (int pid in owned)
+                {
+                    Assert.True(runner.IsRunning(pid), "Foreign recycled process must be untouched.");
+                }
+
+                Assert.False(adapter.HasSessionOwnership);
+            }
+        }
+
+        [Fact]
+        public void StopRecycledPidDifferentStartTimeTreatedAsExitedAndUntouched()
+        {
+            RewriteIni(_projectDirectory);
+            var runner = new FakeRuntimeProcessRunner();
+            var iniStore = new FakeRuntimeIniStore(_iniPath);
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(new FakeNativeCtApi(), runner, iniStore))
+            {
+                RuntimeStartResult started = adapter.StartRuntime(StartRequest(switchActiveProject: false));
+                Assert.Equal(RuntimeStartOutcome.Started, started.Outcome);
+                List<int> owned = new List<int>(started.Pids);
+                Assert.Equal(2, owned.Count);
+
+                // Same process names, but the PIDs now belong to
+                // later-started instances (different start times).
+                var namesByPid = new Dictionary<int, string>();
+                foreach (RuntimeServerProcess server in runner.ProbeLive())
+                {
+                    namesByPid[server.ProcessId] = server.ProcessName;
+                }
+
+                foreach (int pid in owned)
+                {
+                    runner.RecycleLiveProcess(pid, namesByPid[pid]);
+                }
+
+                RuntimeStopResult stopped = adapter.StopRuntime(null);
+
+                Assert.Equal(RuntimeStopOutcome.Stopped, stopped.Outcome);
+                Assert.Equal(owned, stopped.Pids);
+                Assert.Empty(runner.CloseRequests);
+                Assert.Empty(runner.KillRequests);
+                foreach (int pid in owned)
+                {
+                    Assert.True(runner.IsRunning(pid), "Recycled process must be untouched.");
+                }
+
+                Assert.False(adapter.HasSessionOwnership);
+            }
         }
 
         [Fact]

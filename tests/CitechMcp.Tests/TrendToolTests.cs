@@ -745,6 +745,34 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Bulk_Create_DefaultsStormMethod_PatchKeepsExistingBlank()
+        {
+            // Ticket #32 live evidence: the compiler rejects a trend
+            // whose STORMETHOD is blank (E2140), and the lean domain
+            // shape cannot set it, so CREATE must default it to the
+            // shipped storage format. A PATCH must not invent one for
+            // a pre-existing blank row.
+            string StormOf(string name)
+            {
+                DbfTableFile table = DbfTableFile.ReadFromFile(ProjectFile(MainProject, "Trend.dbf"));
+                DbfRecord record = Assert.Single(table.Records, r =>
+                    !r.IsDeleted
+                    && string.Equals(Convert.ToString(r.Values["NAME"]).Trim(), name, StringComparison.OrdinalIgnoreCase));
+                return Convert.ToString(record.Values["STORMETHOD"]).Trim();
+            }
+
+            DataOf(Bulk(ValidTrend("StormDefaultTrend")));
+            Assert.Equal("Floating Point (8-byte samples)", StormOf("StormDefaultTrend"));
+
+            RewriteTable(ProjectDir(MainProject), "Trend.dbf",
+                TrendRec("BlankStormTrend", "Pump01_Run", "Cluster1", "", "blank storm"));
+            Assert.Equal(string.Empty, StormOf("BlankStormTrend"));
+
+            DataOf(Bulk(DomainTrend("name", "BlankStormTrend", "comment", "patched only")));
+            Assert.Equal(string.Empty, StormOf("BlankStormTrend"));
+        }
+
+        [Fact]
         public void Bulk_ResurrectAfterLogicalDelete_TakesCreatePath()
         {
             DataOf(Delete("DeleteMeTrend"));

@@ -47,7 +47,12 @@ namespace CitechMcp.Server.Runtime
 
         private readonly object _sessionGate = new object();
         private string _ownedProjectName;
-        private List<int> _ownedPids = new List<int>();
+
+        // Owned identities (PID + captured process name/start time),
+        // never bare PIDs alone: Windows may recycle a dead owned
+        // PID for a foreign process, and runtime_stop must prove
+        // identity before closing/killing anything.
+        private List<OwnedProcessIdentity> _ownedIdentities = new List<OwnedProcessIdentity>();
 
         /// <summary>Owned session Project, or null when this adapter session owns no Runtime (test/diagnostic peek).</summary>
         internal string SessionProjectName
@@ -68,7 +73,13 @@ namespace CitechMcp.Server.Runtime
             {
                 lock (_sessionGate)
                 {
-                    return new List<int>(_ownedPids);
+                    var pids = new List<int>();
+                    foreach (OwnedProcessIdentity identity in _ownedIdentities)
+                    {
+                        if (identity != null) pids.Add(identity.Pid);
+                    }
+
+                    return pids;
                 }
             }
         }
@@ -80,7 +91,7 @@ namespace CitechMcp.Server.Runtime
             {
                 lock (_sessionGate)
                 {
-                    return _ownedProjectName != null && _ownedPids.Count > 0;
+                    return _ownedProjectName != null && _ownedIdentities.Count > 0;
                 }
             }
         }
@@ -434,11 +445,17 @@ namespace CitechMcp.Server.Runtime
         public RuntimeStopResult StopRuntime(string projectName)
         {
             string ownedProject;
+            List<OwnedProcessIdentity> ownedIdentities;
             List<int> ownedPids;
             lock (_sessionGate)
             {
                 ownedProject = _ownedProjectName;
-                ownedPids = new List<int>(_ownedPids);
+                ownedIdentities = new List<OwnedProcessIdentity>(_ownedIdentities);
+                ownedPids = new List<int>();
+                foreach (OwnedProcessIdentity identity in ownedIdentities)
+                {
+                    if (identity != null) ownedPids.Add(identity.Pid);
+                }
             }
 
             IReadOnlyList<RuntimeServerProcess> servers = ProbeProcessesSafe();
@@ -469,14 +486,17 @@ namespace CitechMcp.Server.Runtime
 
             string lastError = null;
 
-            // Graceful phase: CloseMainWindow on owned pids only.
-            foreach (int pid in ownedPids)
+            // Graceful phase: CloseMainWindow on owned identities only.
+            // Identity check first: a recycled PID (different process
+            // name/start time) is treated as already exited and is
+            // never closed or killed.
+            foreach (OwnedProcessIdentity identity in ownedIdentities)
             {
-                if (IsRunningSafe(pid))
+                if (IsRunningSafe(identity))
                 {
                     try
                     {
-                        _processRunner.RequestCloseMainWindow(pid);
+                        _processRunner.RequestCloseMainWindow(identity);
                     }
                     catch (Exception ex)
                     {
@@ -485,16 +505,18 @@ namespace CitechMcp.Server.Runtime
                 }
             }
 
-            List<int> remaining = WaitForProcessesToExit(ownedPids, _stopGracefulTimeout);
+            List<OwnedProcessIdentity> remainingIdentities =
+                WaitForProcessesToExit(ownedIdentities, _stopGracefulTimeout);
+            List<int> remaining = PidsOfIdentities(remainingIdentities);
 
             // Force phase: owned remainders only, single-pid kills.
-            if (remaining.Count > 0)
+            if (remainingIdentities.Count > 0)
             {
-                foreach (int pid in remaining)
+                foreach (OwnedProcessIdentity identity in remainingIdentities)
                 {
                     try
                     {
-                        _processRunner.Kill(pid);
+                        _processRunner.Kill(identity);
                     }
                     catch (Exception ex)
                     {
@@ -502,7 +524,8 @@ namespace CitechMcp.Server.Runtime
                     }
                 }
 
-                remaining = WaitForProcessesToExit(ownedPids, _stopForceTimeout);
+                remainingIdentities = WaitForProcessesToExit(ownedIdentities, _stopForceTimeout);
+                remaining = PidsOfIdentities(remainingIdentities);
             }
 
             if (remaining.Count == 0)
@@ -515,8 +538,9 @@ namespace CitechMcp.Server.Runtime
                 return result;
             }
 
-            // Retain ownership of the remainder so a retry can finish it.
-            RecordOwnedSession(ownedProject, remaining);
+            // Retain ownership of the remainder so a retry can finish it
+            // (original captured identities, not re-captured bare PIDs).
+            RecordOwnedSession(ownedProject, remainingIdentities);
             result.Outcome = RuntimeStopOutcome.StopFailed;
             result.Pids = remaining;
             result.LastError = lastError ?? "Owned PIDs still running after graceful close and force kill: "
@@ -530,11 +554,44 @@ namespace CitechMcp.Server.Runtime
 
         private void RecordOwnedSession(string projectName, List<int> pids)
         {
+            var identities = new List<OwnedProcessIdentity>();
+            if (pids != null)
+            {
+                foreach (int pid in pids)
+                {
+                    identities.Add(CaptureIdentitySafe(pid));
+                }
+            }
+
+            RecordOwnedSession(projectName, identities);
+        }
+
+        private void RecordOwnedSession(string projectName, List<OwnedProcessIdentity> identities)
+        {
             lock (_sessionGate)
             {
                 _ownedProjectName = projectName;
-                _ownedPids = new List<int>(pids);
+                _ownedIdentities = identities != null
+                    ? new List<OwnedProcessIdentity>(identities)
+                    : new List<OwnedProcessIdentity>();
             }
+        }
+
+        private OwnedProcessIdentity CaptureIdentitySafe(int pid)
+        {
+            try
+            {
+                OwnedProcessIdentity captured = _processRunner.TryCaptureIdentity(pid);
+                if (captured != null) return captured;
+            }
+            catch (Exception)
+            {
+                // Graceful fallback below (bare PID identity: the
+                // runner's identity checks then require a Citect
+                // runtime process name on the live process).
+            }
+
+            return new OwnedProcessIdentity(pid, null, null);
         }
 
         private void ClearOwnedSession()
@@ -542,7 +599,7 @@ namespace CitechMcp.Server.Runtime
             lock (_sessionGate)
             {
                 _ownedProjectName = null;
-                _ownedPids = new List<int>();
+                _ownedIdentities = new List<OwnedProcessIdentity>();
             }
         }
 
@@ -571,12 +628,13 @@ namespace CitechMcp.Server.Runtime
             return pids;
         }
 
-        private List<int> WaitForProcessesToExit(List<int> pids, TimeSpan timeout)
+        private List<OwnedProcessIdentity> WaitForProcessesToExit(
+            List<OwnedProcessIdentity> identities, TimeSpan timeout)
         {
             DateTime deadline = DateTime.UtcNow + timeout;
             while (true)
             {
-                List<int> remaining = RemainingRunning(pids);
+                List<OwnedProcessIdentity> remaining = RemainingRunning(identities);
                 if (remaining.Count == 0 || DateTime.UtcNow >= deadline)
                 {
                     return remaining;
@@ -586,18 +644,32 @@ namespace CitechMcp.Server.Runtime
             }
         }
 
-        private List<int> RemainingRunning(List<int> pids)
+        private List<OwnedProcessIdentity> RemainingRunning(List<OwnedProcessIdentity> identities)
         {
-            var remaining = new List<int>();
-            foreach (int pid in pids)
+            var remaining = new List<OwnedProcessIdentity>();
+            foreach (OwnedProcessIdentity identity in identities)
             {
-                if (IsRunningSafe(pid))
+                if (IsRunningSafe(identity))
                 {
-                    remaining.Add(pid);
+                    remaining.Add(identity);
                 }
             }
 
             return remaining;
+        }
+
+        private static List<int> PidsOfIdentities(List<OwnedProcessIdentity> identities)
+        {
+            var pids = new List<int>();
+            if (identities != null)
+            {
+                foreach (OwnedProcessIdentity identity in identities)
+                {
+                    if (identity != null) pids.Add(identity.Pid);
+                }
+            }
+
+            return pids;
         }
 
         private bool IsRunningSafe(int pid)
@@ -610,6 +682,27 @@ namespace CitechMcp.Server.Runtime
             {
                 // Conservative: a liveness-probe fault counts as still
                 // running so the bounded waits escalate honestly.
+                return true;
+            }
+        }
+
+        private bool IsRunningSafe(OwnedProcessIdentity identity)
+        {
+            if (identity == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                return _processRunner.IsRunning(identity);
+            }
+            catch (Exception)
+            {
+                // Conservative on runner faults (identity mismatch is
+                // a false RESULT, not an exception, so recycled PIDs
+                // still read as exited): count as still running so
+                // the bounded waits escalate honestly.
                 return true;
             }
         }
@@ -753,11 +846,55 @@ namespace CitechMcp.Server.Runtime
         // mirroring VendorReIndexRunner; Bin\Citect32.exe from host home)
         // ------------------------------------------------------------------
 
-        private static string ResolveDefaultIniPath(ICitectHostEnvironment hostEnvironment)
+        internal static string ResolveDefaultIniPath(ICitectHostEnvironment hostEnvironment)
         {
+            return ResolveDefaultIniPath(hostEnvironment, delegate
+            {
+                var info = new WindowsCitectRegistryReader().GetCitectScadaInfo();
+                return info != null ? info.DefaultIniPath : null;
+            });
+        }
+
+        /// <summary>
+        /// Ini discovery with CLI/env user-root isolation: when the
+        /// user root came from <c>--user-root</c> / <c>CITECHMCP_USER_ROOT</c>
+        /// (<see cref="PathResolutionSource.CliOverride"/> /
+        /// <see cref="PathResolutionSource.EnvironmentVariable"/>), only
+        /// the sibling <c>&lt;dataRoot&gt;\Config\citect.ini</c> is
+        /// eligible — never the Windows Registry <c>DefaultIniPath</c>,
+        /// which belongs to the real workstation install and must not
+        /// be mutated by an isolated (<c>--user-root &lt;temp&gt;\User</c>)
+        /// server. Without an override, registry first, then sibling.
+        /// The registry reader is injectable so offline tests can prove
+        /// the isolation on a machine with a real registry ini.
+        /// </summary>
+        internal static string ResolveDefaultIniPath(
+            ICitectHostEnvironment hostEnvironment, Func<string> registryDefaultIniPathProvider)
+        {
+            ResolvedPath resolvedUserRoot = null;
             try
             {
-                string fromRegistry = new WindowsCitectRegistryReader().GetCitectScadaInfo().DefaultIniPath;
+                resolvedUserRoot = hostEnvironment != null ? hostEnvironment.ResolveUserRootPath() : null;
+            }
+            catch (Exception)
+            {
+                resolvedUserRoot = null;
+            }
+
+            bool overrideIsolated = resolvedUserRoot != null
+                && (resolvedUserRoot.Source == PathResolutionSource.CliOverride
+                    || resolvedUserRoot.Source == PathResolutionSource.EnvironmentVariable);
+            if (overrideIsolated)
+            {
+                string overrideSibling = SiblingIniPath(resolvedUserRoot.Path);
+                return overrideSibling != null && File.Exists(overrideSibling) ? overrideSibling : null;
+            }
+
+            try
+            {
+                string fromRegistry = registryDefaultIniPathProvider != null
+                    ? registryDefaultIniPathProvider()
+                    : null;
                 if (!string.IsNullOrWhiteSpace(fromRegistry) && File.Exists(fromRegistry))
                 {
                     return fromRegistry;
@@ -770,18 +907,16 @@ namespace CitechMcp.Server.Runtime
 
             try
             {
-                string userRoot = hostEnvironment != null ? hostEnvironment.ResolveUserRoot() : null;
-                if (!string.IsNullOrWhiteSpace(userRoot))
+                string userRoot = resolvedUserRoot != null ? resolvedUserRoot.Path : null;
+                if (string.IsNullOrWhiteSpace(userRoot) && hostEnvironment != null)
                 {
-                    string dataRoot = Path.GetDirectoryName(
-                        userRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                    string sibling = dataRoot == null
-                        ? null
-                        : Path.Combine(dataRoot, "Config", "citect.ini");
-                    if (sibling != null && File.Exists(sibling))
-                    {
-                        return sibling;
-                    }
+                    userRoot = hostEnvironment.ResolveUserRoot();
+                }
+
+                string sibling = SiblingIniPath(userRoot);
+                if (sibling != null && File.Exists(sibling))
+                {
+                    return sibling;
                 }
             }
             catch (Exception)
@@ -790,6 +925,18 @@ namespace CitechMcp.Server.Runtime
             }
 
             return null;
+        }
+
+        private static string SiblingIniPath(string userRoot)
+        {
+            if (string.IsNullOrWhiteSpace(userRoot))
+            {
+                return null;
+            }
+
+            string dataRoot = Path.GetDirectoryName(
+                userRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            return dataRoot == null ? null : Path.Combine(dataRoot, "Config", "citect.ini");
         }
 
         private static string ResolveDefaultCitect32ExePath(ICitectHostEnvironment hostEnvironment)
@@ -1042,7 +1189,7 @@ namespace CitechMcp.Server.Runtime
             return trimmed;
         }
 
-        private static string DecodeIniBytes(byte[] bytes)
+        internal static string DecodeIniBytes(byte[] bytes)
         {
             if (bytes == null || bytes.Length == 0)
             {
@@ -1050,21 +1197,30 @@ namespace CitechMcp.Server.Runtime
             }
 
             // ANSI (Encoding.Default) round-trips the install ini's ASCII
-            // byte layout; a UTF-8 BOM is honoured when present.
+            // byte layout; a UTF-8 BOM is honoured when present — and
+            // STRIPPED, otherwise U+FEFF at index 0 hides a first-line
+            // "[CtEdit]" header from the section parser.
             if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
             {
-                return Encoding.UTF8.GetString(bytes);
+                return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
             }
 
             return Encoding.Default.GetString(bytes);
         }
 
-        private static byte[] EncodeIniBytes(string text, byte[] originalBytes)
+        internal static byte[] EncodeIniBytes(string text, byte[] originalBytes)
         {
             if (originalBytes != null && originalBytes.Length >= 3
                 && originalBytes[0] == 0xEF && originalBytes[1] == 0xBB && originalBytes[2] == 0xBF)
             {
-                return Encoding.UTF8.GetBytes(text);
+                // Preserve the UTF-8 BOM byte-for-byte around the text.
+                byte[] textBytes = Encoding.UTF8.GetBytes(text ?? string.Empty);
+                var result = new byte[3 + textBytes.Length];
+                result[0] = 0xEF;
+                result[1] = 0xBB;
+                result[2] = 0xBF;
+                Buffer.BlockCopy(textBytes, 0, result, 3, textBytes.Length);
+                return result;
             }
 
             return Encoding.Default.GetBytes(text);

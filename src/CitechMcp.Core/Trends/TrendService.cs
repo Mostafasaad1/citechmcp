@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using CitechMcp.Core.Backups;
 using CitechMcp.Core.Build;
 using CitechMcp.Core.Dbf;
@@ -80,6 +81,9 @@ namespace CitechMcp.Core.Trends
     /// </summary>
     public sealed class TrendService
     {
+        /// <summary>Shipped storage format applied to created trends whose lean shape cannot set STORMETHOD (ticket #32, E2140).</summary>
+        private const string DefaultStormMethod = "Floating Point (8-byte samples)";
+
         private const int DefaultLimit = 500;
         private const int MaxLimit = 5000;
         private const string MasterDbfFileName = "MASTER.DBF";
@@ -535,6 +539,21 @@ namespace CitechMcp.Core.Trends
                     else
                     {
                         merged = own.Table.DecodeRecord(own.Table.CreateBlankRecordBytes());
+
+                        // Ticket #32 live evidence: the compiler rejects a
+                        // trend record whose STORMETHOD is blank (E2140
+                        // "The Storage Method is not defined"), and the
+                        // lean domain shape deliberately does not expose
+                        // STORMETHOD, so a tool-created trend could never
+                        // compile. Default it on CREATE only (patches keep
+                        // the existing value) to the majority shipped
+                        // storage format from the captured fixture.
+                        DbfFieldDefinition stormethodField = own.Table.FindField("STORMETHOD");
+                        if (stormethodField != null
+                            && Encoding.GetEncoding(1252).GetByteCount(DefaultStormMethod) <= stormethodField.Width)
+                        {
+                            merged["STORMETHOD"] = DefaultStormMethod;
+                        }
                     }
 
                     foreach (KeyValuePair<string, string> entry in plan.StorageByHeaderField)
@@ -634,6 +653,16 @@ namespace CitechMcp.Core.Trends
                         {
                             DbfFieldDefinition field = own.Table.FindField(entry.Key);
                             own.Table.ApplyFieldValue(raw, field, entry.Value);
+                        }
+
+                        // The create-time STORMETHOD default lives only
+                        // in plan.Merged (not in StorageByHeaderField);
+                        // write it into the raw record bytes as well.
+                        DbfFieldDefinition stormethodField = own.Table.FindField("STORMETHOD");
+                        string stormethod = FieldString(plan.Merged, "STORMETHOD");
+                        if (stormethodField != null && stormethod.Length > 0)
+                        {
+                            own.Table.ApplyFieldValue(raw, stormethodField, stormethod);
                         }
 
                         own.Table.Records.Add(new DbfRecord(own.Table.Records.Count, false, raw, plan.Merged));
