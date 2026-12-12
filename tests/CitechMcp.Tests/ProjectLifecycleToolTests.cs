@@ -88,6 +88,7 @@ namespace CitechMcp.Tests
             _registry.Register(InspectProjectTool.CreateDefinition());
             _registry.Register(CreateProjectTool.CreateDefinition());
             _registry.Register(SetProjectIncludesTool.CreateDefinition());
+            _registry.Register(ListStarterStylesTool.CreateDefinition());
 
             _context = new ToolContext(_host, new FakeGraphicsBuilderBridge(), null)
             {
@@ -359,6 +360,73 @@ namespace CitechMcp.Tests
                 Path.Combine(folder, "PROJECT.CIT"),
                 TestCfbBuilder.BuildProjectCit("Tab_Style_1_HD1080_titlebar"));
             return folder;
+        }
+
+        private string BuildStarterCtzWithIncludes(string fileName, params string[] internalIncludes)
+        {
+            string starterDirectory = Path.Combine(_root, "Starters");
+            Directory.CreateDirectory(starterDirectory);
+            string path = Path.Combine(starterDirectory, fileName);
+            string minimalProject = LocateFixtureDirectory("minimal-project");
+            List<Tuple<string, string>> rows = internalIncludes
+                .Select(n => Tuple.Create(n, string.Empty))
+                .ToList();
+            using (FileStream stream = new FileStream(path, FileMode.CreateNew))
+            using (ZipArchive archive = new ZipArchive(stream, ZipArchiveMode.Create))
+            {
+                WriteZipEntry(archive, "include.DBF", CraftIncludeBytes(rows));
+                WriteZipEntry(archive, "cluster.DBF", File.ReadAllBytes(Path.Combine(minimalProject, "cluster.DBF")));
+                WriteZipEntry(archive, "computer.DBF", File.ReadAllBytes(Path.Combine(minimalProject, "computer.DBF")));
+                WriteZipEntry(
+                    archive, "PROJECT.CIT",
+                    TestCfbBuilder.BuildProjectCit(Path.GetFileNameWithoutExtension(fileName)));
+            }
+
+            return path;
+        }
+
+        private static byte[] CraftCttBytes(params string[] templateNames)
+        {
+            // Spike B directory format: 16-byte header (capacity u32 at
+            // offset 12), then 42-byte records: live flag byte, 32-byte
+            // CP1252 name at +2, body offset/size (unused by the parser).
+            // One trailing empty slot proves empty slots are skipped.
+            int capacity = templateNames.Length + 1;
+            using (MemoryStream stream = new MemoryStream())
+            {
+                byte[] header = new byte[16];
+                header[0] = 0x09;
+                header[2] = 0x0C;
+                Array.Copy(BitConverter.GetBytes((uint)capacity), 0, header, 12, 4);
+                stream.Write(header, 0, header.Length);
+                foreach (string name in templateNames)
+                {
+                    byte[] record = new byte[42];
+                    record[0] = 1;
+                    byte[] nameBytes = Encoding.GetEncoding(1252).GetBytes(name);
+                    Array.Copy(nameBytes, 0, record, 2, Math.Min(nameBytes.Length, 32));
+                    stream.Write(record, 0, record.Length);
+                }
+
+                stream.Write(new byte[42], 0, 42);
+                return stream.ToArray();
+            }
+        }
+
+        private void WriteCtt(string projectDirectory, string fileName, params string[] templateNames)
+        {
+            Directory.CreateDirectory(projectDirectory);
+            File.WriteAllBytes(Path.Combine(projectDirectory, fileName), CraftCttBytes(templateNames));
+        }
+
+        private static Dictionary<string, object> FindStyle(List<Dictionary<string, object>> styles, string style)
+        {
+            return Assert.Single(styles, s => string.Equals(Convert.ToString(s["style"]), style, StringComparison.Ordinal));
+        }
+
+        private static List<object> StringListOf(Dictionary<string, object> data, string key)
+        {
+            return Assert.IsType<List<object>>(data[key]);
         }
 
         private static void WriteZipEntry(ZipArchive archive, string name, byte[] bytes)
@@ -1171,6 +1239,433 @@ namespace CitechMcp.Tests
                 "includes", new List<object> { "SA_Include" }));
             Assert.False(result.Ok);
             Assert.Equal(ToolErrorCode.NotFound, result.Error.Code);
+        }
+
+        // --------------------------------------------------------------
+        // list_starter_styles (#38, ADR-0019 + Spike B addendum)
+        // --------------------------------------------------------------
+
+        [Fact]
+        public void ListStarterStyles_DiscoversStylesFromCtzPeek_OmitsMissingClassic()
+        {
+            _host.Starters.Add(new StarterProject(
+                "SA_Style_1_MultiRes",
+                BuildStarterCtzWithIncludes("SA_Style_1_MultiRes.ctz", "SA_Include", "SA_Library", "SA_Controls")));
+            _host.Starters.Add(new StarterProject(
+                "Tab_Style_1_HD1080_titlebar",
+                BuildStarterCtzWithIncludes("Tab_Style_1_HD1080_titlebar.ctz", "Tab_Style_Include")));
+            _host.Starters.Add(new StarterProject(
+                "Tab_Style_1_XGA_titlebar",
+                BuildStarterCtzWithIncludes("Tab_Style_1_XGA_titlebar.ctz", "Tab_Style_Include")));
+            _host.Starters.Add(new StarterProject(
+                "SxW_Style_1_HD1080_titlebar",
+                BuildStarterCtzWithIncludes("SxW_Style_1_HD1080_titlebar.ctz", "SxW_Style_Include", "Library_Equipment")));
+
+            WriteIncludeDbf(ProjectDir("SxW_Style_Include"), "Tab_Style_Include", "Library_Controls");
+            WriteIncludeDbf(ProjectDir("Library_Equipment"), "Library_Controls");
+            WriteCtt(ProjectDir("Tab_Style_Include"), "tab_style_1.ctt",
+                "blank@XGA", "blank@HD1080", "poppa@XGA", "poppa@WUXGA", "blank@SXGA", "extra@XGA");
+            WriteCtt(ProjectDir("SA_Include"), "situational_awareness.ctt",
+                "faceplate@-HD1080", "blank@-HD1080", "headerbar@-HD1080", "information@-HD1080", "faceplateheader@-HD1080", "extra@-HD1080");
+
+            Dictionary<string, object> data = DataOf(Call("list_starter_styles", Args()));
+            Assert.Equal(4, data["total_starters"]);
+            List<Dictionary<string, object>> styles = Assert.IsType<List<object>>(data["styles"])
+                .Cast<Dictionary<string, object>>().ToList();
+            Assert.Equal(3, styles.Count);
+            Assert.DoesNotContain(styles, s => Convert.ToString(s["style"]) == "classic");
+
+            Dictionary<string, object> tab = FindStyle(styles, "tab_style");
+            Assert.Equal("Tab_Style_1_HD1080_titlebar", tab["default_starter"]);
+            Assert.Equal(new object[] { "Tab_Style_1_HD1080_titlebar", "Tab_Style_1_XGA_titlebar" }, StringListOf(tab, "starters"));
+            Assert.Equal(new object[] { "Tab_Style_Include" }, StringListOf(tab, "default_includes"));
+            Assert.Equal(new object[] { "Tab_Style_Include", "Library_Controls" }, StringListOf(tab, "transitive_includes"));
+            Assert.Equal(new object[] { "blank@HD1080", "blank@XGA", "poppa@XGA", "poppa@WUXGA", "blank@SXGA" }, StringListOf(tab, "sample_templates"));
+            Assert.False(string.IsNullOrWhiteSpace(Convert.ToString(tab["description"])));
+
+            Dictionary<string, object> sa = FindStyle(styles, "situational_awareness");
+            Assert.Equal("SA_Style_1_MultiRes", sa["default_starter"]);
+            Assert.Equal(new object[] { "SA_Include", "SA_Library", "SA_Controls" }, StringListOf(sa, "default_includes"));
+            Assert.Equal(new object[] { "SA_Include", "Include", "SA_Controls", "SA_Library" }, StringListOf(sa, "transitive_includes"));
+            Assert.Equal(new object[] { "blank@-HD1080", "faceplate@-HD1080", "headerbar@-HD1080", "information@-HD1080", "faceplateheader@-HD1080" }, StringListOf(sa, "sample_templates"));
+
+            Dictionary<string, object> other = FindStyle(styles, "other");
+            Assert.Equal("SxW_Style_1_HD1080_titlebar", other["default_starter"]);
+            Assert.Equal(new object[] { "SxW_Style_Include", "Tab_Style_Include", "Library_Controls", "Library_Equipment" }, StringListOf(other, "transitive_includes"));
+        }
+
+        [Fact]
+        public void ListStarterStyles_BogusNonMagicCtt_YieldsZeroSampleTemplates()
+        {
+            // Medium #2 regression: a bogus/non-magic .ctt with 0x01 at
+            // offset 16 (and a capacity claim at offset 12) must yield
+            // zero sample_templates — the shared directory reader's
+            // 09 00 0C 00 magic check applies, no CP1252 garbage names.
+            _host.Starters.Add(new StarterProject(
+                "Tab_Style_1_HD1080_titlebar",
+                BuildStarterCtzWithIncludes("Tab_Style_1_HD1080_titlebar.ctz", "Tab_Style_Include")));
+
+            string tabDir = ProjectDir("Tab_Style_Include");
+            Directory.CreateDirectory(tabDir);
+            byte[] bogus = new byte[16 + 42];
+            bogus[12] = 1; // claimed capacity = 1 (old duplicate parser trusted this)
+            bogus[16] = 1; // old parser's "live" flag
+            byte[] garbageName = Encoding.ASCII.GetBytes("Garbage@HD1080");
+            Array.Copy(garbageName, 0, bogus, 18, garbageName.Length);
+            File.WriteAllBytes(Path.Combine(tabDir, "tab_style_1.ctt"), bogus);
+
+            Dictionary<string, object> data = DataOf(Call("list_starter_styles", Args()));
+            List<Dictionary<string, object>> styles = Assert.IsType<List<object>>(data["styles"])
+                .Cast<Dictionary<string, object>>().ToList();
+            Dictionary<string, object> tab = FindStyle(styles, "tab_style");
+            Assert.Empty(StringListOf(tab, "sample_templates"));
+        }
+
+        [Fact]
+        public void ListStarterStyles_OversizedIncludeDbfInCtz_SkippedCleanlyByPeekCap()
+        {
+            // Low #5 regression: an INCLUDE.DBF .ctz entry over the
+            // 16 MB peek cap is skipped cleanly (empty includes, no
+            // throw/OOM) instead of being copied unbounded into memory.
+            string starterDirectory = Path.Combine(_root, "Starters");
+            Directory.CreateDirectory(starterDirectory);
+            string path = Path.Combine(starterDirectory, "Tab_Style_1_HD1080_titlebar.ctz");
+            byte[] oversized = new byte[(16 * 1024 * 1024) + 1];
+            using (FileStream stream = new FileStream(path, FileMode.CreateNew))
+            using (ZipArchive archive = new ZipArchive(stream, ZipArchiveMode.Create))
+            {
+                WriteZipEntry(archive, "include.DBF", oversized);
+            }
+
+            _host.Starters.Add(new StarterProject("Tab_Style_1_HD1080_titlebar", path));
+
+            Dictionary<string, object> data = DataOf(Call("list_starter_styles", Args()));
+            List<Dictionary<string, object>> styles = Assert.IsType<List<object>>(data["styles"])
+                .Cast<Dictionary<string, object>>().ToList();
+            Dictionary<string, object> tab = FindStyle(styles, "tab_style");
+            Assert.Empty(StringListOf(tab, "default_includes"));
+            Assert.Empty(StringListOf(tab, "transitive_includes"));
+            Assert.Empty(StringListOf(tab, "sample_templates"));
+        }
+
+        [Fact]
+        public void ListStarterStyles_NoStarters_ReturnsEmptyStylesAndZeroTotal()
+        {
+            Dictionary<string, object> data = DataOf(Call("list_starter_styles", Args()));
+            Assert.Equal(0, data["total_starters"]);
+            Assert.Empty(Assert.IsType<List<object>>(data["styles"]));
+        }
+
+        [Fact]
+        public void ListStarterStyles_FolderStarter_DiscoveredViaHost()
+        {
+            string folder = BuildSyntheticStarterFolder("SA_Style_1_MultiRes");
+            _host.Starters.Add(new StarterProject("SA_Style_1_MultiRes", folder));
+
+            Dictionary<string, object> data = DataOf(Call("list_starter_styles", Args()));
+            Assert.Equal(1, data["total_starters"]);
+            List<Dictionary<string, object>> styles = Assert.IsType<List<object>>(data["styles"])
+                .Cast<Dictionary<string, object>>().ToList();
+            Dictionary<string, object> sa = FindStyle(styles, "situational_awareness");
+            Assert.Equal("SA_Style_1_MultiRes", sa["default_starter"]);
+            Assert.Equal(new object[] { "Tab_Style_Include" }, StringListOf(sa, "default_includes"));
+        }
+
+        // --------------------------------------------------------------
+        // create_project starter_style / additive includes (#38)
+        // --------------------------------------------------------------
+
+        [Fact]
+        public void Create_WithStarterStyleAndAdditiveIncludes_ResolvesDefaultAndAppendsDeduped()
+        {
+            _host.Starters.Add(new StarterProject(
+                "SA_Style_1_MultiRes",
+                BuildStarterCtzWithIncludes("SA_Style_1_MultiRes.ctz", "SA_Include", "SA_Library", "SA_Controls")));
+
+            Dictionary<string, object> data = DataOf(Call("create_project", Args(
+                "project_name", "StyleProj",
+                "starter_style", "situational_awareness",
+                "includes", new List<object> { "library_controls", "sa_include", "Library_Equipment", "LIBRARY_CONTROLS" })));
+
+            Assert.Equal("SA_Style_1_MultiRes", data["starter_name"]);
+            Assert.Equal("situational_awareness", data["starter_style"]);
+            object[] expected = { "SA_Include", "SA_Library", "SA_Controls", "Library_Controls", "Library_Equipment" };
+            Assert.Equal(expected, ObjectList(data, "includes"));
+            Assert.Equal(expected, ReadIncludeRows(ProjectDir("StyleProj")).Select(r => (object)r.Item1).ToArray());
+            Assert.Equal(2, ObjectList(data, "backups").Count); // MASTER.DBF + INCLUDE.DBF
+            Assert.True(Directory.Exists(ProjectDir("StyleProj")));
+            Assert.Single(ReadMasterRows(), r => string.Equals(Convert.ToString(r["NAME"]), "StyleProj", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Fact]
+        public void Create_BothStarterNameAndStyle_ValidationFailedNoSideEffects()
+        {
+            RegisterDefaultStarter();
+            byte[] masterBefore = MasterBytes();
+
+            ToolResult result = Call("create_project", Args(
+                "project_name", "ConflictProj",
+                "starter_name", "Tab_Style_1_HD1080_titlebar",
+                "starter_style", "tab_style"));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+            Assert.Equal("validation_failed", result.Error.WireCode);
+            Assert.Equal("starter_selection_conflict", ErrorDetailsOf(result)["reason"]);
+            Assert.False(Directory.Exists(ProjectDir("ConflictProj")));
+            Assert.Equal(masterBefore, MasterBytes());
+        }
+
+        [Fact]
+        public void Create_UnknownOrUninstalledStarterStyle_ValidationFailedListsAvailable()
+        {
+            RegisterDefaultStarter();
+
+            ToolResult missing = Call("create_project", Args(
+                "project_name", "ClassicProj",
+                "starter_style", "classic"));
+            Assert.False(missing.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, missing.Error.Code);
+            List<object> available = Assert.IsType<List<object>>(ErrorDetailsOf(missing)["available_styles"]);
+            Assert.Contains("tab_style", available.Select(a => Convert.ToString(a)).ToList());
+            Assert.DoesNotContain("classic", available.Select(a => Convert.ToString(a)).ToList());
+
+            ToolResult bogus = Call("create_project", Args(
+                "project_name", "BogusStyleProj",
+                "starter_style", "bogus_style"));
+            Assert.False(bogus.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, bogus.Error.Code);
+            Assert.False(Directory.Exists(ProjectDir("ClassicProj")));
+            Assert.False(Directory.Exists(ProjectDir("BogusStyleProj")));
+        }
+
+        [Fact]
+        public void Create_AdditiveIncludesMissingTarget_RollsBackDestinationAndMasterUnchanged()
+        {
+            RegisterDefaultStarter();
+            byte[] masterBefore = MasterBytes();
+
+            ToolResult result = Call("create_project", Args(
+                "project_name", "BadIncludeProj",
+                "includes", new List<object> { "NoSuchProj" }));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.IncludeBroken, result.Error.Code);
+            Assert.Equal("missing_target", ErrorDetailsOf(result)["reason"]);
+            Assert.False(Directory.Exists(ProjectDir("BadIncludeProj")));
+            Assert.Equal(masterBefore, MasterBytes());
+            Assert.Empty(Directory.GetDirectories(_userRoot, ".citechmcp-create-*"));
+        }
+
+        [Fact]
+        public void Create_AdditiveIncludesSelfInclude_RollsBack()
+        {
+            RegisterDefaultStarter();
+            byte[] masterBefore = MasterBytes();
+
+            ToolResult result = Call("create_project", Args(
+                "project_name", "SelfIncludeProj",
+                "includes", new List<object> { "selfincludeproj" }));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.IncludeBroken, result.Error.Code);
+            Assert.Equal("self_include", ErrorDetailsOf(result)["reason"]);
+            Assert.False(Directory.Exists(ProjectDir("SelfIncludeProj")));
+            Assert.Equal(masterBefore, MasterBytes());
+        }
+
+        [Fact]
+        public void Create_AdditiveIncludesCycle_RollsBack()
+        {
+            RegisterDefaultStarter();
+            WriteIncludeDbf(ProjectDir("SA_Include"), "CycleProj");
+            byte[] masterBefore = MasterBytes();
+
+            ToolResult result = Call("create_project", Args(
+                "project_name", "CycleProj",
+                "includes", new List<object> { "SA_Include" }));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.IncludeBroken, result.Error.Code);
+            Assert.Equal("circular_include", ErrorDetailsOf(result)["reason"]);
+            Assert.False(Directory.Exists(ProjectDir("CycleProj")));
+            Assert.Equal(masterBefore, MasterBytes());
+        }
+
+        // --------------------------------------------------------------
+        // set_project_includes modes (#38)
+        // --------------------------------------------------------------
+
+        [Fact]
+        public void SetIncludes_AddMode_AppendsNewSkipsAlreadyPresentPreservesOrderAndComments()
+        {
+            WriteIncludeDbfWithComments(ProjectDir("Example"),
+                Tuple.Create("SA_Include", "keep me"),
+                Tuple.Create("Library_Equipment", "old comment"));
+
+            Dictionary<string, object> data = DataOf(Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "add",
+                "includes", new List<object> { "tab_style_include", "sa_include", "Library_Controls" })));
+
+            Assert.Equal("add", data["mode"]);
+            Assert.Equal(new object[] { "SA_Include", "Library_Equipment", "Tab_Style_Include", "Library_Controls" }, ObjectList(data, "includes"));
+            Assert.Equal("ok", data["chain_health"]);
+            List<Tuple<string, string>> rows = ReadIncludeRows(ProjectDir("Example"));
+            Assert.Equal(new[] { "SA_Include", "Library_Equipment", "Tab_Style_Include", "Library_Controls" }, rows.Select(r => r.Item1).ToArray());
+            Assert.Equal("keep me", rows[0].Item2);
+            Assert.Equal("old comment", rows[1].Item2);
+            Assert.Equal(string.Empty, rows[2].Item2);
+        }
+
+        [Fact]
+        public void SetIncludes_AddMode_DuplicateWithinInputRejectedBytesUnchanged()
+        {
+            byte[] before = ReadIncludeBytes(ProjectDir("Example"));
+            ToolResult result = Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "add",
+                "includes", new List<object> { "SA_Include", "sa_include" }));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.IncludeBroken, result.Error.Code);
+            Assert.Equal("duplicate_include", ErrorDetailsOf(result)["reason"]);
+            Assert.Equal(before, ReadIncludeBytes(ProjectDir("Example")));
+        }
+
+        [Fact]
+        public void SetIncludes_AddMode_MissingTargetAndSelfIncludeRejected()
+        {
+            byte[] before = ReadIncludeBytes(ProjectDir("Example"));
+
+            ToolResult missing = Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "add",
+                "includes", new List<object> { "NoSuchProj" }));
+            Assert.False(missing.Ok);
+            Assert.Equal(ToolErrorCode.IncludeBroken, missing.Error.Code);
+            Assert.Equal("missing_target", ErrorDetailsOf(missing)["reason"]);
+
+            ToolResult self = Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "add",
+                "includes", new List<object> { "example" }));
+            Assert.False(self.Ok);
+            Assert.Equal(ToolErrorCode.IncludeBroken, self.Error.Code);
+            Assert.Equal("self_include", ErrorDetailsOf(self)["reason"]);
+            Assert.Equal(before, ReadIncludeBytes(ProjectDir("Example")));
+        }
+
+        [Fact]
+        public void SetIncludes_AddMode_CycleRejected()
+        {
+            AppendMasterRow("ProjA");
+            AppendMasterRow("ProjB");
+            WriteIncludeDbf(ProjectDir("ProjA"), "ProjB");
+            WriteIncludeDbf(ProjectDir("ProjB"));
+            byte[] before = ReadIncludeBytes(ProjectDir("ProjB"));
+
+            ToolResult result = Call("set_project_includes", Args(
+                "project_name", "ProjB",
+                "mode", "add",
+                "includes", new List<object> { "ProjA" }));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.IncludeBroken, result.Error.Code);
+            Assert.Equal("circular_include", ErrorDetailsOf(result)["reason"]);
+            Assert.Equal(before, ReadIncludeBytes(ProjectDir("ProjB")));
+        }
+
+        [Fact]
+        public void SetIncludes_RemoveMode_RemovesCaseInsensitivePreservesOrder()
+        {
+            WriteIncludeDbfWithComments(ProjectDir("Example"),
+                Tuple.Create("SA_Include", "keep me"),
+                Tuple.Create("Library_Equipment", "drop me"),
+                Tuple.Create("Tab_Style_Include", "also keep"));
+
+            Dictionary<string, object> data = DataOf(Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "remove",
+                "includes", new List<object> { "library_equipment" })));
+
+            Assert.Equal("remove", data["mode"]);
+            Assert.Equal(new object[] { "SA_Include", "Tab_Style_Include" }, ObjectList(data, "includes"));
+            Assert.Equal("ok", data["chain_health"]);
+            List<Tuple<string, string>> rows = ReadIncludeRows(ProjectDir("Example"));
+            Assert.Equal(new[] { "SA_Include", "Tab_Style_Include" }, rows.Select(r => r.Item1).ToArray());
+            Assert.Equal("keep me", rows[0].Item2);
+            Assert.Equal("also keep", rows[1].Item2);
+        }
+
+        [Fact]
+        public void SetIncludes_RemoveMode_NotPresentTargetNotFoundBytesUnchanged()
+        {
+            byte[] before = ReadIncludeBytes(ProjectDir("Example"));
+            ToolResult result = Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "remove",
+                "includes", new List<object> { "CSV_Include" }));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.NotFound, result.Error.Code);
+            Assert.Equal("not_found", result.Error.WireCode);
+            Assert.Equal(before, ReadIncludeBytes(ProjectDir("Example")));
+        }
+
+        [Fact]
+        public void SetIncludes_RemoveMode_DuplicateWithinInputRejected()
+        {
+            byte[] before = ReadIncludeBytes(ProjectDir("Example"));
+            ToolResult result = Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "remove",
+                "includes", new List<object> { "SA_Include", "sa_include" }));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.IncludeBroken, result.Error.Code);
+            Assert.Equal("duplicate_include", ErrorDetailsOf(result)["reason"]);
+            Assert.Equal(before, ReadIncludeBytes(ProjectDir("Example")));
+        }
+
+        [Fact]
+        public void SetIncludes_InvalidMode_ValidationFailedBytesUnchanged()
+        {
+            byte[] before = ReadIncludeBytes(ProjectDir("Example"));
+            ToolResult result = Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "append",
+                "includes", new List<object> { "SA_Include" }));
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+            Assert.Equal("validation_failed", result.Error.WireCode);
+            Assert.Equal(before, ReadIncludeBytes(ProjectDir("Example")));
+        }
+
+        [Fact]
+        public void SetIncludes_ExplicitReplaceMode_BehavesLikeDefault()
+        {
+            Dictionary<string, object> data = DataOf(Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "replace",
+                "includes", new List<object> { "SA_Include" })));
+            Assert.Equal("replace", data["mode"]);
+            Assert.Equal(new object[] { "SA_Include" }, ObjectList(data, "includes"));
+            Assert.Equal("SA_Include", Assert.Single(ReadIncludeRows(ProjectDir("Example"))).Item1);
+        }
+
+        [Fact]
+        public void SetIncludes_AddAndRemoveModes_StudioLockoutBlocks()
+        {
+            byte[] before = ReadIncludeBytes(ProjectDir("Example"));
+            _host.StudioRunning = true;
+
+            ToolResult add = Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "add",
+                "includes", new List<object> { "SA_Include" }));
+            Assert.False(add.Ok);
+            Assert.Equal(ToolErrorCode.StudioLockout, add.Error.Code);
+
+            ToolResult remove = Call("set_project_includes", Args(
+                "project_name", "Example",
+                "mode", "remove",
+                "includes", new List<object> { "SA_Include" }));
+            Assert.False(remove.Ok);
+            Assert.Equal(ToolErrorCode.StudioLockout, remove.Error.Code);
+            Assert.Equal(before, ReadIncludeBytes(ProjectDir("Example")));
         }
     }
 }

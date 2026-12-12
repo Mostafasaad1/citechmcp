@@ -17,3 +17,92 @@ Project-level runtime defaults — specifically `[Page]Startup` — are managed 
 - Freshly created standalone projects can configure **Computer Setup** and `[Page]Startup` deterministically without manual Wizard clicks, and callers can preview exact INI diffs with `dry_run: true`.
 - **Studio Lockout** and **Runtime Lockout** remain unbroken across all DBF tables (`param.dbf` included) and `Citect.ini` writes, and isolated `--user-root` / `CITECHMCP_USER_ROOT` runs can never mutate the host workstation's production `Citect.ini`.
 - A Phase-0 Computer Setup INI spike (Spike A) on Citect SCADA 2018 R2 is required before implementing `configure_computer_setup`, recording both the exact minimal standalone INI keys + `[Page]Startup` precedence and the live verdict on whether Wizard-generated `Citect.ini` unblocks non-UI `runtime_start`.
+
+## Phase-0 Spike A Addendum (2026-12-12)
+
+Executed live on the canonical Citect SCADA 2018 R2 machine (install `D:\Program Files (x86)\AVEVA\Citect SCADA 2018 R2`, data `D:\ProgramData\AVEVA\Citect SCADA 2018 R2`) from worktree branch `t3/e32820d4` at `300b126`. Zero production code changed; the only repo edit is this addendum. Method: the real `Config\citect.ini` and `User\MASTER.DBF` were SHA-256-recorded and backed up to `%TEMP%\opencode\spikea\` before anything ran; the Computer Setup Wizard was run against a disposable temp INI (`-i"<temp>"`, raw-string `subprocess.Popen`) whose baseline was a copy of the real INI with the `[Client]`, `[IOServer.*]`, `[Alarm.*]`, `[Trend.*]`, `[Report.*]` component sections and the `[Page]` section stripped out (RUN/`LASTDATABASE` already `MixerTankLive`, a compiled standalone **Project**; the Wizard rewrites the temp file in place, so the before-image was deterministically reconstructed from the backup by the same stripping rule for the diff below). The real INI was never modified by the Wizard (hash proof below), so no restore was needed.
+
+### Wizard executables and observed page order
+
+`Bin\CtSetup.exe` (773,128 B, v8.20.0.1111, "Citect Computer Setup Wizard") is the wizard; `ComputerSetupEditor.exe` (2,716,680 B) is the Configurator INI/profile editor, not used. Launched as `"CtSetup.exe" -i"<wiz-before.ini>"` (PID 24584, window after ~15 s). **Custom Setup** was preselected (the baseline retained `[CtSetup]CustomSetup=1`); Express Setup was not run. Pages observed, in order, with defaults kept throughout: (1) setup type; (2) Project Setup — *Local Engineering Environment*, project `MixerTankLive`; (3) Profile Setup — *Configure local settings*; (4) Computer Role Setup — *Server and Control Client* selected, *Multi-Process* ticked (UIA reported it disabled; see Tier-B note below), *Control Client*/*View-only Client* disabled; (5) Network Setup — *Stand alone (no other SCADA computers)*; (6) Report Server Properties — "no Reports configured", *Inhibit triggered reports on startup* checked; (7) Trend Server Properties — *Inhibit triggered trends on startup* checked; (8) CPU Setup — components `Client`, `Cluster1.AlarmServer1` (Primary), `Cluster1.IOServer1`, `Cluster1.MixerServer`, `Cluster1.TrendServer1` (Primary), `Cluster1.ReportServer1` (Primary), all CPU `All`; (9) Events Setup — *Enable events on this computer* checked, no named events listed; (10) Startup Functions Setup — `Client → ClientStartup`, all server components blank; (11) Cluster Connections Setup — every component → `Cluster1`; (12) Server Authentication — *Configure Server Password* checked and forced on, password fields pre-filled from the existing machine configuration (value not recorded; the temp INI contained no password key, so the password is not stored in `Citect.ini`); (13) Configure Server User — *Default Server User (full areas and privileges)*; (14) Security Setup – Control Menu (config-environment on, shutdown on, fullscreen off, kernel off); (15) Security Setup – Keyboard (*Alt-Space enabled* checked); (16) Security Setup – Miscellaneous (inhibit screen saver off, *Display Cancel button at startup* checked); (17) General Options Setup — Data directory `D:\ProgramData\AVEVA\Citect SCADA 2018 R2\Data`, Backup project path empty, Startup page `<Default>`, Page scan time `250`; (18) Finish. No Screen Setup page appeared (Tab-style project, no screen profile), consistent with the runtime log line `MultiMonitor: No screen profile configured, 1 monitors configured, 1 monitors found` from the probes below.
+
+### Verbatim Wizard INI diff (temp baseline → post-Finish)
+
+```diff
+--- wiz-before.ini (stripped real copy, RUN=MixerTankLive)
++++ wiz-after.ini (post CtSetup Custom Finish)
+@@ [CtEdit]
+-LASTSETUPPATH=D:\ProgramData\AVEVA\Citect SCADA 2018 R2\User\PumpDemoLive
++LASTSETUPPATH=D:\ProgramData\AVEVA\Citect SCADA 2018 R2\User\MixerTankLive
+@@ append (new sections at end of file, no blank separators)
++[Client]
++ComputerRole=0
++FullLicense=0
++PartOfTrustedNetwork=1
++CPU=
++StartupCode=ClientStartup
++Events=
++Clusters=Cluster1
++[Alarm.Cluster1.AlarmServer1]
++CPU=
++StartupCode=
++Events=
++Clusters=Cluster1
++[IOServer.Cluster1.IOServer1]
++CPU=
++StartupCode=
++Events=
++Clusters=Cluster1
++[IOServer.Cluster1.MixerServer]
++CPU=
++StartupCode=
++Events=
++Clusters=Cluster1
++[Trend.Cluster1.TrendServer1]
++CPU=
++StartupCode=
++Events=
++Clusters=Cluster1
++[Report.Cluster1.ReportServer1]
++CPU=
++StartupCode=
++Events=
++Clusters=Cluster1
+```
+
+That is the **entire** diff. Everything else in the baseline was preserved byte-for-byte, including the accumulated sections from earlier projects in the real INI (e.g. `[IOServer.Cluster1.PumpComputer]`, `[IOServer.Cluster1.IOServer]` with `StartupCode=Startup`, `[Alarm.Cluster1.AlarmServer1]` `StartupCode=AlarmServerStartup()` in the *real* file — the latter two trace to the `Example` project's `param.DBF`, not to this Mixer run, whose wizard wrote `StartupCode=` empty for Alarm). The Wizard does not clean stale component sections.
+
+**Not written by the Wizard in this run** (keys #40 must not invent): no `[CtApi]` section at all; no `[Page]` section or `[Page]Startup`/`ScanTime` key (General Options showed Startup page `<Default>` and scan `250`, both runtime defaults — writing nothing); no `[Client]WaitForConnectAtStartup` or `TagReadCachedMode` (both present in the real INI, absent after this wizard run, yet the setup completed and Runtime ran — probe-time `Params.dat` shows no `WaitForConnectAtStartup` line for the probe run because the effective value was its default `1`); no `[MultiMonitors]StartupPage`; no change to `[CtEdit]RUN`/`LASTDATABASE`/`LASTDATABASEPATH` (already correct in the baseline; only `LASTSETUPPATH` provably changed).
+
+### Topology ground truth → derivation mapping
+
+Spec 0003 names `ioserver.dbf`/`almserver.dbf`/`trendserver.dbf`/`repserver.dbf`; none of those files exist on disk. The actual **Server** tables (repo `DomainTable` names) are: IO Server = `scanner.DBF`, Alarm = `almsrv.DBF`, Trend = `trnsrv.DBF`, Report = `repsrv.DBF`, plus `cluster.DBF` and `computer.DBF`. MixerTankLive live rows (read-only): `cluster` = `Cluster1`; `computer` = `StandaloneServer`/`localhost` **and** `MixerServer`/`localhost` (2 rows — the starter-inherited row plus the `provision_standalone_topology` row; Pump/Valve/Bool demos are identical in shape); `scanner` = `IOServer1` (Cluster1, localhost, PORT blank, ALLOW_RPC FALSE) **and** `MixerServer` (Cluster1, localhost, 2279, TRUE); `almsrv`/`trnsrv`/`repsrv` = one Primary row each (`AlarmServer1`/`TrendServer1`/`ReportServer1`, Cluster1, localhost). `units.DBF` references **both** scanner names (`IOServer1` ×2, `MixerServer` ×1; Pump: `IOServer1` ×2, `PumpComputer` ×1), which is why the Wizard emits both IO sections/processes. Server tables carry **no computer-name field** — binding to a machine is by `NETADDR` (Wizard: "determined by matching its IP address with the server addresses configured in your project"; `localhost` matched). **Load-bearing discrepancy for #40:** the literal spec-0003 rule "≤1 Computer" would reject every starter-derived project on this machine (all have 2 `computer` rows and 2 `scanner` rows) even though the Wizard configures them and Runtime serves them. The lock below therefore binds by local `NETADDR` equivalence, not by computer-row count.
+
+### `[Page]Startup` precedence verdict: `Citect.ini` wins over `param.dbf`
+
+Authoritative help (`Bin\Help\Citect SCADA\Content\Project_Database_Parameters.htm`, verbatim): *"Parameter settings in the Citect.ini file take precedence over project database parameters."* Corroboration: help `Using_an_Alternative_INI_File` documents `-i"<ini>"` for `citect32.exe`/`CitectIDE.exe` and states the Setup Wizard uses the Studio INI; the Wizard's `<Default>` startup-page choice writes **no** `[Page]Startup` key (diff above). Live: `Logs\Params.dat` logs `[Page]Startup=<value> Default=Startup` only when a non-default value is effective (historic runs: `BoolDemo`, `ValveDemo`, `ValveGenieTest`, `PumpDemo` — the INI/programme values of those runs), and the Probe-1 run (neither INI nor Mixer `param.DBF` defines `[Page]Startup`; Mixer `param.DBF` defines only `[PAGE]Splash=!Splash`) logged **no** `[Page]Startup` line and `syslog.dat` recorded `MultiMonitor: Showing startup page 'Startup' on primary monitor '1'` — i.e. the built-in default page named `Startup`. Spec-0003/ADR-0018's conditional-clear design is therefore **confirmed**: when `param.dbf` defines `[Page]Startup`, any machine-local INI `[Page]Startup` must be removed or it will shadow the project value. (Caveat outside #40 scope: `[MultiMonitors]StartupPage<n>` also overrides per-screen per `Screen_Setup_CSW.htm`; no screen profile exists on this machine class.)
+
+### `runtime_start` re-evaluation (ADR-0016 Lane C): spawn mechanism overturned, clean headless completion still blocked by the licence modal
+
+Two bounded probes against the Wizard-finished temp INI, launched from Python with a **raw-string** command line, closing only probe-owned PIDs (service form not tested — see below):
+
+- **Probe 1 (documented form)**: `"Citect32.exe" -i"<wiz-after.ini>"`, PID 22388 exited `0` within 5 s delegating to `RuntimeManager.exe` 16944 (`-i"<wiz-after.ini>"`) → `SE.SCADA.RuntimeManager.BackEndHost.exe` 24612 → six `Citect32.exe` components (Client `5016` `/R[C:Client]`, Alarm `23456`, IOServer1 `20704`, MixerServer `23744`, Trend `8860`, Report `10828`, all `/R[<Role>:Cluster1.<Name>] /C:0,1,2,3,4,5,6,7`) within 5 s. Client showed the `MixerTankLive` splash plus modal `Error: No protection key found / Press OK to run in Demo Mode?`. Clicking **OK** on that one probe (our own window) entered demo mode (`syslog`: `Start Demo Mode for 600 minutes with 1 point count` class of line on historic runs) and the Client landed on the default `Startup Page` splash ("MixerTankLive Project started").
+- **Probe 2 (direct)**: `"RuntimeManager.exe" -i"<wiz-after.ini>"`, PID 24724 **stayed alive**, spawning BackEndHost 10064 and the same six components (Client 10692, Alarm 2956, IOServer1 25164, MixerServer 6988, Trend 24308, Report 22432) within 5 s; Client title `Error` (same licence modal; OK not clicked).
+
+**Verdict**: ADR-0016 Lane C's "Studio-Run required / `Citect32 -i` does not spawn RuntimeManager" is **overturned as a spawn mechanism** for a Wizard-complete, compiled standalone project launched with a correctly raw-quoted `-i` string — both entry points spawn the full multi-process tree with no Studio involvement. Lane C's negative result is attributable to the argv-quoting/INI-state divergence Lane C itself recorded (Valve WS2 likewise only ever proved failures with mis-quoted argv or an unselected project). What still blocks **clean** non-UI completion on this keyless machine is the demo-licence modal above: neither probe reached a serving Client without either stopping at the modal or a human OK click. On a licence-keyed machine no modal is expected, but that is unproven here and must not be promised. The `Citect Runtime Manager` Windows service exists (Stopped, Manual) but no help page documents a named-project service CLI form (help documents only Studio Run and the `-i` INI selection for `Citect32`/`CitectIDE`), so the service form was not probed (probe budget exhausted) and remains unproven. Shutdown note for `runtime_stop`: `CloseMainWindow` did **not** terminate RuntimeManager/BackEndHost (no top-level window) or the Client in Probe 1; terminating the tracked probe-owned PID tree did. A future `runtime_start` must track the delegate/child PID tree it spawned (Citect32 parent exits immediately in Probe 1) and terminate that tree, never foreign PIDs. `[CtApi]Remote`: the Wizard never writes it and the real INI has no `[CtApi]` section, yet local CtAPI connected in ADR-0016 Lane D and both probes' Clients ran — absent ≡ local (`Remote=1` is the documented opt-in for remote/EWS access, `EWS_Server_configuration.htm`). #40 must never create/set `Remote=1` and should leave any existing `[CtApi]` section untouched.
+
+### Locks for #40 (`configure_computer_setup`)
+
+1. **Validation** (`validation_failed`, zero writes): live `cluster.DBF` rows ≠ 1; any live server row (`scanner`/`almsrv`/`trnsrv`/`repsrv`) with `MODE` = Standby/Secondary (case-insensitive; blank = Primary per `Add_an_Alarm_Server_Process.htm`), with non-blank `CLUSTER` ≠ the single cluster, or with non-local `NETADDR` (local ≡ `localhost` case-insensitive, `Environment.MachineName`, loopback, or a local NIC address); any live `computer` row with non-local `DNSNAME`. Computer/scanner **row counts do not reject** (see discrepancy above); emit one component section per live server row present, in table stored order per role.
+2. **`[Client]`** written/updated with exactly, in this order: `ComputerRole=0` (Server & Control Client; `Citect.ini_Parameters_in_Version_7.0.html`: 0/1/2 = Server&Control/Control/View-only), `FullLicense=0`, `PartOfTrustedNetwork=1` (forced when a server process runs on the machine, per Server Password help), then the four component keys (`CPU=`, `StartupCode=`, `Events=`, `Clusters=<single-cluster>`).
+3. **Per-server sections** `[Alarm.<Cluster>.<NAME>]`, `[IOServer.<Cluster>.<NAME>]` (scanner rows), `[Trend.<Cluster>.<NAME>]`, `[Report.<Cluster>.<NAME>]`, each with exactly `CPU=` (empty = All), `StartupCode=<derived>` (empty unless rule 4 derives one), `Events=` (empty; named events are opt-in scope, Mixer wizard default), `Clusters=<cluster>` (comma-join if ever multi-cluster — rejected by rule 1 standalone anyway). Append order for newly created sections: `[Client]`, Alarm, IOServer(s), Trend, Report (Wizard order above); existing sections update in place.
+4. **`StartupCode` derivation**: from `param.DBF` across own project then recursive Includes (DFS, own first, first live case-insensitive `(SECTION,NAME)` wins): `[Client]` ← `(Client,StartupCode)` (Mixer: `ClientStartup`); servers ← `(<Role>.<Cluster>.<NAME>,StartupCode)` (format proven by `Example` param rows `Alarm.Cluster1.AlarmServer1`/`IOServer.Cluster1.IOServer`); absent everywhere → empty. Wizard Startup Functions help confirms invalid values are ignored at runtime, so derivation can never block startup.
+5. **`[CtEdit]`**: set `RUN=<UserRoot>\<Project>`, `LASTDATABASE=<Project>`, `LASTDATABASEPATH=<UserRoot>\<Project>`, `LASTSETUPPATH=<UserRoot>\<Project>` (only `LASTSETUPPATH` provably rewritten by this run; the other three were already correct — lock them for project switches); preserve `BIN`/`USER`/`DATA`/`Config`/`Logs`/`Starter`/all other keys untouched; write values without the real INI's trailing-space artefacts.
+6. **Globals**: set `[General]MultiProcess=1` (multi-process Server+Client; help `Computer_Role_Configuration`: checkbox ↔ `1`/`0`, `Params.dat` Default `0` — note the checkbox appeared ticked but UIA-disabled in this run, Tier-B evidence) and `[LAN]TCPIP=0` (Stand alone; networked example is `TCPIP=1` in `Network_Model.htm`), and `[Server]AutoLoginMode=1` (Default Server User). Preserve existing `[Report]`/`[Trend]`/`[Win]`/`[Event]`/`[Alarm]` globals untouched and do not create their keys when absent (observed wizard-page values `InhibitEvent=1`, `RunStandby=0`, `[Win]AltSpace=1`, `[Event]Server=1` were baseline-preserved, not proven wizard-written — if #40 chooses to write them, the diff must show it).
+7. **`[Page]Startup`**: iff the `param.DBF` chain (rule 4 walk) defines `(Page,Startup)`, delete the `Startup` key line from INI `[Page]` (other `[Page]` keys and the section header untouched); otherwise preserve any existing INI `[Page]Startup` exactly. Never write `[Page]Startup` itself.
+8. **`[CtApi]`**: never create, never set `Remote`; preserve untouched (absent ≡ local, proven above).
+9. Surgical preservation of all unrelated sections/comments (including stale accumulated component sections), Studio/Runtime Lockout, `--user-root` isolation, `dry_run`, Snapshot Backup, and `{section,key,before,after}` diff reporting remain as spec 0003 ADR-0018 §Standalone Computer Setup Service; this spike changes only the key set and validation semantics in rules 1–8.
+
+### Safety & hygiene disclosures
+
+SHA-256 before and after the whole spike, identical: real `citect.ini` `88DED8003D829C49B7F9DE3243B821E84BF9A9BB17944C7EBEAC513899634B62` (4,460 B), real `User\MASTER.DBF` `AB9067C073473D7817BDD05E468C0DAD1E2D82F27475C5B77593B2C5C61DB1DF`; backups were kept in `%TEMP%\opencode\spikea\` and that directory was deleted after recording. Processes launched by this spike, all closed/terminated: `CtSetup` 24584 (exited on Finish), Probe 1 tree (22388 exited 0; 16944, 24612, 5016, 23456, 20704, 23744, 8860, 10828 terminated), Probe 2 tree (24724, 10064, 10692, 2956, 25164, 6988, 24308, 22432 terminated). Pump simulator PID 9904 was verified listening on `127.0.0.1:1504` before, during, and after and was never signalled. Zero `Citect*`/`CtSetup`/`RuntimeManager` processes remain. Runtime side effects of the two mixer probes (unavoidable proof-of-launch, disclosed): appends under the real `Logs\` directory (`syslog.dat`, `Params.dat`, `tracelog.*`, `syslog.*.dat`, timestamps 2026-12-12 23:01–23:06 +02:00) and runtime-generated files under `Data\` (trend/alarm stores) — no file under `User\MixerTankLive` was modified, and neither probe wrote to the real INI (temp-INI hash unchanged by Runtime). Temporary harness scripts/screenshots lived only in `%TEMP%\opencode\spikea\` (deleted).

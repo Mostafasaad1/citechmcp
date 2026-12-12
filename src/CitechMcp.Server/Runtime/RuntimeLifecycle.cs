@@ -1,6 +1,6 @@
 using System;
 using System.Diagnostics;
-using System.IO;
+using CitechMcp.Core.Seams;
 
 namespace CitechMcp.Server.Runtime
 {
@@ -374,98 +374,6 @@ namespace CitechMcp.Server.Runtime
     }
 
     /// <summary>
-    /// Injectable <c>citect.ini</c> seam for the lifecycle lane
-    /// (ticket #31): ini path resolution (registry <c>DefaultINIPath</c>,
-    /// sibling-<c>Config</c> fallback — the same discovery
-    /// <c>VendorReIndexRunner</c> uses), reads, and atomic writes
-    /// (temp-file + swap in the ini's own directory, mirroring the Core
-    /// writers). Tests point it at temp ini files and can inject write
-    /// failures to prove the adapter's restore-on-failure path.
-    /// </summary>
-    internal interface IRuntimeIniStore
-    {
-        /// <summary>Resolved default <c>citect.ini</c> path, or null when none resolves.</summary>
-        string ResolveIniPath();
-
-        bool Exists(string path);
-
-        byte[] ReadAllBytes(string path);
-
-        /// <summary>Atomically replaces the target's bytes (temp + swap); throws on failure leaving the target untouched.</summary>
-        void WriteAllBytesAtomic(string path, byte[] bytes);
-    }
-
-    /// <summary>Production <see cref="IRuntimeIniStore"/> over the real file system.</summary>
-    internal sealed class FileRuntimeIniStore : IRuntimeIniStore
-    {
-        private readonly Func<string> _iniPathResolver;
-
-        public FileRuntimeIniStore(Func<string> iniPathResolver)
-        {
-            _iniPathResolver = iniPathResolver;
-        }
-
-        public string ResolveIniPath()
-        {
-            return _iniPathResolver != null ? _iniPathResolver() : null;
-        }
-
-        public bool Exists(string path)
-        {
-            return !string.IsNullOrWhiteSpace(path) && File.Exists(path);
-        }
-
-        public byte[] ReadAllBytes(string path)
-        {
-            return File.ReadAllBytes(path);
-        }
-
-        public void WriteAllBytesAtomic(string path, byte[] bytes)
-        {
-            string directory = Path.GetDirectoryName(path);
-            if (string.IsNullOrWhiteSpace(directory))
-            {
-                directory = ".";
-            }
-
-            string tempPath = Path.Combine(
-                directory,
-                Path.GetFileName(path) + ".citechmcp-tmp-" + Guid.NewGuid().ToString("N"));
-            try
-            {
-                using (FileStream stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    stream.Write(bytes, 0, bytes.Length);
-                    stream.Flush(true);
-                }
-
-                if (File.Exists(path))
-                {
-                    File.Replace(tempPath, path, null);
-                }
-                else
-                {
-                    File.Move(tempPath, path);
-                }
-            }
-            finally
-            {
-                try
-                {
-                    if (File.Exists(tempPath))
-                    {
-                        File.Delete(tempPath);
-                    }
-                }
-                catch (Exception)
-                {
-                    // Best-effort temp cleanup; the swapped target is already durable.
-                }
-            }
-        }
-    }
-
-    /// <summary>
     /// Tuning/injectables for the lifecycle lane (ticket #31): process
     /// runner, ini store, exe/ini/backups resolvers, and the bounded
     /// budgets. Production defaults: a 30s start poll (the spike's launch
@@ -480,7 +388,7 @@ namespace CitechMcp.Server.Runtime
     {
         public IRuntimeProcessRunner ProcessRunner { get; set; }
 
-        public IRuntimeIniStore IniStore { get; set; }
+        public ICitectIniStore IniStore { get; set; }
 
         /// <summary>Resolves <c>Bin\Citect32.exe</c>; null ⇒ adapter default (host install root).</summary>
         public Func<string> Citect32ExePathProvider { get; set; }

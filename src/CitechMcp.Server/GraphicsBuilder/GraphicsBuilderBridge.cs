@@ -11,6 +11,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using CitechMcp.Core.Build;
+using CitechMcp.Core.Graphics;
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Projects;
 using CitechMcp.Core.Seams;
@@ -2737,8 +2738,13 @@ namespace CitechMcp.Server.GraphicsBuilder
                 });
         }
 
+        // SA-Style template names carry a dash before the resolution
+        // suffix (e.g. "blank@-HD1080", ADR-0019 Spike B: the SA
+        // situational_awareness.ctt names are dash-suffixed), so the
+        // dash is optional here; Tab-Style names ("blank@HD1080")
+        // keep matching unchanged.
         private static readonly Regex CttTemplateTokenRegex = new Regex(
-            @"^[A-Za-z0-9_]+@(?:HD1080|WUXGA|SXGA|XGA|WXGA|UXGA|SVGA|VGA|HD720|FHD|UHD)$",
+            @"^[A-Za-z0-9_]+@-?(?:HD1080|WUXGA|SXGA|XGA|WXGA|UXGA|SVGA|VGA|HD720|FHD|UHD)$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private List<string> DiscoverTemplatesFromCttOnDisk(string project, string style)
@@ -2784,6 +2790,32 @@ namespace CitechMcp.Server.GraphicsBuilder
 
             try
             {
+                // Directory parse FIRST (header + directory bytes only —
+                // never the multi-MB bodies): supports @HD768, @-4K,
+                // @User and plain template names the token regex misses.
+                List<CitectLibraryDirectoryEntry> directoryEntries =
+                    CitectLibraryDirectoryReader.ReadDirectoryEntries(matchedPath);
+                if (directoryEntries.Count > 0)
+                {
+                    foreach (CitectLibraryDirectoryEntry directoryEntry in directoryEntries)
+                    {
+                        if (!string.IsNullOrEmpty(directoryEntry.Name))
+                        {
+                            results.Add(directoryEntry.Name);
+                        }
+                    }
+
+                    return results;
+                }
+
+                if (CitectLibraryDirectoryReader.HasLibraryHeader(matchedPath))
+                {
+                    // Binary library with no live directory slots: the
+                    // regex scan of the bodies must not invent names.
+                    return results;
+                }
+
+                // Headerless fallback (synthetic/legacy bytes only).
                 byte[] bytes = File.ReadAllBytes(matchedPath);
                 return ExtractTemplatesFromCttBytes(bytes);
             }
@@ -2802,6 +2834,23 @@ namespace CitechMcp.Server.GraphicsBuilder
             var templates = new List<string>();
             if (bytes == null || bytes.Length == 0)
             {
+                return templates;
+            }
+
+            // Binary directory parse FIRST when the 09 00 0C 00 library
+            // header is present (supports @HD768, @-4K, @User and plain
+            // names); the token regex below is only a fallback for
+            // headerless synthetic/legacy bytes.
+            if (CitectLibraryDirectoryReader.HasLibraryHeader(bytes))
+            {
+                foreach (CitectLibraryDirectoryEntry directoryEntry in CitectLibraryDirectoryReader.ParseDirectoryEntries(bytes))
+                {
+                    if (!string.IsNullOrEmpty(directoryEntry.Name))
+                    {
+                        templates.Add(directoryEntry.Name);
+                    }
+                }
+
                 return templates;
             }
 

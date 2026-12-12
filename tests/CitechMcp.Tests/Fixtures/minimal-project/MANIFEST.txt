@@ -320,6 +320,28 @@ Trend table (full verbatim copy, ticket #22; installed project read-only)
   Plant.Bottler.Filler.PM800), 9 blank. ITEM population: Value/On/
   RealPower/etc. sub-names, 12 blank.
 
+Project Parameter table (full verbatim copy, ticket #36; installed project read-only)
+----------------------------------------------------------------------------------------
+- param.DBF (Example, now captured verbatim): 31267 bytes, 68 records,
+  0 deleted. SHA-256 C0F3A90A68845C2FB4BFBCC6C0C617E4E76E3A3166292107FCF3E1A67E897F59
+  (matches source). Header length 258, record length 456, 0x1A EOF marker
+  present. Fields (all C, in header order): SECTION 48, NAME 64, DATA 254,
+  COMMENT 48, EDITCODE 8, LINKED 1, TAGGENLINK 32. The domain tool field
+  `value` maps to DBF DATA; EDITCODE/LINKED/TAGGENLINK are generation
+  internals and are not exposed.
+- Parameter identity (frozen for ticket #36): (SECTION, NAME) together,
+  case-insensitive (caller casing stored). Evidence (scanned from the
+  captured rows above, 2026-12-12): all 68 live (SECTION, NAME) pairs are
+  distinct ignoring case (68/68); no live row has a blank SECTION or NAME.
+  The same header (258/456) was read-only-verified identical in every
+  installed User project scanned (Include, Tab_Style_Include, SA_Include,
+  ExampleSA, MixerTankLive, ValveDemoLive, ...). No installed project has
+  a param.NDX companion (17 projects scanned 2026-12-12, compiled projects
+  included): param.dbf is not vendor-indexed, so no ProjectIndexHelper key
+  exists for it and writes never request a vendor index rebuild.
+- Notable captured row: (Page, Startup) = Menu ("First page to display on
+  main window"); `Menu` is also a live pages.DBF NAME in the fixture.
+
 Scrubbing notes
 ---------------
 - Topology DBF/NDX files: copied byte-for-byte, no scrubbing. Contents are vendor
@@ -334,6 +356,8 @@ Scrubbing notes
   configuration (demo tag names, Cluster1, AlarmDisk/SummaryDisk devices).
   Trend.dbf (ticket #22): likewise a FULL byte-for-byte copy, no scrubbing;
   contents are vendor demo trend configuration (demo tag names, Cluster1).
+  param.DBF (ticket #36): likewise a FULL byte-for-byte copy, no scrubbing;
+  contents are vendor demo project parameters (Page/Startup=Menu etc.).
   pages.DBF / SYMBOL.DBF and the Standard.ctt / CICODE.CTL / internal.ctm /
   STANDARD.CTG samples (ticket #14): likewise FULL byte-for-byte copies, no
   scrubbing.

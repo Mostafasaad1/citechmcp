@@ -19,6 +19,14 @@ namespace CitechMcp.Core.Tools
             GraphicsBuilder = graphicsBuilder;
             Logger = logger;
             GraphicsGenieCache = new GenieSchemaCache();
+            GraphicsLibraryCatalogCache = new GraphicsLibraryCatalogCache();
+            // Ticket #37: clean default shared citect.ini seam over the
+            // host environment (--user-root / CITECHMCP_USER_ROOT isolation
+            // included); production composition replaces it with one shared
+            // instance also handed to the Runtime adapter. Resolution is lazy (the
+            // resolver delegate runs only on ResolveIniPath), so a null or
+            // fake host environment here touches neither disk nor registry.
+            CitectIniStore = new FileCitectIniStore(hostEnvironment);
         }
 
         public ICitectHostEnvironment HostEnvironment { get; }
@@ -50,6 +58,19 @@ namespace CitechMcp.Core.Tools
         /// </summary>
         public bool RuntimeWritesAllowed { get; set; }
 
+        /// <summary>
+        /// Shared <c>citect.ini</c> seam (ticket #37), exposed to every tool
+        /// handler so Core consumers (e.g. <c>configure_computer_setup</c>,
+        /// ticket #40) resolve/read/atomically-write the ini through the
+        /// exact store the Server Runtime adapter uses — no duplicated INI
+        /// plumbing. Defaults in the constructor to a production
+        /// <see cref="FileCitectIniStore"/> over <see cref="HostEnvironment"/>;
+        /// settable (like <see cref="RuntimeBridge"/>) so tests inject fakes
+        /// and production composition can share one instance with the
+        /// adapter. Never null unless a caller explicitly sets it null.
+        /// </summary>
+        public ICitectIniStore CitectIniStore { get; set; }
+
         public ICitechMcpLogger Logger { get; }
 
         /// <summary>
@@ -72,6 +93,16 @@ namespace CitechMcp.Core.Tools
         /// reuse probes; never persisted to disk.
         /// </summary>
         public GenieSchemaCache GraphicsGenieCache { get; }
+
+        /// <summary>
+        /// Memory-only cached graphics library catalog shared by every
+        /// dispatch on this context (ticket #39, ADR-0019): keyed by
+        /// <c>(project_name, include_chain_fingerprint)</c> and
+        /// stat-validated on every <c>search_graphics_library</c> call,
+        /// so <c>INCLUDE.DBF</c>, <c>SYMBOL.DBF</c>, and library-file
+        /// changes invalidate transparently. Never persisted.
+        /// </summary>
+        public GraphicsLibraryCatalogCache GraphicsLibraryCatalogCache { get; }
 
         /// <summary>
         /// Vendor index rebuilder invoked by native pack after

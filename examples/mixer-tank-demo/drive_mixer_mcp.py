@@ -10,7 +10,7 @@ every Citect artifact is produced by an MCP tool call.
 Flow:
   1. Start plc_simulator.py on 127.0.0.1:1506, verify live Modbus TCP.
   2. Launch CitechMcp.Server.exe (after confirming zero Citect
-     processes), initialize, tools/list (49 tools), diagnose_environment.
+     processes), initialize, tools/list (55 tools), diagnose_environment.
   3. create_project MixerTankLive (Tab_Style_1_HD1080_titlebar starter).
   4. provision_standalone_topology (Cluster1 / MixerServer) and
      provision_io_device (modbus_tcp / MODNET MixerPLC at 127.0.0.1:1506).
@@ -598,8 +598,8 @@ def main():
         mcp.initialize()
         tools = mcp.list_tools()
         log(f"tools/list returned {len(tools)} tools: {sorted(mcp.tools)}")
-        if len(tools) != 49:
-            fail(f"expected 49 MCP tools from tools/list, got {len(tools)}")
+        if len(tools) != 55:
+            fail(f"expected 55 MCP tools from tools/list, got {len(tools)}")
         summary["tool_count"] = len(tools)
         diag = mcp.call("diagnose_environment", {})["data"]
         summary["diagnose"] = diag

@@ -30,6 +30,24 @@ namespace CitechMcp.Server
     /// bridge seam (the production adapter owns ini preflight/switch,
     /// the documented launch form, polling, and session ownership) and
     /// are deliberately NOT behind the Runtime Write Gate.
+    /// Ticket #36 (V3) adds the three Project Parameter tools
+    /// (49 → 52): <c>list_parameters</c>/<c>bulk_upsert_parameters</c>/
+    /// <c>delete_parameters</c> over param.dbf on the standard guarded
+    /// DBF pipeline.
+    /// Ticket #37 lifts the <c>citect.ini</c> store to the shared Core
+    /// <c>ICitectIniStore</c> seam: <see cref="CreateToolContext"/> creates
+    /// one <c>FileCitectIniStore</c> instance, exposes it on
+    /// <see cref="ToolContext.CitectIniStore"/>, and hands the same instance
+    /// to the Runtime adapter.
+    /// Ticket #39 adds <c>search_graphics_library</c> (52 → 53).
+    /// Ticket #38 (V3, ADR-0019) adds <c>list_starter_styles</c>
+    /// (53 → 54) plus the additive <c>starter_style</c>/<c>includes</c>
+    /// parameters on <c>create_project</c> and the additive
+    /// <c>mode</c> parameter on <c>set_project_includes</c>.
+    /// Ticket #40 (V3, ADR-0018 Spike A) adds
+    /// <c>configure_computer_setup</c> (54 → 55), the automated
+    /// standalone Computer Setup tool over the shared Core
+    /// <c>ICitectIniStore</c> seam.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -41,6 +59,7 @@ namespace CitechMcp.Server
             registry.Register(InspectProjectTool.CreateDefinition());
             registry.Register(CreateProjectTool.CreateDefinition());
             registry.Register(SetProjectIncludesTool.CreateDefinition());
+            registry.Register(ListStarterStylesTool.CreateDefinition());
             registry.Register(DescribeTableTool.CreateDefinition());
             registry.Register(ListRecordsTool.CreateDefinition());
             registry.Register(UpsertRecordTool.CreateDefinition());
@@ -61,6 +80,9 @@ namespace CitechMcp.Server
             registry.Register(ListTrendsTool.CreateDefinition());
             registry.Register(BulkUpsertTrendsTool.CreateDefinition());
             registry.Register(DeleteTrendsTool.CreateDefinition());
+            registry.Register(ListParametersTool.CreateDefinition());
+            registry.Register(BulkUpsertParametersTool.CreateDefinition());
+            registry.Register(DeleteParametersTool.CreateDefinition());
             registry.Register(ListCicodeFilesTool.CreateDefinition());
             registry.Register(ReadCicodeFileTool.CreateDefinition());
             registry.Register(WriteCicodeFileTool.CreateDefinition());
@@ -71,6 +93,7 @@ namespace CitechMcp.Server
             registry.Register(RestoreBackupTool.CreateDefinition());
             registry.Register(ListGraphicsPagesTool.CreateDefinition());
             registry.Register(ListGraphicsLibraryTool.CreateDefinition());
+            registry.Register(SearchGraphicsLibraryTool.CreateDefinition());
             registry.Register(InspectGenieTool.CreateDefinition());
             registry.Register(InspectGraphicsPageTool.CreateDefinition());
             registry.Register(CreateGraphicsPageTool.CreateDefinition());
@@ -85,6 +108,7 @@ namespace CitechMcp.Server
             registry.Register(RuntimeCallCicodeTool.CreateDefinition());
             registry.Register(RuntimeStartTool.CreateDefinition());
             registry.Register(RuntimeStopTool.CreateDefinition());
+            registry.Register(ConfigureComputerSetupTool.CreateDefinition());
             return registry;
         }
 
@@ -110,7 +134,15 @@ namespace CitechMcp.Server
             ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger, bool runtimeWritesAllowed,
             System.Func<string> backupsRootProvider)
         {
-            if (backupsRootProvider == null)
+            return CreateCtApiRuntimeBridge(
+                hostEnvironment, logger, runtimeWritesAllowed, backupsRootProvider, null);
+        }
+
+        public static ICtApiRuntimeBridge CreateCtApiRuntimeBridge(
+            ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger, bool runtimeWritesAllowed,
+            System.Func<string> backupsRootProvider, ICitectIniStore iniStore)
+        {
+            if (backupsRootProvider == null && iniStore == null)
             {
                 return CreateCtApiRuntimeBridge(hostEnvironment, logger, runtimeWritesAllowed);
             }
@@ -118,9 +150,16 @@ namespace CitechMcp.Server
             // Ticket #31: the ini Snapshot Backup root follows the same
             // ToolContext.BackupsDirectoryOverride seam as every Core
             // writer (read at call time by the provider closure).
+            // Ticket #37: the shared Core ICitectIniStore (the very instance
+            // exposed on ToolContext) is handed to the adapter so
+            // runtime_start and Core ini tools use one seam instance.
             return new CtApiRuntimeAdapter(
                 hostEnvironment, logger, runtimeWritesAllowed,
-                new RuntimeLifecycleOptions { BackupsRootProvider = backupsRootProvider });
+                new RuntimeLifecycleOptions
+                {
+                    BackupsRootProvider = backupsRootProvider,
+                    IniStore = iniStore
+                });
         }
 
         public static ToolContext CreateToolContext(
@@ -138,12 +177,17 @@ namespace CitechMcp.Server
             bool runtimeWritesAllowed)
         {
             var context = new ToolContext(hostEnvironment, graphicsBuilder, logger);
+            // Ticket #37: one shared Core citect.ini store instance for
+            // both ToolContext (Core ini tools, e.g. ticket #40) and the
+            // Runtime adapter below (runtime_start preflight/switch).
+            ICitectIniStore iniStore = new FileCitectIniStore(hostEnvironment);
+            context.CitectIniStore = iniStore;
             // Ticket #29: CtAPI Runtime bridge (MTA worker + per-call
             // connect). Ticket #30: the same parsed gate value feeds the
             // context (service gate) and the adapter (second layer).
             context.RuntimeBridge = CreateCtApiRuntimeBridge(
                 hostEnvironment, logger, runtimeWritesAllowed,
-                delegate { return context.BackupsDirectoryOverride; });
+                delegate { return context.BackupsDirectoryOverride; }, iniStore);
             context.RuntimeWritesAllowed = runtimeWritesAllowed;
             // ADR 0011: native pack recreates deleted/missing .ndx indexes
             // through the vendor ReIndex.exe runner (Server-side process
