@@ -33,7 +33,8 @@ namespace CitechMcp.Server.GraphicsBuilder
     /// Implemented for real in this ticket (ADR 0007):
     /// <see cref="AttachOrLaunch"/>, <see cref="VerifyActiveProject"/>,
     /// <see cref="VerifyActivePage"/>, <see cref="EnumeratePageObjects"/>
-    /// (by <b>AN</b>), <see cref="ProbeGenieSchema"/> (library property
+    /// (by <b>AN</b>, plus the class-gated rich read-back of ticket #27 /
+    /// ADR 0015 Lane C on inspection), <see cref="ProbeGenieSchema"/> (library property
     /// enumeration — live-proven read-only; the scratch-page placement
     /// proof is deferred, see ADR), <see cref="CreateGraphicsPage"/>
     /// (`PageNew` + `PageSaveAs`, ticket #14; live creation proof
@@ -126,6 +127,39 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberPositionAt = "PositionAt";
         private const string MemberAttributeX = "AttributeX";
         private const string MemberAttributeY = "AttributeY";
+        // Rich inspection read-back (ticket #27, ADR 0015 Lane C).
+        // AttributeXEx/YEx are deliberately not read: the spike proved
+        // they return the same values as AttributeX/Y.
+        private const string MemberAttributeExtentX = "AttributeExtentX";
+        private const string MemberAttributeExtentY = "AttributeExtentY";
+        private const string MemberAttributeFillOnColourEx = "AttributeFillOnColourEx";
+        private const string MemberAttributeFillOffColourEx = "AttributeFillOffColourEx";
+        private const string MemberAttributeTextFont = "AttributeTextFont";
+        private const string MemberAttributeTextFontSize = "AttributeTextFontSize";
+        private const string MemberAttributeTextOnColourEx = "AttributeTextOnColourEx";
+        private const string MemberAttributeTextOffColourEx = "AttributeTextOffColourEx";
+        private const string MemberAlarmIndicatorGetEnabled = "AlarmIndicatorGetEnabled";
+        private const string MemberAlarmIndicatorGetExpr = "AlarmIndicatorGetExpr";
+        private const string MemberAlarmIndicatorGetFrameColor = "AlarmIndicatorGetFrameColor";
+        private const string MemberAlarmIndicatorGetBorderWidth = "AlarmIndicatorGetBorderWidth";
+        private const string MemberAlarmIndicatorGetBorderPadding = "AlarmIndicatorGetBorderPadding";
+        private const string MemberAlarmIndicatorGetBorderIsInside = "AlarmIndicatorGetBorderIsInside";
+        private const string MemberAlarmIndicatorGetFlagEnabled = "AlarmIndicatorGetFlagEnabled";
+        private const string MemberAlarmIndicatorGetFlagLocation = "AlarmIndicatorGetFlagLocation";
+        private const string MemberAlarmIndicatorGetEquipHierarchy = "AlarmIndicatorGetEquipHierarchy";
+        private const string MemberAlarmIndicatorGetInclude = "AlarmIndicatorGetInclude";
+        private const string MemberPropertiesDisplayValueGet = "PropertiesDisplayValueGet";
+        private const string MemberPropertiesButtonGet = "PropertiesButtonGet";
+        private const string MemberPropertiesButtonGetEx = "PropertiesButtonGetEx";
+        private const string MemberPropertiesInputTouchGet = "PropertiesInputTouchGet";
+        private const string MemberPropertiesAccessGeneralGet = "PropertiesAccessGeneralGet";
+        private const string MemberLibraryObjectName = "LibraryObjectName";
+
+        /// <summary>RPC_S_CALL_FAILED: Builder session lost mid-read (ADR 0015 Lane C crash hazard).</summary>
+        private const int RpcCallFailedHResult = unchecked((int)0x800706BE);
+
+        /// <summary>RPC_S_SERVER_UNAVAILABLE: Builder session lost mid-read (ADR 0015 Lane C).</summary>
+        private const int RpcServerUnavailableHResult = unchecked((int)0x800706BA);
         private const string MemberPropertiesButtonPut = "PropertiesButtonPut";
         private const string MemberPropertiesDisplayValuePut = "PropertiesDisplayValuePut";
         private const string MemberPropertiesInputTouchPut = "PropertiesInputTouchPut";
@@ -363,12 +397,19 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 EnsureAttachedOnSta(projectName);
                 EnsurePageOpenOnSta(projectName, pageName);
-                return EnumerateOnSta(projectName, pageName);
+                return EnumerateOnSta(projectName, pageName, true);
             });
         }
 
-        /// <summary>AN enumeration on the STA thread (page already open/verified by the caller).</summary>
-        private List<GraphicsPageObject> EnumerateOnSta(string projectName, string pageName)
+        /// <summary>
+        /// AN enumeration on the STA thread (page already open/verified
+        /// by the caller). When <paramref name="includeRichReads"/> is
+        /// set (inspection only, ticket #27), each selected object also
+        /// gets its class-gated rich read-back (ADR 0015 Lane C). The
+        /// mutation-verification lane passes false: it needs only ANs,
+        /// and inspection reads must not change mutation behaviour.
+        /// </summary>
+        private List<GraphicsPageObject> EnumerateOnSta(string projectName, string pageName, bool includeRichReads)
         {
             var objects = new List<GraphicsPageObject>();
             bool hasObject;
@@ -377,34 +418,436 @@ namespace CitechMcp.Server.GraphicsBuilder
                 InvokeOnSta(MemberPageSelectFirstObjectEx);
                 hasObject = true;
             }
-            catch (ComInvocationException)
+            catch (ComInvocationException ex)
             {
+                if (IsRpcSessionLoss(ex))
+                {
+                    throw BuilderSessionLost(ex, projectName, pageName, null);
+                }
+
                 hasObject = false;
             }
 
             while (hasObject)
             {
-                int an = Convert.ToInt32(InvokeOnSta(MemberAttributeAN).ReturnValue);
-                string objectClass = InvokeOnSta(MemberAttributeClass).ReturnValue as string;
-                objects.Add(new GraphicsPageObject
+                int? anForLoss = null;
+                GraphicsPageObject obj;
+                try
                 {
-                    ProjectName = projectName,
-                    PageName = pageName,
-                    AnimationNumber = an,
-                    ObjectType = objectClass
-                });
+                    int an = Convert.ToInt32(InvokeOnSta(MemberAttributeAN).ReturnValue);
+                    anForLoss = an;
+                    string objectClass = InvokeOnSta(MemberAttributeClass).ReturnValue as string;
+                    obj = new GraphicsPageObject
+                    {
+                        ProjectName = projectName,
+                        PageName = pageName,
+                        AnimationNumber = an,
+                        ObjectType = objectClass
+                    };
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex))
+                    {
+                        throw BuilderSessionLost(ex, projectName, pageName, anForLoss);
+                    }
+
+                    throw;
+                }
+
+                if (includeRichReads)
+                {
+                    PopulateRichPropertiesOnSta(obj);
+                }
+
+                objects.Add(obj);
 
                 try
                 {
                     InvokeOnSta(MemberPageSelectNextObjectEx);
                 }
-                catch (ComInvocationException)
+                catch (ComInvocationException ex)
                 {
+                    if (IsRpcSessionLoss(ex))
+                    {
+                        throw BuilderSessionLost(ex, projectName, pageName, obj.AnimationNumber);
+                    }
+
                     hasObject = false;
                 }
             }
 
             return objects;
+        }
+
+        /// <summary>
+        /// Class-gated rich read-back for one selected object (ticket
+        /// #27, ADR 0015 Lane C proven matrix). Every read is isolated:
+        /// a non-RPC COM failure (for example DISP_E_EXCEPTION) omits
+        /// only that field; an RPC failure (0x800706BE/0x800706BA)
+        /// means the Builder session is lost and aborts the whole
+        /// inspection. The text family is read only when the class
+        /// string is exactly "Text" — AttributeText property-get
+        /// crashes CtDraw32 on SquareV3/CircleV2/Button and returns
+        /// garbage on Pipe, so it is never probed on other classes.
+        /// </summary>
+        private void PopulateRichPropertiesOnSta(GraphicsPageObject obj)
+        {
+            string objectClass = obj.ObjectType;
+            bool isGenie = string.Equals(objectClass, "Genie", StringComparison.OrdinalIgnoreCase);
+            bool isText = string.Equals(objectClass, "Text", StringComparison.Ordinal);
+            bool isButton = string.Equals(objectClass, "Button", StringComparison.OrdinalIgnoreCase);
+            bool isSquareOrCircle = string.Equals(objectClass, "SquareV3", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(objectClass, "CircleV2", StringComparison.OrdinalIgnoreCase);
+
+            int? x = TryReadMethodIntOnSta(MemberAttributeX, obj);
+            int? y = TryReadMethodIntOnSta(MemberAttributeY, obj);
+            int? extentX = TryReadMethodIntOnSta(MemberAttributeExtentX, obj);
+            int? extentY = TryReadMethodIntOnSta(MemberAttributeExtentY, obj);
+            obj.X = x;
+            obj.Y = y;
+            if (x.HasValue && extentX.HasValue) obj.Width = extentX.Value - x.Value;
+            if (y.HasValue && extentY.HasValue) obj.Height = extentY.Value - y.Value;
+
+            obj.FillColor = TryReadPropertyIntOnSta(MemberAttributeFillColour, obj);
+            obj.LineColor = TryReadPropertyIntOnSta(MemberAttributeLineColour, obj);
+
+            if (isSquareOrCircle)
+            {
+                obj.FillOnColorEx = TryReadPropertyIntOnSta(MemberAttributeFillOnColourEx, obj);
+                obj.FillOffColorEx = TryReadPropertyIntOnSta(MemberAttributeFillOffColourEx, obj);
+            }
+
+            if (!isGenie)
+            {
+                obj.Visibility = TryReadPropertyStringOnSta(MemberPropertyVisibility, obj);
+                obj.AlarmIndicator = TryReadAlarmIndicatorOnSta(obj);
+                obj.Touch = TryReadTouchOnSta(obj);
+                obj.AccessGeneral = TryReadAccessGeneralOnSta(obj);
+            }
+
+            if (isText)
+            {
+                obj.Text = TryReadPropertyStringOnSta(MemberAttributeText, obj);
+                obj.TextColor = TryReadPropertyIntOnSta(MemberAttributeTextColour, obj);
+                obj.TextFont = TryReadPropertyStringOnSta(MemberAttributeTextFont, obj);
+                obj.TextFontSize = TryReadPropertyIntOnSta(MemberAttributeTextFontSize, obj);
+                obj.TextOnColorEx = TryReadPropertyIntOnSta(MemberAttributeTextOnColourEx, obj);
+                obj.TextOffColorEx = TryReadPropertyIntOnSta(MemberAttributeTextOffColourEx, obj);
+                obj.DisplayValue = TryReadDisplayValueOnSta(obj);
+            }
+
+            if (isButton)
+            {
+                obj.Button = TryReadButtonOnSta(obj);
+            }
+
+            if (isGenie)
+            {
+                PopulateGenieIdentityOnSta(obj);
+            }
+        }
+
+        private AlarmIndicatorProperties TryReadAlarmIndicatorOnSta(GraphicsPageObject obj)
+        {
+            var alarm = new AlarmIndicatorProperties
+            {
+                Enabled = TryReadPropertyBoolOnSta(MemberAlarmIndicatorGetEnabled, obj),
+                Expr = TryReadPropertyStringOnSta(MemberAlarmIndicatorGetExpr, obj),
+                FrameColor = TryReadPropertyIntOnSta(MemberAlarmIndicatorGetFrameColor, obj),
+                BorderWidth = TryReadPropertyIntOnSta(MemberAlarmIndicatorGetBorderWidth, obj),
+                BorderPadding = TryReadPropertyIntOnSta(MemberAlarmIndicatorGetBorderPadding, obj),
+                BorderIsInside = TryReadPropertyBoolOnSta(MemberAlarmIndicatorGetBorderIsInside, obj),
+                FlagEnabled = TryReadPropertyBoolOnSta(MemberAlarmIndicatorGetFlagEnabled, obj),
+                FlagLocation = TryReadPropertyIntOnSta(MemberAlarmIndicatorGetFlagLocation, obj),
+                EquipHierarchy = TryReadPropertyIntOnSta(MemberAlarmIndicatorGetEquipHierarchy, obj),
+                Include = TryReadPropertyBoolOnSta(MemberAlarmIndicatorGetInclude, obj)
+            };
+
+            bool anyRead = alarm.Enabled.HasValue || alarm.Expr != null || alarm.FrameColor.HasValue
+                || alarm.BorderWidth.HasValue || alarm.BorderPadding.HasValue || alarm.BorderIsInside.HasValue
+                || alarm.FlagEnabled.HasValue || alarm.FlagLocation.HasValue || alarm.EquipHierarchy.HasValue
+                || alarm.Include.HasValue;
+            return anyRead ? alarm : null;
+        }
+
+        private DisplayValueProperties TryReadDisplayValueOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(
+                    MemberPropertiesDisplayValueGet,
+                    ComOut.Int16(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+
+            return new DisplayValueProperties
+            {
+                Type = ToInt32OrNull(result.Out(0)),
+                Values = new List<string>
+                {
+                    ToStringOrNull(result.Out(1)),
+                    ToStringOrNull(result.Out(2)),
+                    ToStringOrNull(result.Out(3)),
+                    ToStringOrNull(result.Out(4)),
+                    ToStringOrNull(result.Out(5))
+                }
+            };
+        }
+
+        private ButtonProperties TryReadButtonOnSta(GraphicsPageObject obj)
+        {
+            ButtonProperties button = null;
+
+            try
+            {
+                ComInvocationResult result = InvokeOnSta(
+                    MemberPropertiesButtonGet,
+                    ComOut.Int16(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str());
+                button = new ButtonProperties
+                {
+                    Type = ToInt32OrNull(result.Out(0)),
+                    Text = ToStringOrNull(result.Out(1)),
+                    TextFont = ToStringOrNull(result.Out(2)),
+                    Library = ToStringOrNull(result.Out(3)),
+                    SymbolName = ToStringOrNull(result.Out(4))
+                };
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+            }
+
+            try
+            {
+                // IG2 shape: name-based IDispatch resolves the 6-param
+                // member (5 outs + Bool custom-fill), proven live in
+                // ADR 0015 Lane C; the IG1 7-param shape is unreachable.
+                ComInvocationResult result = InvokeOnSta(
+                    MemberPropertiesButtonGetEx,
+                    ComOut.Int16(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Bool());
+                if (button == null) button = new ButtonProperties();
+                int? type = ToInt32OrNull(result.Out(0));
+                if (type.HasValue) button.Type = type;
+                string text = ToStringOrNull(result.Out(1));
+                if (text != null) button.Text = text;
+                string textFont = ToStringOrNull(result.Out(2));
+                if (textFont != null) button.TextFont = textFont;
+                string library = ToStringOrNull(result.Out(3));
+                if (library != null) button.Library = library;
+                string symbolName = ToStringOrNull(result.Out(4));
+                if (symbolName != null) button.SymbolName = symbolName;
+                bool? customFill = ToBooleanOrNull(result.Out(5));
+                if (customFill.HasValue) button.CustomFillColor = customFill;
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+            }
+
+            if (button == null) return null;
+            bool anyRead = button.Type.HasValue || button.Text != null || button.TextFont != null
+                || button.Library != null || button.SymbolName != null || button.CustomFillColor.HasValue;
+            return anyRead ? button : null;
+        }
+
+        private TouchProperties TryReadTouchOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(
+                    MemberPropertiesInputTouchGet,
+                    TouchActionDown, ComOut.Str(), ComOut.Str(), ComOut.Int16());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+
+            return new TouchProperties
+            {
+                Action = TouchActionDown,
+                Expression = ToStringOrNull(result.Out(1)),
+                LogMessage = ToStringOrNull(result.Out(2)),
+                RepeatRate = ToInt32OrNull(result.Out(3))
+            };
+        }
+
+        private AccessGeneralProperties TryReadAccessGeneralOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(
+                    MemberPropertiesAccessGeneralGet,
+                    ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Int16(), ComOut.Int16(), ComOut.Str());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+
+            return new AccessGeneralProperties
+            {
+                Name = ToStringOrNull(result.Out(0)),
+                Description = ToStringOrNull(result.Out(1)),
+                Tooltip = ToStringOrNull(result.Out(2)),
+                Area = ToInt32OrNull(result.Out(3)),
+                Privilege = ToInt32OrNull(result.Out(4)),
+                LogDevice = ToStringOrNull(result.Out(5))
+            };
+        }
+
+        private void PopulateGenieIdentityOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult result;
+            try
+            {
+                // (BSTR in project, BSTR out library, BSTR out name,
+                // I2 out kind) - live-proven on Genie objects only
+                // (ADR 0015 Lane C: [BOILER, Smoke, 1]).
+                result = InvokeOnSta(
+                    MemberLibraryObjectName,
+                    obj.ProjectName, ComOut.Str(), ComOut.Str(), ComOut.Int16());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return;
+            }
+
+            obj.GenieLibrary = ToStringOrNull(result.Out(1));
+            obj.GenieName = ToStringOrNull(result.Out(2));
+            obj.GenieKind = ToInt32OrNull(result.Out(3));
+        }
+
+        private int? TryReadMethodIntOnSta(string member, GraphicsPageObject obj)
+        {
+            try
+            {
+                return ToInt32OrNull(InvokeOnSta(member).ReturnValue);
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+        }
+
+        private int? TryReadPropertyIntOnSta(string member, GraphicsPageObject obj)
+        {
+            return ToInt32OrNull(TryReadPropertyValueOnSta(member, obj));
+        }
+
+        private string TryReadPropertyStringOnSta(string member, GraphicsPageObject obj)
+        {
+            return ToStringOrNull(TryReadPropertyValueOnSta(member, obj));
+        }
+
+        private bool? TryReadPropertyBoolOnSta(string member, GraphicsPageObject obj)
+        {
+            return ToBooleanOrNull(TryReadPropertyValueOnSta(member, obj));
+        }
+
+        private object TryReadPropertyValueOnSta(string member, GraphicsPageObject obj)
+        {
+            try
+            {
+                ComInvocationResult result = _invoker.InvokePropertyGet(_application, member);
+                return result != null ? result.ReturnValue : null;
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+        }
+
+        private static bool IsRpcSessionLoss(ComInvocationException ex)
+        {
+            return ex != null && (ex.HResultCode == RpcCallFailedHResult || ex.HResultCode == RpcServerUnavailableHResult);
+        }
+
+        /// <summary>
+        /// Session-loss handling for rich inspection (ticket #27):
+        /// mark the session unverified so the next attach re-verifies,
+        /// and fail the whole inspection with internal_error naming
+        /// the RPC failure — never return empty/partial objects as
+        /// success after the Builder died mid-read.
+        /// </summary>
+        private ToolException BuilderSessionLost(ComInvocationException ex, string projectName, string pageName, int? an)
+        {
+            MarkUnverified();
+            string hresult = "0x" + ex.HResultCode.ToString("X8");
+            var details = new Dictionary<string, object>
+            {
+                { "project_name", projectName },
+                { "page_name", pageName },
+                { "reason", "builder_session_lost" },
+                { "member", ex.Member },
+                { "hresult", hresult }
+            };
+            if (an.HasValue) details["an"] = an.Value;
+
+            string message = "Graphics Builder COM session was lost during Graphics Page inspection (RPC failure "
+                + hresult + " on '" + (ex.Member ?? "?") + "') for Page '" + (pageName ?? "(unknown)")
+                + "' in Project '" + (projectName ?? "(unknown)")
+                + "'; the session was marked unverified and the next call re-verifies. Partial inspection results were not returned.";
+            if (!string.IsNullOrEmpty(ex.Description))
+            {
+                message += " Server reported: " + ex.Description;
+            }
+
+            return new ToolException(ToolErrorCode.InternalError, message, details);
+        }
+
+        private static int? ToInt32OrNull(object value)
+        {
+            if (value == null) return null;
+            try
+            {
+                return Convert.ToInt32(value, CultureInfo.InvariantCulture);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static bool? ToBooleanOrNull(object value)
+        {
+            if (value == null) return null;
+            try
+            {
+                return Convert.ToBoolean(value, CultureInfo.InvariantCulture);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static string ToStringOrNull(object value)
+        {
+            if (value == null) return null;
+            string text = value as string;
+            if (text != null) return text;
+            try
+            {
+                return Convert.ToString(value, CultureInfo.InvariantCulture);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         // ------------------------------------------------------------------
@@ -1089,7 +1532,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 RunSta<bool>("ApplyMutationVerify", _pageTimeout, delegate
                 {
                     var present = new HashSet<int>(
-                        EnumerateOnSta(projectName, pageName).Select(o => o.AnimationNumber));
+                        EnumerateOnSta(projectName, pageName, false).Select(o => o.AnimationNumber));
                     foreach (GraphicsMutationResult result in results)
                     {
                         bool isDelete = string.Equals(result.Operation, "delete_objects", StringComparison.Ordinal);

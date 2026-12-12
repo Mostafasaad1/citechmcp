@@ -568,6 +568,84 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void InspectGraphicsPageEmitsRichFieldsOnlyWhenPresent()
+        {
+            _bridge.PageObjects = new List<GraphicsPageObject>
+            {
+                new GraphicsPageObject
+                {
+                    ProjectName = MainProject,
+                    PageName = "Home",
+                    AnimationNumber = 11,
+                    ObjectType = "Text",
+                    X = 100,
+                    Y = 120,
+                    Width = 200,
+                    Height = 100,
+                    FillColor = 77,
+                    LineColor = 88,
+                    Visibility = "visExpr",
+                    AlarmIndicator = new AlarmIndicatorProperties { Enabled = true, Expr = "alarmExpr" },
+                    Text = "Spike24Txt",
+                    TextColor = 99,
+                    TextFont = "Arial",
+                    TextFontSize = 11,
+                    DisplayValue = new DisplayValueProperties
+                    {
+                        Type = 3,
+                        Values = new List<string> { "dispExpr", "", "", "", "" }
+                    },
+                    Touch = new TouchProperties { Action = 1, Expression = "touchExpr", RepeatRate = 1000 },
+                    AccessGeneral = new AccessGeneralProperties { Name = "objName", Area = 1, Privilege = 2 }
+                },
+                new GraphicsPageObject { ProjectName = MainProject, PageName = "Home", AnimationNumber = 12, ObjectType = "Genie" }
+            };
+
+            ToolResult result = Call("inspect_graphics_page", new Dictionary<string, object>
+            {
+                { "project_name", MainProject },
+                { "page_name", "home" }
+            });
+
+            Dictionary<string, object> data = Data(result);
+            List<Dictionary<string, object>> objects = Rows(data["objects"]);
+            Assert.Equal(2, objects.Count);
+
+            Dictionary<string, object> text = objects[0];
+            Assert.Equal(11, text["an"]);
+            Assert.Equal("Text", text["class"]);
+            Assert.Equal(100, text["x"]);
+            Assert.Equal(200, text["width"]);
+            Assert.Equal(77, text["fill_color"]);
+            Assert.Equal("visExpr", text["visibility"]);
+            Dictionary<string, object> alarm = (Dictionary<string, object>)text["alarm_indicator"];
+            Assert.Equal(true, alarm["enabled"]);
+            Assert.Equal("alarmExpr", alarm["expr"]);
+            Assert.False(alarm.ContainsKey("frame_color"));
+            Assert.Equal("Spike24Txt", text["text"]);
+            Assert.Equal(99, text["text_color"]);
+            Assert.Equal("Arial", text["text_font"]);
+            Dictionary<string, object> display = (Dictionary<string, object>)text["display_value"];
+            Assert.Equal(3, display["type"]);
+            Assert.Equal(new List<object> { "dispExpr", "", "", "", "" }, (List<object>)display["values"]);
+            Dictionary<string, object> touch = (Dictionary<string, object>)text["touch"];
+            Assert.Equal(1, touch["action"]);
+            Assert.Equal("touchExpr", touch["expression"]);
+            Dictionary<string, object> access = (Dictionary<string, object>)text["access_general"];
+            Assert.Equal("objName", access["name"]);
+            Assert.Equal(1, access["area"]);
+
+            Dictionary<string, object> plain = objects[1];
+            Assert.Equal(12, plain["an"]);
+            Assert.Equal("Genie", plain["class"]);
+            Assert.False(plain.ContainsKey("x"));
+            Assert.False(plain.ContainsKey("fill_color"));
+            Assert.False(plain.ContainsKey("alarm_indicator"));
+            Assert.False(plain.ContainsKey("text"));
+            Assert.False(plain.ContainsKey("genie_library"));
+        }
+
+        [Fact]
         public void InspectGraphicsPageMissingFailsNotFoundBeforeAttach()
         {
             ToolResult result = Call("inspect_graphics_page", new Dictionary<string, object>

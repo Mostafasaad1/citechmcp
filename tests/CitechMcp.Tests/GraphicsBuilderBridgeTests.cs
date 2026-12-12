@@ -23,6 +23,7 @@ namespace CitechMcp.Tests
     public sealed class GraphicsBuilderBridgeTests
     {
         private const int DispEException = unchecked((int)0x80020009);
+        private const int RpcCallFailed = unchecked((int)0x800706BE);
 
         private readonly FakeCitectHostEnvironment _host = new FakeCitectHostEnvironment();
         private readonly FakeComInvoker _invoker = new FakeComInvoker();
@@ -287,6 +288,266 @@ namespace CitechMcp.Tests
                 Assert.Equal("qq", objects[0].ProjectName);
                 Assert.Equal("Home", objects[0].PageName);
                 Assert.Equal(0, _invoker.CallCount("PageOpen"));
+            }
+        }
+
+        private void ScriptSingleObjectPage(string objectClass, short an)
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageSelectFirstObjectEx", null);
+            _invoker.OnReturns("AttributeAN", an);
+            _invoker.OnReturns("AttributeClass", objectClass);
+            _invoker.OnThrows("PageSelectNextObjectEx", DispEException);
+        }
+
+        private void ScriptGeometry(short x, short y, short extentX, short extentY)
+        {
+            _invoker.OnReturns("AttributeX", x);
+            _invoker.OnReturns("AttributeY", y);
+            _invoker.OnReturns("AttributeExtentX", extentX);
+            _invoker.OnReturns("AttributeExtentY", extentY);
+        }
+
+        private static void AssertNoTextFamilyCalls(FakeComInvoker invoker)
+        {
+            Assert.Equal(0, invoker.CallCount("AttributeText"));
+            Assert.Equal(0, invoker.CallCount("AttributeTextColour"));
+            Assert.Equal(0, invoker.CallCount("AttributeTextFont"));
+            Assert.Equal(0, invoker.CallCount("AttributeTextFontSize"));
+            Assert.Equal(0, invoker.CallCount("AttributeTextOnColourEx"));
+            Assert.Equal(0, invoker.CallCount("AttributeTextOffColourEx"));
+            Assert.Equal(0, invoker.CallCount("PropertiesDisplayValueGet"));
+        }
+
+        [Fact]
+        public void EnumerateTextObjectReturnsRichReadBack()
+        {
+            ScriptSingleObjectPage("Text", 4);
+            ScriptGeometry(100, 120, 300, 220);
+            _invoker.OnReturns("AttributeFillColour", (short)77);
+            _invoker.OnReturns("AttributeLineColour", (short)88);
+            _invoker.OnReturns("PropertyVisibility", "visExpr");
+            _invoker.OnReturns("AlarmIndicatorGetEnabled", true);
+            _invoker.OnReturns("AlarmIndicatorGetExpr", "alarmExpr");
+            _invoker.OnReturns("AlarmIndicatorGetFrameColor", 123);
+            _invoker.OnReturns("AlarmIndicatorGetBorderWidth", (short)2);
+            _invoker.OnReturns("AlarmIndicatorGetBorderPadding", (short)3);
+            _invoker.OnReturns("AlarmIndicatorGetBorderIsInside", true);
+            _invoker.OnReturns("AlarmIndicatorGetFlagEnabled", false);
+            _invoker.OnReturns("AlarmIndicatorGetFlagLocation", (short)5);
+            _invoker.OnReturns("AlarmIndicatorGetEquipHierarchy", (short)1);
+            _invoker.OnReturns("AlarmIndicatorGetInclude", true);
+            _invoker.OnReturns("AttributeText", "Spike24Txt");
+            _invoker.OnReturns("AttributeTextColour", (short)99);
+            _invoker.OnReturns("AttributeTextFont", "Arial");
+            _invoker.OnReturns("AttributeTextFontSize", (short)11);
+            _invoker.OnReturns("AttributeTextOnColourEx", 111);
+            _invoker.OnReturns("AttributeTextOffColourEx", 222);
+            _invoker.On("PropertiesDisplayValueGet", delegate
+            {
+                return new ComInvocationResult(null, new object[] { (short)3, "dispExpr", "", "", "", "" });
+            });
+            _invoker.On("PropertiesInputTouchGet", delegate
+            {
+                return new ComInvocationResult(null, new object[] { null, "touchExpr", "logMsg", (short)1000 });
+            });
+            _invoker.On("PropertiesAccessGeneralGet", delegate
+            {
+                return new ComInvocationResult(null, new object[] { "objName", "desc", "tip", (short)1, (short)2, "logDev" });
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                IReadOnlyList<GraphicsPageObject> objects = bridge.EnumeratePageObjects("qq", "Home");
+
+                GraphicsPageObject obj = Assert.Single(objects);
+                Assert.Equal(4, obj.AnimationNumber);
+                Assert.Equal("Text", obj.ObjectType);
+                Assert.Equal(100, obj.X);
+                Assert.Equal(120, obj.Y);
+                Assert.Equal(200, obj.Width);
+                Assert.Equal(100, obj.Height);
+                Assert.Equal(77, obj.FillColor);
+                Assert.Equal(88, obj.LineColor);
+                Assert.Equal("visExpr", obj.Visibility);
+                Assert.NotNull(obj.AlarmIndicator);
+                Assert.Equal(true, obj.AlarmIndicator.Enabled);
+                Assert.Equal("alarmExpr", obj.AlarmIndicator.Expr);
+                Assert.Equal(123, obj.AlarmIndicator.FrameColor);
+                Assert.Equal(2, obj.AlarmIndicator.BorderWidth);
+                Assert.Equal(3, obj.AlarmIndicator.BorderPadding);
+                Assert.Equal(true, obj.AlarmIndicator.BorderIsInside);
+                Assert.Equal(false, obj.AlarmIndicator.FlagEnabled);
+                Assert.Equal(5, obj.AlarmIndicator.FlagLocation);
+                Assert.Equal(1, obj.AlarmIndicator.EquipHierarchy);
+                Assert.Equal(true, obj.AlarmIndicator.Include);
+                Assert.Equal("Spike24Txt", obj.Text);
+                Assert.Equal(99, obj.TextColor);
+                Assert.Equal("Arial", obj.TextFont);
+                Assert.Equal(11, obj.TextFontSize);
+                Assert.Equal(111, obj.TextOnColorEx);
+                Assert.Equal(222, obj.TextOffColorEx);
+                Assert.NotNull(obj.DisplayValue);
+                Assert.Equal(3, obj.DisplayValue.Type);
+                Assert.Equal(new List<string> { "dispExpr", "", "", "", "" }, obj.DisplayValue.Values);
+                Assert.NotNull(obj.Touch);
+                Assert.Equal(1, obj.Touch.Action);
+                Assert.Equal("touchExpr", obj.Touch.Expression);
+                Assert.Equal("logMsg", obj.Touch.LogMessage);
+                Assert.Equal(1000, obj.Touch.RepeatRate);
+                Assert.NotNull(obj.AccessGeneral);
+                Assert.Equal("objName", obj.AccessGeneral.Name);
+                Assert.Equal("desc", obj.AccessGeneral.Description);
+                Assert.Equal("tip", obj.AccessGeneral.Tooltip);
+                Assert.Equal(1, obj.AccessGeneral.Area);
+                Assert.Equal(2, obj.AccessGeneral.Privilege);
+                Assert.Equal("logDev", obj.AccessGeneral.LogDevice);
+            }
+        }
+
+        [Fact]
+        public void EnumerateSquareV3ReturnsGeometryAndGradientWithoutTextReads()
+        {
+            ScriptSingleObjectPage("SquareV3", 6);
+            ScriptGeometry(420, 120, 581, 201);
+            _invoker.OnReturns("AttributeFillColour", (short)10);
+            _invoker.OnReturns("AttributeLineColour", (short)20);
+            _invoker.OnReturns("AttributeFillOnColourEx", 1000);
+            _invoker.OnReturns("AttributeFillOffColourEx", 2000);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsPageObject obj = Assert.Single(bridge.EnumeratePageObjects("qq", "Home"));
+
+                Assert.Equal(420, obj.X);
+                Assert.Equal(120, obj.Y);
+                Assert.Equal(161, obj.Width);
+                Assert.Equal(81, obj.Height);
+                Assert.Equal(10, obj.FillColor);
+                Assert.Equal(20, obj.LineColor);
+                Assert.Equal(1000, obj.FillOnColorEx);
+                Assert.Equal(2000, obj.FillOffColorEx);
+                Assert.Null(obj.Text);
+                Assert.Null(obj.DisplayValue);
+                AssertNoTextFamilyCalls(_invoker);
+            }
+        }
+
+        [Fact]
+        public void EnumerateButtonReturnsButtonSubObjectWithoutTextReads()
+        {
+            ScriptSingleObjectPage("Button", 8);
+            ScriptGeometry(50, 60, 250, 140);
+            _invoker.OnReturns("AttributeFillColour", (short)5);
+            _invoker.OnReturns("AttributeLineColour", (short)6);
+            _invoker.On("PropertiesButtonGet", delegate
+            {
+                return new ComInvocationResult(null, new object[] { (short)0, "Start", "", "", "" });
+            });
+            _invoker.On("PropertiesButtonGetEx", delegate
+            {
+                return new ComInvocationResult(null, new object[] { (short)0, "Start", "", "", "", false });
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsPageObject obj = Assert.Single(bridge.EnumeratePageObjects("qq", "Home"));
+
+                Assert.NotNull(obj.Button);
+                Assert.Equal(0, obj.Button.Type);
+                Assert.Equal("Start", obj.Button.Text);
+                Assert.Equal("", obj.Button.TextFont);
+                Assert.Equal("", obj.Button.Library);
+                Assert.Equal("", obj.Button.SymbolName);
+                Assert.Equal(false, obj.Button.CustomFillColor);
+                AssertNoTextFamilyCalls(_invoker);
+            }
+        }
+
+        [Fact]
+        public void EnumerateGenieReturnsLibraryIdentityWithoutPrimitiveReads()
+        {
+            ScriptSingleObjectPage("Genie", 10);
+            ScriptGeometry(193, 165, 393, 265);
+            _invoker.OnReturns("AttributeFillColour", (short)7);
+            _invoker.OnReturns("AttributeLineColour", (short)8);
+            _invoker.On("LibraryObjectName", delegate
+            {
+                return new ComInvocationResult(null, new object[] { null, "BOILER", "Smoke", (short)1 });
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsPageObject obj = Assert.Single(bridge.EnumeratePageObjects("qq", "Home"));
+
+                Assert.Equal("BOILER", obj.GenieLibrary);
+                Assert.Equal("Smoke", obj.GenieName);
+                Assert.Equal(1, obj.GenieKind);
+                Assert.Equal(200, obj.Width);
+                Assert.Equal(7, obj.FillColor);
+                Assert.Null(obj.Visibility);
+                Assert.Null(obj.AlarmIndicator);
+                Assert.Null(obj.Touch);
+                Assert.Null(obj.AccessGeneral);
+                Assert.Equal(0, _invoker.CallCount("PropertyVisibility"));
+                Assert.Equal(0, _invoker.CallCount("AlarmIndicatorGetEnabled"));
+                Assert.Equal(0, _invoker.CallCount("AlarmIndicatorGetExpr"));
+                Assert.Equal(0, _invoker.CallCount("PropertiesInputTouchGet"));
+                Assert.Equal(0, _invoker.CallCount("PropertiesAccessGeneralGet"));
+                Assert.Equal(0, _invoker.CallCount("PropertiesButtonGet"));
+                AssertNoTextFamilyCalls(_invoker);
+            }
+        }
+
+        [Fact]
+        public void EnumerateRichReadDispEOmitsOnlyThatField()
+        {
+            ScriptSingleObjectPage("SquareV3", 6);
+            ScriptGeometry(10, 20, 110, 70);
+            _invoker.OnThrows("AttributeFillColour", DispEException);
+            _invoker.OnReturns("AttributeLineColour", (short)88);
+            _invoker.OnReturns("AttributeFillOnColourEx", 1000);
+            _invoker.OnReturns("AttributeFillOffColourEx", 2000);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsPageObject obj = Assert.Single(bridge.EnumeratePageObjects("qq", "Home"));
+
+                Assert.Null(obj.FillColor);
+                Assert.Equal(88, obj.LineColor);
+                Assert.Equal(10, obj.X);
+                Assert.Equal(100, obj.Width);
+                Assert.Equal(1000, obj.FillOnColorEx);
+                Assert.Equal(2000, obj.FillOffColorEx);
+            }
+        }
+
+        [Fact]
+        public void EnumerateRichReadRpcFailureFailsInternalErrorAndMarksUnverified()
+        {
+            ScriptSingleObjectPage("Text", 4);
+            ScriptGeometry(100, 120, 300, 220);
+            _invoker.OnReturns("AttributeFillColour", (short)77);
+            _invoker.OnReturns("AttributeLineColour", (short)88);
+            _invoker.OnThrows("AttributeTextFont", RpcCallFailed);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                ToolException ex = Assert.Throws<ToolException>(() => bridge.EnumeratePageObjects("qq", "Home"));
+
+                Assert.Equal("internal_error", ex.Code.ToWireString());
+                Assert.Contains("RPC", ex.Message);
+                Assert.Contains("0x800706BE", ex.Message);
+                Dictionary<string, object> details = (Dictionary<string, object>)ex.Details;
+                Assert.Equal("AttributeTextFont", details["member"]);
+                Assert.Equal("0x800706BE", details["hresult"]);
+                Assert.False(bridge.SessionVerified);
+
+                int selectedBefore = _invoker.CallCount("ProjectSelected");
+                bridge.AttachOrLaunch("qq");
+                Assert.True(bridge.SessionVerified);
+                Assert.True(_invoker.CallCount("ProjectSelected") > selectedBefore);
             }
         }
 

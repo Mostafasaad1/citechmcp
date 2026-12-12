@@ -18,7 +18,12 @@ namespace CitechMcp.Core.Tools
                 + "Arguments: project_name, page_name (required). "
                 + "The page must exist (live PAGES row or .ctg file in the Project or its Include chain, resolved own-Project-first) or the call fails not_found before Builder is attached. "
                 + "Returns page_name, page identity block (name, source_project, has_file, has_pages_row, orphan_file, missing_file, template, title, alias), "
-                + "objects (an/animation_number, object_type, class), object_count. Builder project-mismatch and modal-dialog errors propagate.",
+                + "objects (an/animation_number, object_type, class), object_count. "
+                + "Objects also carry class-gated rich read-back when the Builder read succeeds (ADR 0015 Lane C): all classes x/y/width/height/fill_color/line_color; SquareV3/CircleV2 fill_on_color_ex/fill_off_color_ex; non-Genie visibility, alarm_indicator{enabled,expr,frame_color,border_width,border_padding,border_is_inside,flag_enabled,flag_location,equip_hierarchy,include}, touch{action,expression,log_message,repeat_rate}, access_general{name,description,tooltip,area,privilege,log_device}; "
+                + "Text-class only (exact class 'Text'; never probed on other classes) text/text_color/text_font/text_font_size/text_on_color_ex/text_off_color_ex and display_value{type,values}; "
+                + "Button-class only button{type,text,text_font,library,symbol_name,custom_fill_color}; Genie-class only genie_library/genie_name/genie_kind. "
+                + "Unreadable per-field values are omitted, never invented; Super Genie placement remains ruled out (ADR 0015 Lane D). "
+                + "Builder project-mismatch and modal-dialog errors propagate, and an RPC session loss mid-inspection fails internal_error with the session marked unverified.",
                 new Dictionary<string, object>
                 {
                     { "type", "object" },

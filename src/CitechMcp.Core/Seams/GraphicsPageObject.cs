@@ -1,8 +1,15 @@
+using System.Collections.Generic;
+
 namespace CitechMcp.Core.Seams
 {
     /// <summary>
     /// A single object placed on a <b>Graphics Page</b>, addressed by its
-    /// stateless <b>AN (Animation Number)</b> handle.
+    /// stateless <b>AN (Animation Number)</b> handle. The rich read-back
+    /// fields (ticket #27, ADR 0015 Lane C) are nullable/optional: the
+    /// bridge leaves a field null when the corresponding COM read was
+    /// not attempted for the object's class or failed with a
+    /// <c>DISP_E_EXCEPTION</c>-class error, and the inspect mapping
+    /// emits only fields that are present.
     /// </summary>
     public sealed class GraphicsPageObject
     {
@@ -15,5 +22,157 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Object kind as reported by Graphics Builder (for example a <b>Genie</b>, <b>Symbol</b>, or <b>Primitive</b>).</summary>
         public string ObjectType { get; set; }
+
+        // Rich read-back (ticket #27). Geometry is read on every class;
+        // Width/Height are derived in the bridge (ExtentX - X,
+        // ExtentY - Y) and only set when both corners were read.
+
+        public int? X { get; set; }
+
+        public int? Y { get; set; }
+
+        public int? Width { get; set; }
+
+        public int? Height { get; set; }
+
+        public int? FillColor { get; set; }
+
+        public int? LineColor { get; set; }
+
+        /// <summary>Gradient on colour; only read on SquareV3/CircleV2 objects.</summary>
+        public int? FillOnColorEx { get; set; }
+
+        /// <summary>Gradient off colour; only read on SquareV3/CircleV2 objects.</summary>
+        public int? FillOffColorEx { get; set; }
+
+        /// <summary><c>PropertyVisibility</c> expression; not read on <b>Genie</b> objects (live-proven failure there).</summary>
+        public string Visibility { get; set; }
+
+        /// <summary>Alarm indicator read-back; null on <b>Genie</b> objects and when no alarm read succeeded.</summary>
+        public AlarmIndicatorProperties AlarmIndicator { get; set; }
+
+        // Text family. HARD GATE (ADR 0015 Lane C): these are read only
+        // when the class string is exactly "Text" - AttributeText
+        // property-get crashes CtDraw32 on SquareV3/CircleV2/Button.
+
+        public string Text { get; set; }
+
+        public int? TextColor { get; set; }
+
+        public string TextFont { get; set; }
+
+        public int? TextFontSize { get; set; }
+
+        public int? TextOnColorEx { get; set; }
+
+        public int? TextOffColorEx { get; set; }
+
+        /// <summary><c>PropertiesDisplayValueGet</c> read-back; Text-class objects only.</summary>
+        public DisplayValueProperties DisplayValue { get; set; }
+
+        /// <summary><c>PropertiesButtonGet</c>/<c>PropertiesButtonGetEx</c> read-back; Button-class objects only.</summary>
+        public ButtonProperties Button { get; set; }
+
+        /// <summary><c>PropertiesInputTouchGet</c> (Down action) read-back; non-<b>Genie</b> objects only.</summary>
+        public TouchProperties Touch { get; set; }
+
+        /// <summary><c>PropertiesAccessGeneralGet</c> read-back; non-<b>Genie</b> objects only.</summary>
+        public AccessGeneralProperties AccessGeneral { get; set; }
+
+        // Placed-library identity, read only on Genie-class objects
+        // (LibraryObjectName, ADR 0015 Lane C).
+
+        public string GenieLibrary { get; set; }
+
+        public string GenieName { get; set; }
+
+        public int? GenieKind { get; set; }
+    }
+
+    /// <summary>Alarm indicator read-back (<c>AlarmIndicatorGet*</c> property-gets, ADR 0015 Lane C).</summary>
+    public sealed class AlarmIndicatorProperties
+    {
+        public bool? Enabled { get; set; }
+
+        public string Expr { get; set; }
+
+        public int? FrameColor { get; set; }
+
+        public int? BorderWidth { get; set; }
+
+        public int? BorderPadding { get; set; }
+
+        public bool? BorderIsInside { get; set; }
+
+        public bool? FlagEnabled { get; set; }
+
+        public int? FlagLocation { get; set; }
+
+        public int? EquipHierarchy { get; set; }
+
+        public bool? Include { get; set; }
+    }
+
+    /// <summary>
+    /// Display-value read-back (<c>PropertiesDisplayValueGet</c>: I2 out
+    /// type plus five BSTR outs); Text-class objects only.
+    /// </summary>
+    public sealed class DisplayValueProperties
+    {
+        /// <summary>Symbol-set type code (0 On/Off, 1 Multi-state, 2 Array, 3 Numeric, 4 String).</summary>
+        public int? Type { get; set; }
+
+        /// <summary>The five expression outs (A-E) in declared order; entries may be null.</summary>
+        public IReadOnlyList<string> Values { get; set; }
+    }
+
+    /// <summary>
+    /// Button read-back merged from <c>PropertiesButtonGet</c> and the
+    /// IG2 shape of <c>PropertiesButtonGetEx</c> (five outs plus a Bool
+    /// custom-fill out; ADR 0015 Lane C); Button-class objects only.
+    /// </summary>
+    public sealed class ButtonProperties
+    {
+        public int? Type { get; set; }
+
+        public string Text { get; set; }
+
+        public string TextFont { get; set; }
+
+        public string Library { get; set; }
+
+        public string SymbolName { get; set; }
+
+        /// <summary>Custom-fill flag from <c>PropertiesButtonGetEx</c> (IG2 Bool out).</summary>
+        public bool? CustomFillColor { get; set; }
+    }
+
+    /// <summary>Touch input read-back (<c>PropertiesInputTouchGet</c> for the Down action).</summary>
+    public sealed class TouchProperties
+    {
+        /// <summary>Action code read (1 = Down).</summary>
+        public int? Action { get; set; }
+
+        public string Expression { get; set; }
+
+        public string LogMessage { get; set; }
+
+        public int? RepeatRate { get; set; }
+    }
+
+    /// <summary>Access/General read-back (<c>PropertiesAccessGeneralGet</c> outs).</summary>
+    public sealed class AccessGeneralProperties
+    {
+        public string Name { get; set; }
+
+        public string Description { get; set; }
+
+        public string Tooltip { get; set; }
+
+        public int? Area { get; set; }
+
+        public int? Privilege { get; set; }
+
+        public string LogDevice { get; set; }
     }
 }

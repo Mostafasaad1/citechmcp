@@ -546,8 +546,14 @@ namespace CitechMcp.Core.Graphics
         /// PAGES row or <c>.ctg</c> file, resolved own-Project-first
         /// across the chain) before Builder is attached. Returns the
         /// page identity block plus every object with its <b>AN</b>,
-        /// class/type, and the properties the bridge DTO carries.
-        /// Mismatch/modal failures propagate from the bridge.
+        /// class/type, and the class-gated rich read-back the bridge
+        /// DTO carries (ticket #27, ADR 0015 Lane C: geometry, colours,
+        /// visibility/alarm, Text-family + display value, Button,
+        /// touch/access, Genie library identity). Rich fields are
+        /// additive and emitted only when present/read successfully;
+        /// the <c>an</c>/<c>animation_number</c>/<c>object_type</c>/
+        /// <c>class</c> fields are unchanged. Mismatch/modal failures
+        /// and RPC session-loss failures propagate from the bridge.
         /// </summary>
         public ToolResult InspectGraphicsPage(IReadOnlyDictionary<string, object> arguments)
         {
@@ -580,13 +586,39 @@ namespace CitechMcp.Core.Graphics
             var objectList = new List<object>();
             foreach (GraphicsPageObject obj in objects)
             {
-                objectList.Add(new Dictionary<string, object>
+                var entry = new Dictionary<string, object>
                 {
                     { "an", obj.AnimationNumber },
                     { "animation_number", obj.AnimationNumber },
                     { "object_type", obj.ObjectType },
                     { "class", obj.ObjectType }
-                });
+                };
+
+                if (obj.X.HasValue) entry["x"] = obj.X.Value;
+                if (obj.Y.HasValue) entry["y"] = obj.Y.Value;
+                if (obj.Width.HasValue) entry["width"] = obj.Width.Value;
+                if (obj.Height.HasValue) entry["height"] = obj.Height.Value;
+                if (obj.FillColor.HasValue) entry["fill_color"] = obj.FillColor.Value;
+                if (obj.LineColor.HasValue) entry["line_color"] = obj.LineColor.Value;
+                if (obj.FillOnColorEx.HasValue) entry["fill_on_color_ex"] = obj.FillOnColorEx.Value;
+                if (obj.FillOffColorEx.HasValue) entry["fill_off_color_ex"] = obj.FillOffColorEx.Value;
+                if (obj.Visibility != null) entry["visibility"] = obj.Visibility;
+                if (obj.AlarmIndicator != null) entry["alarm_indicator"] = AlarmIndicatorToDictionary(obj.AlarmIndicator);
+                if (obj.Text != null) entry["text"] = obj.Text;
+                if (obj.TextColor.HasValue) entry["text_color"] = obj.TextColor.Value;
+                if (obj.TextFont != null) entry["text_font"] = obj.TextFont;
+                if (obj.TextFontSize.HasValue) entry["text_font_size"] = obj.TextFontSize.Value;
+                if (obj.TextOnColorEx.HasValue) entry["text_on_color_ex"] = obj.TextOnColorEx.Value;
+                if (obj.TextOffColorEx.HasValue) entry["text_off_color_ex"] = obj.TextOffColorEx.Value;
+                if (obj.DisplayValue != null) entry["display_value"] = DisplayValueToDictionary(obj.DisplayValue);
+                if (obj.Button != null) entry["button"] = ButtonToDictionary(obj.Button);
+                if (obj.Touch != null) entry["touch"] = TouchToDictionary(obj.Touch);
+                if (obj.AccessGeneral != null) entry["access_general"] = AccessGeneralToDictionary(obj.AccessGeneral);
+                if (obj.GenieLibrary != null) entry["genie_library"] = obj.GenieLibrary;
+                if (obj.GenieName != null) entry["genie_name"] = obj.GenieName;
+                if (obj.GenieKind.HasValue) entry["genie_kind"] = obj.GenieKind.Value;
+
+                objectList.Add(entry);
             }
 
             Dictionary<string, object> data = new Dictionary<string, object>
@@ -598,6 +630,74 @@ namespace CitechMcp.Core.Graphics
                 { "object_count", objectList.Count }
             };
             return ToolResult.Success(data, warnings);
+        }
+
+        private static Dictionary<string, object> AlarmIndicatorToDictionary(AlarmIndicatorProperties alarm)
+        {
+            var entry = new Dictionary<string, object>();
+            if (alarm.Enabled.HasValue) entry["enabled"] = alarm.Enabled.Value;
+            if (alarm.Expr != null) entry["expr"] = alarm.Expr;
+            if (alarm.FrameColor.HasValue) entry["frame_color"] = alarm.FrameColor.Value;
+            if (alarm.BorderWidth.HasValue) entry["border_width"] = alarm.BorderWidth.Value;
+            if (alarm.BorderPadding.HasValue) entry["border_padding"] = alarm.BorderPadding.Value;
+            if (alarm.BorderIsInside.HasValue) entry["border_is_inside"] = alarm.BorderIsInside.Value;
+            if (alarm.FlagEnabled.HasValue) entry["flag_enabled"] = alarm.FlagEnabled.Value;
+            if (alarm.FlagLocation.HasValue) entry["flag_location"] = alarm.FlagLocation.Value;
+            if (alarm.EquipHierarchy.HasValue) entry["equip_hierarchy"] = alarm.EquipHierarchy.Value;
+            if (alarm.Include.HasValue) entry["include"] = alarm.Include.Value;
+            return entry;
+        }
+
+        private static Dictionary<string, object> DisplayValueToDictionary(DisplayValueProperties displayValue)
+        {
+            var entry = new Dictionary<string, object>();
+            if (displayValue.Type.HasValue) entry["type"] = displayValue.Type.Value;
+            if (displayValue.Values != null)
+            {
+                var values = new List<object>();
+                foreach (string value in displayValue.Values)
+                {
+                    values.Add(value);
+                }
+
+                entry["values"] = values;
+            }
+
+            return entry;
+        }
+
+        private static Dictionary<string, object> ButtonToDictionary(ButtonProperties button)
+        {
+            var entry = new Dictionary<string, object>();
+            if (button.Type.HasValue) entry["type"] = button.Type.Value;
+            if (button.Text != null) entry["text"] = button.Text;
+            if (button.TextFont != null) entry["text_font"] = button.TextFont;
+            if (button.Library != null) entry["library"] = button.Library;
+            if (button.SymbolName != null) entry["symbol_name"] = button.SymbolName;
+            if (button.CustomFillColor.HasValue) entry["custom_fill_color"] = button.CustomFillColor.Value;
+            return entry;
+        }
+
+        private static Dictionary<string, object> TouchToDictionary(TouchProperties touch)
+        {
+            var entry = new Dictionary<string, object>();
+            if (touch.Action.HasValue) entry["action"] = touch.Action.Value;
+            if (touch.Expression != null) entry["expression"] = touch.Expression;
+            if (touch.LogMessage != null) entry["log_message"] = touch.LogMessage;
+            if (touch.RepeatRate.HasValue) entry["repeat_rate"] = touch.RepeatRate.Value;
+            return entry;
+        }
+
+        private static Dictionary<string, object> AccessGeneralToDictionary(AccessGeneralProperties access)
+        {
+            var entry = new Dictionary<string, object>();
+            if (access.Name != null) entry["name"] = access.Name;
+            if (access.Description != null) entry["description"] = access.Description;
+            if (access.Tooltip != null) entry["tooltip"] = access.Tooltip;
+            if (access.Area.HasValue) entry["area"] = access.Area.Value;
+            if (access.Privilege.HasValue) entry["privilege"] = access.Privilege.Value;
+            if (access.LogDevice != null) entry["log_device"] = access.LogDevice;
+            return entry;
         }
 
         // ------------------------------------------------------------------
