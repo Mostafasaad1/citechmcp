@@ -2737,8 +2737,13 @@ namespace CitechMcp.Server.GraphicsBuilder
                 });
         }
 
+        // SA-Style template names carry a dash before the resolution
+        // suffix (e.g. "blank@-HD1080", ADR-0019 Spike B: the SA
+        // situational_awareness.ctt names are dash-suffixed), so the
+        // dash is optional here; Tab-Style names ("blank@HD1080")
+        // keep matching unchanged.
         private static readonly Regex CttTemplateTokenRegex = new Regex(
-            @"^[A-Za-z0-9_]+@(?:HD1080|WUXGA|SXGA|XGA|WXGA|UXGA|SVGA|VGA|HD720|FHD|UHD)$",
+            @"^[A-Za-z0-9_]+@-?(?:HD1080|WUXGA|SXGA|XGA|WXGA|UXGA|SVGA|VGA|HD720|FHD|UHD)$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private List<string> DiscoverTemplatesFromCttOnDisk(string project, string style)

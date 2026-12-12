@@ -217,6 +217,72 @@ namespace CitechMcp.Tests
             }
         }
 
+        /// <summary>
+        /// Regression (ticket #41 live gate, ADR-0019 Spike B): SA-Style
+        /// template names are dash-suffixed ("blank@-HD1080"), which the
+        /// .ctt disk-fallback token regex originally missed entirely, so
+        /// style-only create against situational_awareness.ctt found no
+        /// templates. The dash is now optional in the token pattern.
+        /// </summary>
+        [Fact]
+        public void CreateGraphicsPage_StyleOnly_FallsBackToDashSuffixedSaCttFileWhenType3Empty()
+        {
+            string includeDir = Path.Combine(_root, "SA_Include");
+            Directory.CreateDirectory(includeDir);
+            string fakeCttText = ((char)0).ToString() + (char)1 + "faceplate@-HD1080"
+                + (char)0 + (char)2 + "blank@-HD1080"
+                + (char)0 + (char)3 + "headerbar@-HD1080"
+                + (char)0 + (char)4;
+            byte[] fakeCtt = Encoding.ASCII.GetBytes(fakeCttText);
+            File.WriteAllBytes(Path.Combine(includeDir, "situational_awareness.ctt"), fakeCtt);
+
+            // Direct extraction proof (the exact lane PickDefaultTemplateOnSta
+            // falls back to when COM Type=3 enumeration is empty/throws).
+            List<string> extracted = GraphicsBuilderBridge.ExtractTemplatesFromCttBytes(fakeCtt);
+            Assert.Contains("blank@-HD1080", extracted);
+            Assert.Contains("faceplate@-HD1080", extracted);
+            Assert.Equal("blank@-HD1080", GraphicsBuilderBridge.SelectPreferredTemplate(extracted));
+
+            var host = new FakeCitectHostEnvironment();
+            host.Projects["SA_Include"] = includeDir;
+
+            var invoker = new FakeComInvoker();
+            invoker.OnReturns("ProjectSelected", "ValveDemoV3");
+            invoker.OnThrows("LibraryFirstObject", DispEException);
+
+            object[] pageNewArgs = null;
+            invoker.On("PageNew", delegate(object[] args)
+            {
+                pageNewArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            invoker.OnReturns("PageSaveAs", null);
+            invoker.OnReturns("PageName", "ValveMain");
+
+            using (var bridge = new GraphicsBuilderBridge(
+                host,
+                null,
+                invoker,
+                new StaComQueue(),
+                null,
+                delegate { return null; },
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                TimeSpan.Zero))
+            {
+                bridge.CreateGraphicsPage("ValveDemoV3", "ValveMain", "SA_Include", "situational_awareness", null);
+
+                Assert.NotNull(pageNewArgs);
+                Assert.Equal("SA_Include", pageNewArgs[0]);
+                Assert.Equal("situational_awareness", pageNewArgs[1]);
+                Assert.Equal("blank@-HD1080", pageNewArgs[2]);
+            }
+        }
+
         [Fact]
         public void SetProperties_DisplayValueRejectedBySquareV3_ReturnsValidationFailed()
         {
