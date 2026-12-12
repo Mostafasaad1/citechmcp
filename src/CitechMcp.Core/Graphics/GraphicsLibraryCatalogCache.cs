@@ -86,6 +86,14 @@ namespace CitechMcp.Core.Graphics
         public List<string> ChainProjects { get; set; }
 
         public List<string> Warnings { get; set; }
+
+        /// <summary>
+        /// True when any library file failed to open while building this
+        /// snapshot (transient lock/sharing violation). Degraded
+        /// catalogs must not be cached, so a transient lock never
+        /// permanently poisons the session cache with missing entries.
+        /// </summary>
+        public bool HasReadFailures { get; set; }
     }
 
     /// <summary>
@@ -133,8 +141,64 @@ namespace CitechMcp.Core.Graphics
 
             lock (_gate)
             {
+                // Evict any superseded fingerprint for the same Project
+                // (case-insensitive) so repeated INCLUDE.DBF/library
+                // edits don't accumulate stale multi-thousand-entry
+                // catalogs in the 32-bit process.
+                var superseded = new List<string>();
+                foreach (KeyValuePair<string, GraphicsLibraryCatalog> pair in _entries)
+                {
+                    if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string existingProject = pair.Value != null ? pair.Value.ProjectName : null;
+                    string existingFingerprint = pair.Value != null ? pair.Value.Fingerprint : null;
+                    bool sameProject;
+                    if (!string.IsNullOrWhiteSpace(existingProject) && !string.IsNullOrWhiteSpace(catalog.ProjectName))
+                    {
+                        sameProject = string.Equals(existingProject, catalog.ProjectName, StringComparison.OrdinalIgnoreCase);
+                    }
+                    else
+                    {
+                        sameProject = string.Equals(ProjectOfKey(pair.Key), ProjectOfKey(key), StringComparison.OrdinalIgnoreCase);
+                    }
+
+                    bool differentFingerprint;
+                    if (existingFingerprint != null && catalog.Fingerprint != null)
+                    {
+                        differentFingerprint = !string.Equals(existingFingerprint, catalog.Fingerprint, StringComparison.Ordinal);
+                    }
+                    else
+                    {
+                        differentFingerprint = !string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase);
+                    }
+
+                    if (sameProject && differentFingerprint)
+                    {
+                        superseded.Add(pair.Key);
+                    }
+                }
+
+                foreach (string staleKey in superseded)
+                {
+                    _entries.Remove(staleKey);
+                }
+
                 _entries[key] = catalog;
             }
+        }
+
+        private static string ProjectOfKey(string key)
+        {
+            if (string.IsNullOrEmpty(key))
+            {
+                return string.Empty;
+            }
+
+            int separator = key.IndexOf('|');
+            return separator >= 0 ? key.Substring(0, separator) : key;
         }
 
         public void Clear()

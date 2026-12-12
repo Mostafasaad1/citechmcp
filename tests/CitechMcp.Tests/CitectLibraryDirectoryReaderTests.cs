@@ -282,5 +282,72 @@ namespace CitechMcp.Tests
                 catch { /* best-effort cleanup */ }
             }
         }
+
+        [Fact]
+        public void ReadsCtlFileHeldOpenWithReadWriteShareSucceedsCleanly()
+        {
+            // Medium #1 regression: a .ctl held open ReadWrite with
+            // FileShare.ReadWrite (concurrent Graphics Builder/Studio)
+            // must read cleanly — no sharing violation, no error.
+            string directory = Path.Combine(Path.GetTempPath(), "CitechMcpReaderLockTests-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                byte[] bytes = SyntheticCitectLibrary.BuildLibraryBytes(
+                    SyntheticCitectLibrary.Live("Valve_1"),
+                    SyntheticCitectLibrary.Live("Valve_2"));
+                string path = Path.Combine(directory, "valves.ctl");
+                File.WriteAllBytes(path, bytes);
+
+                using (FileStream held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+                {
+                    IReadOnlyList<CitectLibraryDirectoryEntry> entries;
+                    string error;
+                    bool ok = CitectLibraryDirectoryReader.TryReadDirectoryEntries(path, out entries, out error);
+
+                    Assert.True(ok, error);
+                    Assert.Null(error);
+                    Assert.Equal(2, entries.Count);
+                    Assert.Equal("Valve_1", entries[0].Name);
+                    Assert.Equal("Valve_2", entries[1].Name);
+
+                    List<CitectLibraryDirectoryEntry> viaList = CitectLibraryDirectoryReader.ReadDirectoryEntries(path);
+                    Assert.Equal(2, viaList.Count);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(directory, true); }
+                catch { /* best-effort cleanup */ }
+            }
+        }
+
+        [Fact]
+        public void TryReadReportsFailureForExclusivelyLockedFile()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "CitechMcpReaderLockTests-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                string path = Path.Combine(directory, "valves.ctl");
+                File.WriteAllBytes(path, SyntheticCitectLibrary.BuildLibraryBytes("Valve_1"));
+
+                using (FileStream held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    IReadOnlyList<CitectLibraryDirectoryEntry> entries;
+                    string error;
+                    bool ok = CitectLibraryDirectoryReader.TryReadDirectoryEntries(path, out entries, out error);
+
+                    Assert.False(ok);
+                    Assert.False(string.IsNullOrEmpty(error));
+                    Assert.Empty(entries);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(directory, true); }
+                catch { /* best-effort cleanup */ }
+            }
+        }
     }
 }

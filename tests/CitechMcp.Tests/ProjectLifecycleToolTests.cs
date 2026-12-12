@@ -1295,6 +1295,60 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void ListStarterStyles_BogusNonMagicCtt_YieldsZeroSampleTemplates()
+        {
+            // Medium #2 regression: a bogus/non-magic .ctt with 0x01 at
+            // offset 16 (and a capacity claim at offset 12) must yield
+            // zero sample_templates — the shared directory reader's
+            // 09 00 0C 00 magic check applies, no CP1252 garbage names.
+            _host.Starters.Add(new StarterProject(
+                "Tab_Style_1_HD1080_titlebar",
+                BuildStarterCtzWithIncludes("Tab_Style_1_HD1080_titlebar.ctz", "Tab_Style_Include")));
+
+            string tabDir = ProjectDir("Tab_Style_Include");
+            Directory.CreateDirectory(tabDir);
+            byte[] bogus = new byte[16 + 42];
+            bogus[12] = 1; // claimed capacity = 1 (old duplicate parser trusted this)
+            bogus[16] = 1; // old parser's "live" flag
+            byte[] garbageName = Encoding.ASCII.GetBytes("Garbage@HD1080");
+            Array.Copy(garbageName, 0, bogus, 18, garbageName.Length);
+            File.WriteAllBytes(Path.Combine(tabDir, "tab_style_1.ctt"), bogus);
+
+            Dictionary<string, object> data = DataOf(Call("list_starter_styles", Args()));
+            List<Dictionary<string, object>> styles = Assert.IsType<List<object>>(data["styles"])
+                .Cast<Dictionary<string, object>>().ToList();
+            Dictionary<string, object> tab = FindStyle(styles, "tab_style");
+            Assert.Empty(StringListOf(tab, "sample_templates"));
+        }
+
+        [Fact]
+        public void ListStarterStyles_OversizedIncludeDbfInCtz_SkippedCleanlyByPeekCap()
+        {
+            // Low #5 regression: an INCLUDE.DBF .ctz entry over the
+            // 16 MB peek cap is skipped cleanly (empty includes, no
+            // throw/OOM) instead of being copied unbounded into memory.
+            string starterDirectory = Path.Combine(_root, "Starters");
+            Directory.CreateDirectory(starterDirectory);
+            string path = Path.Combine(starterDirectory, "Tab_Style_1_HD1080_titlebar.ctz");
+            byte[] oversized = new byte[(16 * 1024 * 1024) + 1];
+            using (FileStream stream = new FileStream(path, FileMode.CreateNew))
+            using (ZipArchive archive = new ZipArchive(stream, ZipArchiveMode.Create))
+            {
+                WriteZipEntry(archive, "include.DBF", oversized);
+            }
+
+            _host.Starters.Add(new StarterProject("Tab_Style_1_HD1080_titlebar", path));
+
+            Dictionary<string, object> data = DataOf(Call("list_starter_styles", Args()));
+            List<Dictionary<string, object>> styles = Assert.IsType<List<object>>(data["styles"])
+                .Cast<Dictionary<string, object>>().ToList();
+            Dictionary<string, object> tab = FindStyle(styles, "tab_style");
+            Assert.Empty(StringListOf(tab, "default_includes"));
+            Assert.Empty(StringListOf(tab, "transitive_includes"));
+            Assert.Empty(StringListOf(tab, "sample_templates"));
+        }
+
+        [Fact]
         public void ListStarterStyles_NoStarters_ReturnsEmptyStylesAndZeroTotal()
         {
             Dictionary<string, object> data = DataOf(Call("list_starter_styles", Args()));

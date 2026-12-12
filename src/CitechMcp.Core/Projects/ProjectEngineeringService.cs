@@ -10,6 +10,7 @@ using CitechMcp.Core.Backups;
 using CitechMcp.Core.Build;
 using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
+using CitechMcp.Core.Graphics;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Core.Topology;
@@ -358,6 +359,10 @@ namespace CitechMcp.Core.Projects
             return sortedStarters[0];
         }
 
+        // 16 MB cap on the in-memory INCLUDE.DBF peek from a .ctz entry:
+        // a malformed/hostile archive must never OOM the 32-bit process.
+        private const long MaxPeekIncludeDbfBytes = 16L * 1024 * 1024;
+
         /// <summary>
         /// Live <c>INCLUDE.DBF</c> <c>NAME</c> rows of one starter in stored
         /// order: peeked in memory from the <c>.ctz</c> ZIP for archives,
@@ -384,7 +389,7 @@ namespace CitechMcp.Core.Projects
                     using (ZipArchive archive = ZipFile.OpenRead(starter.FullPath))
                     {
                         ZipArchiveEntry entry = FindIncludeEntry(archive);
-                        if (entry == null)
+                        if (entry == null || entry.Length > MaxPeekIncludeDbfBytes)
                         {
                             return new List<string>();
                         }
@@ -392,7 +397,20 @@ namespace CitechMcp.Core.Projects
                         using (Stream entryStream = entry.Open())
                         using (MemoryStream buffer = new MemoryStream())
                         {
-                            entryStream.CopyTo(buffer);
+                            byte[] chunk = new byte[81920];
+                            long total = 0;
+                            int read;
+                            while ((read = entryStream.Read(chunk, 0, chunk.Length)) > 0)
+                            {
+                                total += read;
+                                if (total > MaxPeekIncludeDbfBytes)
+                                {
+                                    return new List<string>();
+                                }
+
+                                buffer.Write(chunk, 0, read);
+                            }
+
                             return ReadIncludeNamesFromDbfBytes(buffer.ToArray());
                         }
                     }
@@ -569,7 +587,9 @@ namespace CitechMcp.Core.Projects
 
                 foreach (string file in files)
                 {
-                    List<string> names = ReadCttTemplateNames(file);
+                    List<string> names = CitectLibraryDirectoryReader.ReadDirectoryEntries(file)
+                        .Select(entry => entry.Name)
+                        .ToList();
                     if (names.Count == 0)
                     {
                         continue;
@@ -601,86 +621,6 @@ namespace CitechMcp.Core.Projects
             }
 
             return empty;
-        }
-
-        /// <summary>
-        /// Offline <c>.ctt</c> directory parse (Spike B): 16-byte header
-        /// with capacity <c>u32</c> at offset 12, then 42-byte records —
-        /// live flag at byte 0, 32-byte CP1252 name at +2 read to first NUL.
-        /// Only header + directory bytes are read; bodies are never touched.
-        /// </summary>
-        private static List<string> ReadCttTemplateNames(string path)
-        {
-            List<string> names = new List<string>();
-            try
-            {
-                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    if (stream.Length < 16)
-                    {
-                        return names;
-                    }
-
-                    byte[] header = new byte[16];
-                    if (ReadExactly(stream, header, 0, header.Length) < header.Length)
-                    {
-                        return names;
-                    }
-
-                    uint capacity = BitConverter.ToUInt32(header, 12);
-                    long slotsBySize = (stream.Length - 16) / 42;
-                    long slots = Math.Min((long)capacity, slotsBySize);
-                    byte[] record = new byte[42];
-                    for (long i = 0; i < slots; i++)
-                    {
-                        stream.Position = 16 + (i * 42);
-                        if (ReadExactly(stream, record, 0, record.Length) < record.Length || record[0] != 1)
-                        {
-                            continue;
-                        }
-
-                        int length = 0;
-                        while (length < 32 && record[2 + length] != 0)
-                        {
-                            length++;
-                        }
-
-                        if (length == 0)
-                        {
-                            continue;
-                        }
-
-                        string name = DbfTableFile.TextEncoding.GetString(record, 2, length).Trim();
-                        if (name.Length > 0)
-                        {
-                            names.Add(name);
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                return new List<string>();
-            }
-
-            return names;
-        }
-
-        private static int ReadExactly(Stream stream, byte[] buffer, int offset, int count)
-        {
-            int read = 0;
-            while (read < count)
-            {
-                int chunk = stream.Read(buffer, offset + read, count - read);
-                if (chunk <= 0)
-                {
-                    break;
-                }
-
-                read += chunk;
-            }
-
-            return read;
         }
 
         /// <summary>Existing preferred-template rule: <c>blank@HD1080</c> exact → first <c>blank</c>/<c>blank@*</c> → first <c>*@HD1080</c> → first live.</summary>

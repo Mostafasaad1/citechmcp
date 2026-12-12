@@ -930,6 +930,42 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void LiveRun_ParamDefinesPageStartup_ClearsAllDuplicatePageStartupOccurrences()
+        {
+            // Low #4 regression: duplicate Startup= lines in [Page]
+            // (same section and a second [Page] section) are ALL
+            // cleared when param.dbf defines [Page]Startup.
+            RewriteParam(
+                ParamRec("Client", "StartupCode", "ClientStartup"),
+                ParamRec("Page", "Startup", "Menu"));
+
+            string iniText = DefaultIniText().Replace(
+                "Startup=StalePage\r\n",
+                "Startup=StalePage\r\nStartup=DupInSameSection\r\nStartup=ThirdDup\r\n")
+                + "[Page]\r\nStartup=SecondSectionPage\r\n";
+            File.WriteAllBytes(_iniPath, Encoding.Default.GetBytes(iniText));
+
+            Dictionary<string, object> data = DataOf(CallConfigure());
+
+            Assert.Equal("Menu", data["startup_page_from_param"]);
+            string text = IniText();
+            Assert.DoesNotContain("StalePage", text);
+            Assert.DoesNotContain("DupInSameSection", text);
+            Assert.DoesNotContain("ThirdDup", text);
+            Assert.DoesNotContain("SecondSectionPage", text);
+
+            List<Dictionary<string, object>> removals = RowsOf(data, "changes")
+                .Where(c => string.Equals(Convert.ToString(c["section"]), "Page", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(Convert.ToString(c["key"]), "Startup", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            Assert.Equal(4, removals.Count);
+            Assert.Equal(
+                new[] { "StalePage", "DupInSameSection", "ThirdDup", "SecondSectionPage" },
+                removals.Select(r => Convert.ToString(r["before"])).ToArray());
+            Assert.All(removals, r => Assert.Null(r["after"]));
+        }
+
+        [Fact]
         public void LiveRun_ParamOmitsPageStartup_PreservesIniPageStartup()
         {
             // Default param rows carry no (Page, Startup) row.

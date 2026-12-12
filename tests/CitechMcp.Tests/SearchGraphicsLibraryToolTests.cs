@@ -741,6 +741,42 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void SearchLockedLibraryFile_WarnsAndDoesNotCacheDegradedCatalog()
+        {
+            // Medium #1 regression: an exclusively locked .ctl during
+            // catalog build emits a non-blocking warning and must NOT
+            // poison the session cache; after unlock the next call
+            // returns all entries (uncached) and then caches cleanly.
+            string valvesPath = ProjectFile(ProjectDir(MainProject), "valves.ctl");
+            Dictionary<string, object> args = new Dictionary<string, object>
+            {
+                { "project_name", MainProject }
+            };
+
+            ToolResult lockedResult;
+            using (FileStream held = new FileStream(valvesPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                lockedResult = Call(args);
+            }
+
+            Dictionary<string, object> locked = Data(lockedResult);
+            Assert.False((bool)locked["cached"]);
+            Assert.True((int)locked["total_count"] < 13, "expected degraded catalog under lock, got " + locked["total_count"]);
+            Assert.Contains(lockedResult.Warnings, w => w.Contains("library_read_failed"));
+
+            Dictionary<string, object> after = Data(Call(args));
+            Assert.False((bool)after["cached"], "degraded catalog must not have been cached");
+            Assert.Equal(13, after["total_count"]);
+            Assert.Contains("Valve_1", EntryNames(after));
+            Assert.Contains("Valve_2", EntryNames(after));
+
+            Dictionary<string, object> cached = Data(Call(args));
+            Assert.True((bool)cached["cached"]);
+            Assert.Equal(13, cached["total_count"]);
+            Assert.Empty(_bridge.CallLog);
+        }
+
+        [Fact]
         public void SearchMissingProjectFailsNotFound()
         {
             ToolResult result = Call(new Dictionary<string, object>

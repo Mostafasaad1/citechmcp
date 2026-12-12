@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using CitechMcp.Core.Projects;
 using CitechMcp.Core.Seams;
@@ -89,6 +90,77 @@ namespace CitechMcp.Tests
                 delegate { });
 
             Assert.False(completed);
+        }
+
+        [Fact]
+        public void ExtractTemplatesFromBinaryCtt_ResolvesHd768Dash4kUserAndPlainNames()
+        {
+            // Medium #3 regression: the binary directory parse runs
+            // FIRST, so names the token regex misses (@HD768, @-4K,
+            // @User, plain) resolve from a real .ctt directory.
+            byte[] bytes = SyntheticCitectLibrary.BuildLibraryBytes(
+                "blank@HD768", "blank@-4K", "custom@User", "plainTemplate");
+
+            List<string> extracted = GraphicsBuilderBridge.ExtractTemplatesFromCttBytes(bytes);
+
+            Assert.Contains("blank@HD768", extracted);
+            Assert.Contains("blank@-4K", extracted);
+            Assert.Contains("custom@User", extracted);
+            Assert.Contains("plainTemplate", extracted);
+            Assert.Equal("blank@HD768", GraphicsBuilderBridge.SelectPreferredTemplate(extracted));
+        }
+
+        [Fact]
+        public void ExtractTemplatesFromHeaderlessBytes_FallsBackToTokenRegex()
+        {
+            // Headerless synthetic bytes (no 09 00 0C 00 magic) still
+            // fall back to the token regex lane.
+            byte[] bytes = Encoding.ASCII.GetBytes(
+                "\0faceplate@-HD1080\0blank@HD1080\0");
+
+            List<string> extracted = GraphicsBuilderBridge.ExtractTemplatesFromCttBytes(bytes);
+
+            Assert.Contains("faceplate@-HD1080", extracted);
+            Assert.Contains("blank@HD1080", extracted);
+        }
+
+        [Fact]
+        public void StyleOnlyCreate_ResolvesBinaryCttDirectoryTemplatesOffDisk()
+        {
+            // Medium #3 disk lane: style-only resolve reads the .ctt
+            // directory via the shared reader (not the regex body scan).
+            string directory = Path.Combine(Path.GetTempPath(), "CitechMcpBridgeCttTests-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                File.WriteAllBytes(
+                    Path.Combine(directory, "mystyle.ctt"),
+                    SyntheticCitectLibrary.BuildLibraryBytes("custom@User", "blank@HD768", "plainTemplate"));
+                _host.Projects["StyleProj"] = directory;
+                _invoker.OnReturns("ProjectSelected", "qq");
+                _invoker.OnThrows("LibraryFirstObject", DispEException);
+
+                object[] pageNewArgs = null;
+                _invoker.On("PageNew", delegate(object[] args)
+                {
+                    pageNewArgs = args;
+                    return new ComInvocationResult(null, null);
+                });
+                _invoker.OnReturns("PageSaveAs", null);
+                _invoker.OnReturns("PageName", "Home");
+
+                using (GraphicsBuilderBridge bridge = CreateBridge())
+                {
+                    bridge.CreateGraphicsPage("qq", "Home", "StyleProj", "mystyle", null);
+
+                    Assert.NotNull(pageNewArgs);
+                    Assert.Equal("blank@HD768", pageNewArgs[2]);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(directory, true); } catch { }
+            }
         }
 
         [Fact]

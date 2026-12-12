@@ -142,16 +142,41 @@ namespace CitechMcp.Core.Graphics
         /// </summary>
         public static List<CitectLibraryDirectoryEntry> ReadDirectoryEntries(string filePath)
         {
+            IReadOnlyList<CitectLibraryDirectoryEntry> entries;
+            string error;
+            TryReadDirectoryEntries(filePath, out entries, out error);
+            return entries != null ? new List<CitectLibraryDirectoryEntry>(entries) : new List<CitectLibraryDirectoryEntry>();
+        }
+
+        /// <summary>
+        /// Reads the directory of a <c>.ct*</c> library file from disk,
+        /// reporting whether the file could be opened at all. Returns
+        /// false (with <paramref name="error"/> set and empty
+        /// <paramref name="entries"/>) when the file cannot be opened
+        /// (<see cref="IOException"/>/<see cref="UnauthorizedAccessException"/>),
+        /// so callers building a catalog can warn and avoid caching a
+        /// degraded snapshot poisoned by a transient lock. A readable
+        /// but non-library file returns true with an empty list. The
+        /// file is opened with
+        /// <c>FileShare.ReadWrite | FileShare.Delete</c> so a concurrent
+        /// Graphics Builder/Studio open never causes a sharing violation.
+        /// </summary>
+        public static bool TryReadDirectoryEntries(string filePath, out IReadOnlyList<CitectLibraryDirectoryEntry> entries, out string error)
+        {
+            entries = new List<CitectLibraryDirectoryEntry>();
+            error = null;
             if (string.IsNullOrWhiteSpace(filePath))
             {
-                return new List<CitectLibraryDirectoryEntry>();
+                error = "File path is null or empty.";
+                return false;
             }
 
             try
             {
-                using (FileStream stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (FileStream stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    return ReadDirectoryEntries(stream);
+                    entries = ReadDirectoryEntries(stream);
+                    return true;
                 }
             }
             catch (Exception ex) when (ex is IOException
@@ -160,7 +185,45 @@ namespace CitechMcp.Core.Graphics
                 || ex is NotSupportedException
                 || ex is System.Security.SecurityException)
             {
-                return new List<CitectLibraryDirectoryEntry>();
+                entries = new List<CitectLibraryDirectoryEntry>();
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        /// <summary>True when <paramref name="bytes"/> starts with the <c>09 00 0C 00</c> library header.</summary>
+        public static bool HasLibraryHeader(byte[] bytes)
+        {
+            return IsLibraryHeader(bytes);
+        }
+
+        /// <summary>
+        /// True when the file at <paramref name="filePath"/> starts with
+        /// the <c>09 00 0C 00</c> library header. Unreadable files or
+        /// files shorter than the magic return false.
+        /// </summary>
+        public static bool HasLibraryHeader(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                return false;
+            }
+
+            try
+            {
+                using (FileStream stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    byte[] header = new byte[4];
+                    return ReadExactly(stream, header, header.Length) == header.Length && IsLibraryHeader(header);
+                }
+            }
+            catch (Exception ex) when (ex is IOException
+                || ex is UnauthorizedAccessException
+                || ex is ArgumentException
+                || ex is NotSupportedException
+                || ex is System.Security.SecurityException)
+            {
+                return false;
             }
         }
 

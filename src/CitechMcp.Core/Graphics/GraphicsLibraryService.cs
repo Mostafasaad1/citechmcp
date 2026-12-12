@@ -508,7 +508,7 @@ namespace CitechMcp.Core.Graphics
             if (catalog == null)
             {
                 catalog = BuildCatalog(chain, fingerprint);
-                if (cache != null)
+                if (cache != null && !catalog.HasReadFailures)
                 {
                     cache.Put(cacheKey, catalog);
                 }
@@ -656,6 +656,7 @@ namespace CitechMcp.Core.Graphics
         {
             var warnings = new List<string>();
             var entries = new List<GraphicsCatalogEntry>();
+            bool hasReadFailures = false;
             foreach (ChainProject project in chain.Projects)
             {
                 var symbolKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -668,7 +669,18 @@ namespace CitechMcp.Core.Graphics
                     {
                         string stem = Path.GetFileNameWithoutExtension(fileName);
                         string filePath = Path.Combine(project.Directory, fileName);
-                        foreach (CitectLibraryDirectoryEntry directoryEntry in CitectLibraryDirectoryReader.ReadDirectoryEntries(filePath))
+                        IReadOnlyList<CitectLibraryDirectoryEntry> directoryEntries;
+                        string readError;
+                        if (!CitectLibraryDirectoryReader.TryReadDirectoryEntries(filePath, out directoryEntries, out readError))
+                        {
+                            hasReadFailures = true;
+                            warnings.Add("library_read_failed: could not read library file '" + fileName
+                                + "' in Project '" + project.Name + "': " + readError
+                                + " The catalog snapshot is degraded and will not be cached; retry after the file is unlocked.");
+                            continue;
+                        }
+
+                        foreach (CitectLibraryDirectoryEntry directoryEntry in directoryEntries)
                         {
                             entries.Add(new GraphicsCatalogEntry
                             {
@@ -723,7 +735,8 @@ namespace CitechMcp.Core.Graphics
                 Fingerprint = fingerprint,
                 Entries = entries,
                 ChainProjects = chain.Projects.Select(p => p.Name).ToList(),
-                Warnings = warnings
+                Warnings = warnings,
+                HasReadFailures = hasReadFailures
             };
         }
 

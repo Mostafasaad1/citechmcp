@@ -49,7 +49,7 @@ namespace CitechMcp.Core.Seams
                 return result;
             }
 
-            return Encoding.Default.GetBytes(text);
+            return Encoding.Default.GetBytes(text ?? string.Empty);
         }
 
         /// <summary>True when <paramref name="bytes"/> starts with the UTF-8 BOM (EF BB BF).</summary>

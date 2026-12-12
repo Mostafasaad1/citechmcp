@@ -1054,19 +1054,54 @@ namespace CitechMcp.Core.Runtime
 
             public void Remove(string section, string key)
             {
-                int headerIndex;
-                int endIndex;
-                if (!FindSection(section, out headerIndex, out endIndex))
+                // Remove EVERY matching key across ALL matching sections
+                // (duplicate keys in one section and duplicate sections
+                // alike), recording each removal in document order.
+                var removals = new List<KeyValuePair<int, string>>();
+                string currentSection = null;
+                for (int i = 0; i < _lines.Count; i++)
                 {
-                    return;
+                    string parsedSection;
+                    if (TryParseHeader(_lines[i], out parsedSection))
+                    {
+                        currentSection = parsedSection;
+                        continue;
+                    }
+
+                    if (currentSection == null
+                        || !string.Equals(currentSection, section, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string trimmed = _lines[i].Content.Trim();
+                    if (trimmed.Length == 0 || trimmed.StartsWith(";") || trimmed.StartsWith("#"))
+                    {
+                        continue;
+                    }
+
+                    int equals = _lines[i].Content.IndexOf('=');
+                    if (equals <= 0)
+                    {
+                        continue;
+                    }
+
+                    string foundKey = _lines[i].Content.Substring(0, equals).Trim();
+                    if (string.Equals(foundKey, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string before = _lines[i].Content.Substring(equals + 1).Trim();
+                        removals.Add(new KeyValuePair<int, string>(i, before));
+                    }
                 }
 
-                int keyIndex;
-                string before;
-                if (FindKey(headerIndex, endIndex, key, out keyIndex, out before))
+                for (int r = removals.Count - 1; r >= 0; r--)
                 {
-                    _lines.RemoveAt(keyIndex);
-                    AddChange(section, key, before, null);
+                    _lines.RemoveAt(removals[r].Key);
+                }
+
+                foreach (KeyValuePair<int, string> removal in removals)
+                {
+                    AddChange(section, key, removal.Value, null);
                 }
             }
 

@@ -286,6 +286,17 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void CodecEncodeNullTextWithNonBomBytesReturnsEmptyWithoutThrowing()
+        {
+            byte[] nonBomBytes = Encoding.Default.GetBytes("[CtEdit]\r\nRUN=C:\\Demo\r\n");
+
+            byte[] encoded = CitectIniCodec.EncodeIniBytes(null, nonBomBytes);
+
+            Assert.NotNull(encoded);
+            Assert.Empty(encoded);
+        }
+
+        [Fact]
         public void CodecDecodeNullAndEmptyReturnEmptyAndHasUtf8BomGuardsShortInputs()
         {
             Assert.Equal(string.Empty, CitectIniCodec.DecodeIniBytes(null));
