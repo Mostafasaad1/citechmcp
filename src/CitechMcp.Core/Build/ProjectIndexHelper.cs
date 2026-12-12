@@ -39,6 +39,16 @@ namespace CitechMcp.Core.Build
             // (ReIndex accepts any existing column), so PAGE is the
             // proven vendor key.
             map["pgdynobj"] = "PAGE";
+            // MixerTankLive live evidence (2026-12-12): pack rewrites
+            // PGBUTTON.DBF when button rows are removed, deletes its
+            // stale .NDX, and (without this mapping) never rebuilds it,
+            // leaving compile with F4019 "File not indexed" and the
+            // Builder stuck on "Get Fields Info / Buttons / Cannot open
+            // file" modals. Vendor probe on a temp copy of the captured
+            // MixerTankLive pgbutton.DBF: ReIndex.exe with PAGE exits 0
+            // and recreates a 73216-byte pgbutton.NDX (same PAGE-first
+            // convention as pgdynobj).
+            map["pgbutton"] = "PAGE";
             // Phase N live probe: vendor ReIndex rejects EQUIP on its
             // logical identity NAME (exit 9) and accepts CLUSTER
             // (exit 0, index created) — the vendor DbaIndexManager key

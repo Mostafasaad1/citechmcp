@@ -10,3 +10,5 @@ examples/valve-demo/*.log
 examples/*/driver-result.json
 examples/*/preview.bmp
 examples/*/*.log
+examples/*/logs/
+**/__pycache__/
