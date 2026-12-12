@@ -8,6 +8,7 @@ using CitechMcp.Core.Backups;
 using CitechMcp.Core.Build;
 using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
+using CitechMcp.Core.References;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Core.Topology;
@@ -1741,11 +1742,9 @@ namespace CitechMcp.Core.Alarms
                 return;
             }
 
-            if (IsPlainToken(value))
+            if (PlainTokenReference.IsPlainToken(value))
             {
-                string normalized = value.StartsWith("\\", StringComparison.Ordinal)
-                    ? value.Substring(1)
-                    : value;
+                string normalized = PlainTokenReference.StripLeadingBackslash(value);
                 if (!references.VariableTagNamesUpper.Contains(normalized.ToUpperInvariant()))
                 {
                     Dictionary<string, object> issue = AlarmIssue(plan.RowIndex, plan.Name, domainField, dbfField,
@@ -1764,65 +1763,8 @@ namespace CitechMcp.Core.Alarms
                 + "' value '" + value + "' is expression-shaped and was not resolved against live Variable Tags (non-blocking).");
         }
 
-        /// <summary>
-        /// Plain-token test shared by every alarm source field: an optional
-        /// single leading backslash, then one or more identifier segments
-        /// (<c>[A-Za-z_][A-Za-z0-9_]*</c>) separated by '.' or '\'. Anything
-        /// with spaces, operators, parens, quotes, empty segments, or a
-        /// doubled leading backslash is expression-shaped, not plain.
-        /// </summary>
-        private static bool IsPlainToken(string value)
-        {
-            if (string.IsNullOrEmpty(value))
-            {
-                return false;
-            }
-
-            string candidate = value.StartsWith("\\", StringComparison.Ordinal)
-                ? value.Substring(1)
-                : value;
-            if (candidate.Length == 0)
-            {
-                return false;
-            }
-
-            int segmentStart = 0;
-            for (int i = 0; i <= candidate.Length; i++)
-            {
-                if (i != candidate.Length && candidate[i] != '.' && candidate[i] != '\\')
-                {
-                    continue;
-                }
-
-                if (i == segmentStart)
-                {
-                    return false;
-                }
-
-                if (!IsIdentifierStart(candidate[segmentStart]))
-                {
-                    return false;
-                }
-
-                for (int j = segmentStart + 1; j < i; j++)
-                {
-                    char c = candidate[j];
-                    if (!IsIdentifierStart(c) && !(c >= '0' && c <= '9'))
-                    {
-                        return false;
-                    }
-                }
-
-                segmentStart = i + 1;
-            }
-
-            return true;
-        }
-
-        private static bool IsIdentifierStart(char c)
-        {
-            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
-        }
+        // Plain-token detection lives in References.PlainTokenReference
+        // (shared with TrendService since ticket #22; one definition).
 
         private static void AddSubtypeMatches(LoadedTable table, AlarmSubtypeInfo subtype, string name, List<SubtypeMatch> matches)
         {

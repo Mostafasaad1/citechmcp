@@ -238,6 +238,61 @@ Alarm tables (full verbatim copies, ticket #20; installed projects read-only)
   any other non-empty shape (expressions, dotted or backslash-qualified
   references) passes with a non-blocking unresolved_reference warning.
 
+Trend table (full verbatim copy, ticket #22; installed project read-only)
+-----------------------------------------------------------------------------
+- Trend.dbf (Example, now captured verbatim): 550571 bytes, 298 records,
+  0 deleted. SHA-256 8DE8F1381055D8EB70C4F331D0CDCF439FDAE866AA0FBFDEF42E5555725DD914
+  (matches source). Header length 1058, record length 1844, 0x1A EOF marker
+  present. Fields (all C): NAME 79, AREA 16, PRIV 16, EXPR 254, TRIG 254,
+  SAMPLEPER 16, ENG_UNITS 8, FORMAT 11, FILENAME 253, FILES 4, TIME 32,
+  PERIOD 32, COMMENT 254, TYPE 32, SPCFLAG 4, LSL 16, USL 16,
+  SUBGRPSIZE 8, XDOUBLEBAR 16, RANGE 16, SDEVIATION 16, STORMETHOD 64,
+  CLUSTER 16, TAGGENLINK 32, EDITCODE 16, LINKED 1, DEADBAND 16,
+  HISTORIAN 6, EQUIP 254, ITEM 63, ENG_ZERO 11, ENG_FULL 11.
+- Trend identity (frozen for ticket #22): NAME alone, project-wide,
+  case-insensitive (caller casing stored). Evidence (scanned from the
+  captured rows above, 2026-12-12): all 298 live NAME values are distinct
+  ignoring case (298/298).
+- CLUSTER population: Cluster1 on 286 rows, blank on 12. TYPE population:
+  TRN_PERIODIC on 284 rows, TRN_EVENT on 14 (no other value; stored
+  verbatim by the tools, no enum enforced). AREA, PRIV and TIME are blank
+  on all 298 rows.
+- SAMPLEPER population (298 non-blank): colon-shaped hh:mm:ss values on
+  176 rows (00:00:15 x112, 00:00:01 x15, 00:00:05 x15, 00:01:00 x14,
+  00:00:02 x1 with two-digit seconds, plus 00:00:1 x19 with a one-digit
+  seconds part); plain integers on 120
+  rows (2 x65, 5 x47, 15 x8); decimals on 2 rows (0.100, 0.500). The
+  ticket #22 sample_period contract therefore accepts an
+  invariant-culture number OR an hh:mm:ss time value (1-2 digit parts,
+  minutes/seconds <= 59).
+- PERIOD population (298 non-blank, all hh:mm:ss): 24:00:00 x296,
+  01:00:00 x2. The ticket #22 period contract accepts the same
+  number-or-time shapes as sample_period.
+- FORMAT population: ####.## x140, blank x132, #.### x14, ###.# x10,
+  ###.## x2. ENG_UNITS population: blank x151, W x56, V x28, Hz x14,
+  A x14, Wh x14, kWh x14, % x7. FILENAME is blank on 290 rows and
+  [data]:<name> on 8 rows. FILES values are integers 1/2/5/7/14/15.
+- EXPR population: non-blank on all 298 rows; 297 are plain tokens under
+  the unified plain-token rule (including backslash-qualified shipped
+  references such as BLD_PM800\MMXU1\TotW; 294 of the 297 resolve to a
+  live variable.DBF NAME in Example and CPU_Usage/Temp_Profile do not),
+  and 1 is expression-shaped (CPU_Usage + Rand(5) on FIC_100). TRIG is
+  blank on all 298 rows. The ticket #22 contract strictly validates
+  plain-token expr/trig against live Variable Tags across the chain and
+  passes expression-shaped values with non-blocking
+  unresolved_reference warnings.
+- DEADBAND, ENG_ZERO and ENG_FULL are blank on all 298 rows (as are the
+  SPC fields SPCFLAG, LSL, USL, SUBGRPSIZE, XDOUBLEBAR, RANGE and
+  SDEVIATION). The ticket #22 lean domain exposes name, cluster, expr,
+  trig, sample_period, period, format, eng_units, filename, type,
+  equipment, item, area, comment, eng_zero, eng_full and deadband
+  (deadband/eng_zero/eng_full numeric-only when non-empty); the SPC
+  fields and generation internals (TAGGENLINK, EDITCODE, LINKED,
+  HISTORIAN, PRIV, FILES, TIME, STORMETHOD) are not exposed.
+- EQUIP population: 289 non-blank dotted references (e.g.
+  Plant.Bottler.Filler.PM800), 9 blank. ITEM population: Value/On/
+  RealPower/etc. sub-names, 12 blank.
+
 Scrubbing notes
 ---------------
 - Topology DBF/NDX files: copied byte-for-byte, no scrubbing. Contents are vendor
@@ -250,6 +305,8 @@ Scrubbing notes
   digalm.DBF / anaalm.DBF / advalm.DBF / category.DBF (ticket #20): likewise
   FULL byte-for-byte copies, no scrubbing; contents are vendor demo alarm
   configuration (demo tag names, Cluster1, AlarmDisk/SummaryDisk devices).
+  Trend.dbf (ticket #22): likewise a FULL byte-for-byte copy, no scrubbing;
+  contents are vendor demo trend configuration (demo tag names, Cluster1).
   pages.DBF / SYMBOL.DBF and the Standard.ctt / CICODE.CTL / internal.ctm /
   STANDARD.CTG samples (ticket #14): likewise FULL byte-for-byte copies, no
   scrubbing.
