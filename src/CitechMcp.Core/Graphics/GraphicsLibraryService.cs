@@ -53,6 +53,9 @@ namespace CitechMcp.Core.Graphics
     {
         private const int DefaultLimit = 500;
         private const int MaxLimit = 5000;
+        private const int DefaultSearchLimit = 50;
+        private const int MaxSearchLimit = 500;
+        private const int PreviewSearchLimitCap = 5;
         private const string MasterDbfFileName = "MASTER.DBF";
         private const string IncludeDbfFileName = "INCLUDE.DBF";
         private const string PagesDbfFileName = "PAGES.DBF";
@@ -339,6 +342,415 @@ namespace CitechMcp.Core.Graphics
                 case "super_genie_library": return 2;
                 default: return 3;
             }
+        }
+
+        // ------------------------------------------------------------------
+        // search_graphics_library (ticket #39, ADR-0019 + Spike B)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Cached keyword search over every live <b>Symbol</b>,
+        /// <b>Super Genie</b>, and <b>Template</b> in the recursive
+        /// <b>Include</b> chain (own <b>Project</b> first, DFS order),
+        /// sourced offline from the <c>.ctt</c>/<c>.ctl</c>/<c>.ctm</c>
+        /// binary directories (<see cref="CitectLibraryDirectoryReader"/>)
+        /// plus any live <c>SYMBOL.DBF</c> rows deduplicated against
+        /// <c>.ctl</c> entries by
+        /// <c>(source_project, library, symbol_name)</c>. Metadata-only
+        /// by default: zero Graphics Builder COM contact. The catalog
+        /// is cached on the tool context per
+        /// <c>(project_name, include_chain_fingerprint)</c> (see
+        /// <see cref="GraphicsLibraryCatalogCache"/>), stat-validated
+        /// on every call so <c>INCLUDE.DBF</c>/<c>SYMBOL.DBF</c>/library
+        /// changes invalidate automatically.
+        ///
+        /// <c>kind: "genie"</c> is the superset convenience filter
+        /// matching <c>super_genie ∪ symbol</c> (stock property-bearing
+        /// objects live in <c>.ctm</c>; a custom property-bearing
+        /// <c>.ctl</c> Genie is indistinguishable offline), while each
+        /// entry's own <c>kind</c> always carries its extension truth.
+        /// <c>include_preview: true</c> caps the limit at
+        /// <see cref="PreviewSearchLimitCap"/> (explicit larger limits
+        /// fail <c>validation_failed</c>; an omitted limit defaults to
+        /// the cap) and marks entries <c>preview: null</c> — no preview
+        /// bytes are captured by this metadata search.
+        /// </summary>
+        public ToolResult SearchGraphicsLibrary(IReadOnlyDictionary<string, object> arguments)
+        {
+            string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
+            ValidateSingleSegmentProjectName(projectName);
+
+            string query = TopologyToolArguments.OptionalString(arguments, "query");
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                query = null;
+            }
+
+            string kind = TopologyToolArguments.OptionalString(arguments, "kind");
+            if (string.IsNullOrWhiteSpace(kind))
+            {
+                kind = null;
+            }
+            else
+            {
+                kind = kind.Trim().ToLowerInvariant();
+                if (kind != "symbol" && kind != "genie" && kind != "super_genie" && kind != "template")
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Argument 'kind' must be one of 'symbol', 'genie', 'super_genie', 'template', or omitted for all kinds.",
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "kind", kind },
+                            {
+                                "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                    "Argument 'kind' must be one of 'symbol', 'genie', 'super_genie', 'template', or omitted for all kinds.", "kind"))
+                            }
+                        }));
+                }
+            }
+
+            string library = TopologyToolArguments.OptionalString(arguments, "library");
+            if (string.IsNullOrWhiteSpace(library))
+            {
+                library = null;
+            }
+            else
+            {
+                library = library.Trim();
+                if (!CitectHostEnvironment.IsSinglePathSegment(library))
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Argument 'library' must be a single library name or stem without path separators.",
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "library", library },
+                            {
+                                "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                    "Argument 'library' must be a single library name or stem without path separators.", "library"))
+                            }
+                        }));
+                }
+
+                library = LibraryStemOf(library);
+                if (library.Length == 0)
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Argument 'library' must name a library file stem.",
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            {
+                                "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                    "Argument 'library' must name a library file stem.", "library"))
+                            }
+                        }));
+                }
+            }
+
+            bool includePreview = TopologyToolArguments.GetBool(arguments, "include_preview", false);
+            object limitValue;
+            bool hasExplicitLimit = arguments.TryGetValue("limit", out limitValue) && limitValue != null;
+            int limit = TopologyToolArguments.GetInt(arguments, "limit", includePreview ? PreviewSearchLimitCap : DefaultSearchLimit);
+            int offset = TopologyToolArguments.GetInt(arguments, "offset", 0);
+            if (limit < 0 || offset < 0)
+            {
+                List<object> issues = new List<object>();
+                if (limit < 0)
+                {
+                    issues.Add(TopologyToolArguments.Issue("Argument 'limit' must not be negative.", "limit"));
+                }
+
+                if (offset < 0)
+                {
+                    issues.Add(TopologyToolArguments.Issue("Argument 'offset' must not be negative.", "offset"));
+                }
+
+                throw TopologyToolArguments.Validation(
+                    "Arguments 'limit' and 'offset' must not be negative.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "issues", issues }
+                    }));
+            }
+
+            if (includePreview && hasExplicitLimit && limit > PreviewSearchLimitCap)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument 'limit' must be at most " + PreviewSearchLimitCap + " when 'include_preview' is true.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "include_preview", true },
+                        { "limit", limit },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Argument 'limit' must be at most " + PreviewSearchLimitCap + " when 'include_preview' is true.", "limit"))
+                        }
+                    }));
+            }
+
+            if (!includePreview && limit > MaxSearchLimit)
+            {
+                limit = MaxSearchLimit;
+            }
+
+            ChainResult chain = BuildChain(projectName);
+            List<string> warnings = new List<string>(chain.Warnings);
+
+            string fingerprint = CatalogFingerprint(chain);
+            GraphicsLibraryCatalogCache cache = _context != null ? _context.GraphicsLibraryCatalogCache : null;
+            string cacheKey = GraphicsLibraryCatalogCache.KeyFor(chain.Own.Name, fingerprint);
+            GraphicsLibraryCatalog catalog = cache != null ? cache.TryGet(cacheKey) : null;
+            bool cached = catalog != null;
+            if (catalog == null)
+            {
+                catalog = BuildCatalog(chain, fingerprint);
+                if (cache != null)
+                {
+                    cache.Put(cacheKey, catalog);
+                }
+            }
+
+            if (catalog.Warnings != null)
+            {
+                warnings.AddRange(catalog.Warnings);
+            }
+
+            if (includePreview)
+            {
+                warnings.Add("include_preview_not_captured: Preview capture is not available for catalogued library entries; "
+                    + "entries are metadata-only (preview: null). Use inspect_genie for substitution fields of a returned match.");
+            }
+
+            string[] tokens = query == null
+                ? new string[0]
+                : query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+
+            List<GraphicsCatalogEntry> filtered = catalog.Entries
+                .Where(entry => MatchesQuery(entry, tokens)
+                    && MatchesKind(entry, kind)
+                    && (library == null || string.Equals(entry.Library, library, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            var kindCounts = new Dictionary<string, object>
+            {
+                { "symbol", 0 }, { "super_genie", 0 }, { "template", 0 }
+            };
+            foreach (GraphicsCatalogEntry entry in filtered)
+            {
+                if (kindCounts.ContainsKey(entry.Kind))
+                {
+                    kindCounts[entry.Kind] = (int)kindCounts[entry.Kind] + 1;
+                }
+            }
+
+            int totalCount = filtered.Count;
+            List<GraphicsCatalogEntry> page = filtered.Skip(offset).Take(limit).ToList();
+            var entryList = new List<object>();
+            foreach (GraphicsCatalogEntry entry in page)
+            {
+                entryList.Add(entry.ToDictionary(includePreview));
+            }
+
+            Dictionary<string, object> data = new Dictionary<string, object>
+            {
+                { "project_name", chain.Own.Name },
+                { "query", query },
+                { "kind", kind },
+                { "library", library },
+                { "include_preview", includePreview },
+                { "cached", cached },
+                { "entries", entryList },
+                { "total_count", totalCount },
+                { "truncated", offset + page.Count < totalCount },
+                { "limit", limit },
+                { "offset", offset },
+                { "kind_counts", kindCounts },
+                { "chain_projects", chain.Projects.Select(p => (object)p.Name).ToList() }
+            };
+            return ToolResult.Success(data, warnings);
+        }
+
+        private static bool MatchesQuery(GraphicsCatalogEntry entry, string[] tokens)
+        {
+            foreach (string token in tokens)
+            {
+                if (!ContainsIgnoreCase(entry.Name, token)
+                    && !ContainsIgnoreCase(entry.Library, token)
+                    && !ContainsIgnoreCase(entry.SourceProject, token))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool ContainsIgnoreCase(string value, string token)
+        {
+            return value != null && token != null
+                && value.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool MatchesKind(GraphicsCatalogEntry entry, string kind)
+        {
+            if (kind == null)
+            {
+                return true;
+            }
+
+            // Spike B lock: "genie" is the super_genie ∪ symbol superset.
+            if (string.Equals(kind, "genie", StringComparison.OrdinalIgnoreCase))
+            {
+                return string.Equals(entry.Kind, "super_genie", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(entry.Kind, "symbol", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return string.Equals(entry.Kind, kind, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string LibraryStemOf(string library)
+        {
+            string name = (library ?? string.Empty).Trim();
+            foreach (string extension in LibraryExtensions)
+            {
+                if (name.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+                {
+                    return name.Substring(0, name.Length - extension.Length);
+                }
+            }
+
+            return name;
+        }
+
+        private static string CatalogFingerprint(ChainResult chain)
+        {
+            var parts = new List<string>();
+            foreach (ChainProject project in chain.Projects)
+            {
+                string includePath = FindFileCaseInsensitive(project.Directory, IncludeDbfFileName);
+                string symbolPath = FindFileCaseInsensitive(project.Directory, SymbolDbfFileName);
+                var libraryStamps = new List<string>();
+                foreach (string extension in LibraryExtensions)
+                {
+                    foreach (string fileName in ScanLibraryFiles(project.Directory, extension))
+                    {
+                        libraryStamps.Add(fileName + "|" + FileStamp(Path.Combine(project.Directory, fileName)));
+                    }
+                }
+
+                libraryStamps.Sort(StringComparer.OrdinalIgnoreCase);
+                parts.Add(project.Name + "|" + (project.Directory ?? string.Empty)
+                    + "|" + FileStamp(includePath)
+                    + "|" + FileStamp(symbolPath)
+                    + "|" + string.Join(",", libraryStamps));
+            }
+
+            return string.Join(";", parts);
+        }
+
+        private GraphicsLibraryCatalog BuildCatalog(ChainResult chain, string fingerprint)
+        {
+            var warnings = new List<string>();
+            var entries = new List<GraphicsCatalogEntry>();
+            foreach (ChainProject project in chain.Projects)
+            {
+                var symbolKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string extension in LibraryExtensions)
+                {
+                    string kind = extension == ".ctt"
+                        ? "template"
+                        : extension == ".ctl" ? "symbol" : "super_genie";
+                    foreach (string fileName in ScanLibraryFiles(project.Directory, extension))
+                    {
+                        string stem = Path.GetFileNameWithoutExtension(fileName);
+                        string filePath = Path.Combine(project.Directory, fileName);
+                        foreach (CitectLibraryDirectoryEntry directoryEntry in CitectLibraryDirectoryReader.ReadDirectoryEntries(filePath))
+                        {
+                            entries.Add(new GraphicsCatalogEntry
+                            {
+                                Kind = kind,
+                                Name = directoryEntry.Name,
+                                Library = stem,
+                                LibraryFile = fileName,
+                                SourceProject = project.Name,
+                                SearchOrder = project.SearchOrder
+                            });
+                            if (kind == "symbol")
+                            {
+                                symbolKeys.Add(SymbolDedupeKey(project.Name, stem, directoryEntry.Name));
+                            }
+                        }
+                    }
+                }
+
+                LoadedSymbolTable symbols;
+                if (TryLoadSymbolRows(project, warnings, out symbols))
+                {
+                    foreach (SymbolRowInfo row in symbols.Rows)
+                    {
+                        string libraryStem = LibraryStemOf(row.Library);
+                        string key = SymbolDedupeKey(project.Name, libraryStem, row.SymbolName);
+                        if (symbolKeys.Contains(key))
+                        {
+                            continue;
+                        }
+
+                        symbolKeys.Add(key);
+                        entries.Add(new GraphicsCatalogEntry
+                        {
+                            Kind = "symbol",
+                            Name = row.SymbolName,
+                            Library = libraryStem,
+                            LibraryFile = FindLibraryFileForStem(project, libraryStem),
+                            SourceProject = project.Name,
+                            SearchOrder = project.SearchOrder,
+                            FromSymbolDbf = true,
+                            SymbolType = row.Type,
+                            SymbolProject = row.Project,
+                            SymbolName = row.SymbolName
+                        });
+                    }
+                }
+            }
+
+            return new GraphicsLibraryCatalog
+            {
+                ProjectName = chain.Own.Name,
+                Fingerprint = fingerprint,
+                Entries = entries,
+                ChainProjects = chain.Projects.Select(p => p.Name).ToList(),
+                Warnings = warnings
+            };
+        }
+
+        private static string SymbolDedupeKey(string sourceProject, string library, string symbolName)
+        {
+            return (sourceProject ?? string.Empty) + "|" + (library ?? string.Empty) + "|" + (symbolName ?? string.Empty);
+        }
+
+        private static string FindLibraryFileForStem(ChainProject project, string libraryStem)
+        {
+            if (string.IsNullOrWhiteSpace(libraryStem))
+            {
+                return null;
+            }
+
+            foreach (string extension in new[] { ".ctl", ".ctm", ".ctt" })
+            {
+                foreach (string fileName in ScanLibraryFiles(project.Directory, extension))
+                {
+                    if (string.Equals(Path.GetFileNameWithoutExtension(fileName), libraryStem.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return fileName;
+                    }
+                }
+            }
+
+            return null;
         }
 
         // ------------------------------------------------------------------

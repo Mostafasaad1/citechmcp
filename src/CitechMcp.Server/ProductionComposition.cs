@@ -30,6 +30,7 @@ namespace CitechMcp.Server
     /// bridge seam (the production adapter owns ini preflight/switch,
     /// the documented launch form, polling, and session ownership) and
     /// are deliberately NOT behind the Runtime Write Gate.
+    /// Ticket #39 adds <c>search_graphics_library</c> (49 → 50).
     /// </summary>
     internal static class ProductionComposition
     {
@@ -71,6 +72,7 @@ namespace CitechMcp.Server
             registry.Register(RestoreBackupTool.CreateDefinition());
             registry.Register(ListGraphicsPagesTool.CreateDefinition());
             registry.Register(ListGraphicsLibraryTool.CreateDefinition());
+            registry.Register(SearchGraphicsLibraryTool.CreateDefinition());
             registry.Register(InspectGenieTool.CreateDefinition());
             registry.Register(InspectGraphicsPageTool.CreateDefinition());
             registry.Register(CreateGraphicsPageTool.CreateDefinition());
