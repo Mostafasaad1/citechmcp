@@ -182,6 +182,62 @@ Graphics libraries / pages evidence (ticket #14; installed projects read-only)
   current name; PageClose closes. LibraryFirstObject(Project, Library,
   Type=3, Object) enumerates templates in a style.
 
+Alarm tables (full verbatim copies, ticket #20; installed projects read-only)
+-------------------------------------------------------------------------------
+- digalm.DBF (Example, now captured verbatim): 173988 bytes, 75 records,
+  0 deleted. SHA-256 A88D768DF62E67E4CA0D86F50FBABE1A2DE315C5D36A812DDD1F12DAF50BF077
+  (matches source). Header length 962, record length 2307, 0x1A EOF marker
+  present. Fields (all C): TAG 79, NAME 79, DESC 254, VAR_A 254, VAR_B 254,
+  CATEGORY 16, HELP 64, PRIV 16, AREA 16, COMMENT 254, SEQUENCE 16, DELAY 16,
+  CUSTOM1..8 64, CLUSTER 16, TAGGENLINK 32, PAGING 8, PAGINGGRP 80, EDITCODE 16,
+  LINKED 1, HISTORIAN 6, EQUIP 254, ITEM 63.
+- anaalm.DBF (Example, now captured verbatim): 124627 bytes, 56 records,
+  0 deleted. SHA-256 7ADAD8626BD108886FBC1C3955BB6290036384D7FBAE89D9F0258BDABD209489
+  (matches source). Header length 1314, record length 2202, 0x1A EOF marker
+  present. Fields (all C): TAG 79, NAME 79, VAR 254, SETPOINT 254, HIGHHIGH 11,
+  HIGH 11, LOW 11, LOWLOW 11, DEVIATION 10, RATE 10, DEADBAND 10, FORMAT 11,
+  CATEGORY 16, HELP 64, PRIV 16, AREA 16, COMMENT 254, SEQUENCE 16, HHDELAY 16,
+  HDELAY 16, LDELAY 16, LLDELAY 16, DEVDELAY 16, CUSTOM1..8 64, CLUSTER 16,
+  TAGGENLINK 32, PAGING 8, PAGINGGRP 80, EDITCODE 16, LINKED 1, HISTORIAN 6,
+  EQUIP 254, ITEM 63.
+- advalm.DBF (Example, now captured verbatim for read-only listing in
+  ticket #20; writes are a later ticket): 78945 bytes, 38 records, 0 deleted.
+  SHA-256 2FE7623389348C7C13203B55F9B2010861BC42C9150A18B3F3CBBF01D11619A8
+  (matches source). Header length 930, record length 2053, 0x1A EOF marker
+  present. Fields (all C): TAG 79, NAME 79, DESC 254, EXPR 254, CATEGORY 16,
+  HELP 64, PRIV 16, AREA 16, COMMENT 254, SEQUENCE 16, DELAY 16, CUSTOM1..8 64,
+  CLUSTER 16, PAGING 8, PAGINGGRP 80, EDITCODE 16, LINKED 1, TAGGENLINK 32,
+  HISTORIAN 6, EQUIP 254, ITEM 63.
+- category.DBF (Example, now captured verbatim): 11786 bytes, 6 records,
+  0 deleted. SHA-256 7087826BEA830E523DC237EE18C151FEF402D2CC59D3EEAA9423BB539722D2C7
+  (matches source). Header length 865, record length 1820, 0x1A EOF marker
+  present. Fields (all C): CATEGORY 16, ACKON_COL 16, ACKOFF_COL 16,
+  UNON_COL 16, UNOFF_COL 16, DIS_COL 16, ACTION 254, LOGDEVICE 16, DSPFMT 254,
+  MODE 16, SUMDSPFMT 254, SUMDEVICE 16, COMMENT 48, OFF_ACTION 254,
+  PRIORITY 16, LOG_ON 6, LOG_OFF 6, LOG_ACK 6, SHOW_ALM 6, SHOW_SUM 6,
+  ACK_ACTION 254, EDITCODE 8, LINKED 1, TAGGENLINK 32, SOEDSPFMT 254,
+  SOEFONT 16.
+- Alarm identity (frozen for ticket #20): TAG alone, project-wide across
+  subtypes, case-insensitive (caller casing stored); NAME is a separate
+  display field. Evidence (scanned from the captured rows above,
+  2026-12-12): digalm TAG 75/75 distinct ignoring case, NAME 63/75 distinct
+  (display duplicates allowed); anaalm TAG 56/56 distinct; advalm TAG 38/38;
+  no cross-table TAG duplicates among the three captured tables. Category
+  identity: CATEGORY alone, case-insensitive; the 6 Example values are
+  255, 0, 1, 2, 3, 4 (all distinct). Named digalm categories in Example
+  (_CAT_ALM 32 rows, _CAT_EVENT 29, _CAT_ACTION 2) do not occur as
+  CATEGORY rows in any installed User project's category.DBF scanned
+  2026-12-12 (Example and its Include chain included); the ticket #20
+  write contract nevertheless validates a non-empty alarm CATEGORY
+  against live category.DBF rows across the chain.
+- Digital VAR_A population: all 75 non-blank; 73 match a live variable.DBF
+  NAME in Example and 2 are dotted equipment-style references
+  (Example_Motor.FailStart / .FailStop); VAR_B is blank on all 75; DELAY is
+  blank on all 75. VAR_A/VAR_B plain identifiers ([A-Za-z_][A-Za-z0-9_]*)
+  are strictly validated against live Variable Tags across the chain;
+  any other non-empty shape (expressions, dotted or backslash-qualified
+  references) passes with a non-blocking unresolved_reference warning.
+
 Scrubbing notes
 ---------------
 - Topology DBF/NDX files: copied byte-for-byte, no scrubbing. Contents are vendor
@@ -191,6 +247,9 @@ Scrubbing notes
   Example tables (replacing the ticket #5 header-only slices), no scrubbing.
   eqtype.DBF (ticket #11): likewise a FULL byte-for-byte copy of the Example
   table, no scrubbing.
+  digalm.DBF / anaalm.DBF / advalm.DBF / category.DBF (ticket #20): likewise
+  FULL byte-for-byte copies, no scrubbing; contents are vendor demo alarm
+  configuration (demo tag names, Cluster1, AlarmDisk/SummaryDisk devices).
   pages.DBF / SYMBOL.DBF and the Standard.ctt / CICODE.CTL / internal.ctm /
   STANDARD.CTG samples (ticket #14): likewise FULL byte-for-byte copies, no
   scrubbing.

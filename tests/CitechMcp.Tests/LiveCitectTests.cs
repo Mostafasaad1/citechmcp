@@ -271,7 +271,8 @@ namespace CitechMcp.Tests
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
 
-            Assert.Equal(28, registry.Definitions.Count);
+            // 28 V1 tools plus the 5 additive V2 alarm tools (ticket #20).
+            Assert.Equal(33, registry.Definitions.Count);
             string[] names = registry.Definitions.Select(d => d.Name).ToArray();
             Assert.Contains("diagnose_environment", names);
             Assert.Contains("create_project", names);
@@ -288,6 +289,11 @@ namespace CitechMcp.Tests
             Assert.Contains("mutate_graphics_page", names);
             Assert.Contains("inspect_graphics_page", names);
             Assert.Contains("preview_graphics_page", names);
+            Assert.Contains("list_alarm_categories", names);
+            Assert.Contains("upsert_alarm_categories", names);
+            Assert.Contains("list_alarms", names);
+            Assert.Contains("bulk_upsert_alarms", names);
+            Assert.Contains("delete_alarms", names);
         }
 
         [Fact]

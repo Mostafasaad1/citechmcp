@@ -7,7 +7,9 @@ namespace CitechMcp.Core.Topology
     /// Domain tables addressable by the generic table tools. The eight
     /// <b>Topology</b> tables (Cluster, Computer, Board, Port, IO Device,
     /// Alarm/Trend/Report Server) are writable; Variable Tags, Equipment,
-    /// and IO Server (SCANNER — the compiler's IO-servers table, ensured by
+    /// the Alarm subtype tables (digalm/anaalm/advalm) and Alarm Categories
+    /// (category.DBF; V2 ticket #20, identities TAG/CATEGORY frozen from
+    /// the captured Example fixture), and IO Server (SCANNER — the compiler's IO-servers table, ensured by
     /// <c>provision_standalone_topology</c> since ticket #17 Phase P live
     /// W1037/E2100 evidence) are schema-only here (describe_table) and get
     /// specialized handling in their provisioning tools. Identity keys are
@@ -26,7 +28,11 @@ namespace CitechMcp.Core.Topology
         ReportServer,
         VariableTags,
         Equipment,
-        Scanner
+        Scanner,
+        DigitalAlarm,
+        AnalogAlarm,
+        AdvancedAlarm,
+        AlarmCategory
     }
 
     /// <summary>Static catalog entry for one <see cref="DomainTable"/>.</summary>
@@ -79,7 +85,11 @@ namespace CitechMcp.Core.Topology
             new DomainTableDefinition(DomainTable.ReportServer, "report_server", "repsrv", new[] { "NAME" }, true),
             new DomainTableDefinition(DomainTable.VariableTags, "variable_tags", "variable", new[] { "NAME" }, false),
             new DomainTableDefinition(DomainTable.Equipment, "equipment", "equip", new[] { "NAME" }, false),
-            new DomainTableDefinition(DomainTable.Scanner, "io_server", "scanner", new[] { "NAME" }, false)
+            new DomainTableDefinition(DomainTable.Scanner, "io_server", "scanner", new[] { "NAME" }, false),
+            new DomainTableDefinition(DomainTable.DigitalAlarm, "digital_alarm", "digalm", new[] { "TAG" }, false),
+            new DomainTableDefinition(DomainTable.AnalogAlarm, "analog_alarm", "anaalm", new[] { "TAG" }, false),
+            new DomainTableDefinition(DomainTable.AdvancedAlarm, "advanced_alarm", "advalm", new[] { "TAG" }, false),
+            new DomainTableDefinition(DomainTable.AlarmCategory, "alarm_category", "category", new[] { "CATEGORY" }, false)
         };
 
         private static readonly Dictionary<string, DomainTable> Aliases = BuildAliases();
@@ -156,6 +166,10 @@ namespace CitechMcp.Core.Topology
             Add(aliases, DomainTable.VariableTags, "variable_tags", "variabletag", "variable_tag", "variable", "variabletags", "tags", "tag");
             Add(aliases, DomainTable.Equipment, "equipment", "equip");
             Add(aliases, DomainTable.Scanner, "io_server", "ioserver", "io server", "scanner");
+            Add(aliases, DomainTable.DigitalAlarm, "digital_alarm", "digitalalarm", "digital alarm", "digalm");
+            Add(aliases, DomainTable.AnalogAlarm, "analog_alarm", "analogalarm", "analog alarm", "anaalm");
+            Add(aliases, DomainTable.AdvancedAlarm, "advanced_alarm", "advancedalarm", "advanced alarm", "advalm");
+            Add(aliases, DomainTable.AlarmCategory, "alarm_category", "alarmcategory", "alarm category", "category", "categories");
             foreach (DomainTableDefinition definition in Definitions)
             {
                 aliases[definition.DbfFileStem] = definition.Table;

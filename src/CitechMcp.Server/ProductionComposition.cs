@@ -8,7 +8,7 @@ namespace CitechMcp.Server
 {
     /// <summary>
     /// Shared production composition (ticket #17): the single place that
-    /// registers the 28 V1 tools and creates the production Graphics
+    /// registers the 28 V1 tools plus the V2 alarm tools (ticket #20) and creates the production Graphics
     /// Builder bridge / tool context. <see cref="Program"/> hosts the
     /// stdio transport over this composition; the opt-in
     /// <c>LiveCitect</c> test suite composes the identical production
@@ -37,6 +37,11 @@ namespace CitechMcp.Server
             registry.Register(QueryEquipmentTool.CreateDefinition());
             registry.Register(BulkUpsertEquipmentTool.CreateDefinition());
             registry.Register(DeleteEquipmentTool.CreateDefinition());
+            registry.Register(ListAlarmCategoriesTool.CreateDefinition());
+            registry.Register(UpsertAlarmCategoriesTool.CreateDefinition());
+            registry.Register(ListAlarmsTool.CreateDefinition());
+            registry.Register(BulkUpsertAlarmsTool.CreateDefinition());
+            registry.Register(DeleteAlarmsTool.CreateDefinition());
             registry.Register(PackProjectTool.CreateDefinition());
             registry.Register(CompileProjectTool.CreateDefinition());
             registry.Register(ListBackupsTool.CreateDefinition());
