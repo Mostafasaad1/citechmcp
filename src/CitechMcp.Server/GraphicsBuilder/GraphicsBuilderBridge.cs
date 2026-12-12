@@ -581,7 +581,29 @@ namespace CitechMcp.Server.GraphicsBuilder
             bool passed = failureText == null;
             if (passed)
             {
-                WaitForCompilerExit(_compileTimeout);
+                bool compilerCompleted = WaitForCompilerExit(
+                    _compileTimeout,
+                    delegate { return CompilerProcessRunning(); },
+                    delegate { return DateTime.UtcNow; },
+                    delegate { Thread.Sleep(250); },
+                    delegate { ThrowIfModalDialog(); });
+                if (!compilerCompleted)
+                {
+                    // Never report a compile result from a possibly-incomplete
+                    // Errlog.dbf: CtCmp32 outlived the wait budget (live Phase O
+                    // evidence). Surface an honest timeout instead of a
+                    // false success read from stale/empty diagnostics.
+                    throw new ToolException(
+                        ToolErrorCode.InternalError,
+                        "Timed out waiting for CtCmp32 to finish compiling Project '" + projectName
+                            + "'; compile may still be running in Graphics Builder. Errlog.dbf was not read.",
+                        new Dictionary<string, object>
+                        {
+                            { "operation", "ProjectCompile" },
+                            { "reason", "compiler_wait_timeout" },
+                            { "timeout_seconds", (int)_compileTimeout.TotalSeconds }
+                        });
+                }
             }
 
             string raw;
@@ -607,50 +629,71 @@ namespace CitechMcp.Server.GraphicsBuilder
             };
         }
 
-        private void WaitForCompilerExit(TimeSpan timeout)
+        private static bool CompilerProcessRunning()
         {
-            DateTime started = DateTime.UtcNow;
+            Process[] compilers = null;
+            try
+            {
+                compilers = Process.GetProcessesByName("CtCmp32");
+                return compilers.Length > 0;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                if (compilers != null)
+                {
+                    foreach (Process p in compilers)
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Waits for the asynchronous CtCmp32 compiler process to exit,
+        /// granting a short appearance grace window (it spawns after
+        /// ProjectCompile dispatch). Returns false only when a seen compiler
+        /// is still running at the deadline — callers must not read
+        /// Errlog.dbf in that case. Internal/static for unit testing with
+        /// injected clock/probe delegates.
+        /// </summary>
+        internal static bool WaitForCompilerExit(
+            TimeSpan timeout,
+            Func<bool> compilerRunning,
+            Func<DateTime> utcNow,
+            Action sleepBriefly,
+            Action checkModal)
+        {
+            DateTime started = utcNow();
             DateTime deadline = started.Add(timeout);
             bool seenCompiler = false;
-            while (DateTime.UtcNow < deadline)
+            while (utcNow() < deadline)
             {
-                Process[] compilers = null;
-                try
+                if (!compilerRunning())
                 {
-                    compilers = Process.GetProcessesByName("CtCmp32");
-                    if (compilers.Length == 0)
+                    if (seenCompiler || utcNow().Subtract(started) > TimeSpan.FromSeconds(2))
                     {
-                        // CtCmp32 is spawned asynchronously by ProjectCompile;
-                        // give it a short grace window to appear before
-                        // concluding there is nothing to wait for.
-                        if (seenCompiler || DateTime.UtcNow.Subtract(started) > TimeSpan.FromSeconds(2))
-                        {
-                            return;
-                        }
-                    }
-                    else
-                    {
-                        seenCompiler = true;
+                        return true;
                     }
                 }
-                catch (Exception)
+                else
                 {
-                    return;
-                }
-                finally
-                {
-                    if (compilers != null)
-                    {
-                        foreach (Process p in compilers)
-                        {
-                            try { p.Dispose(); } catch { }
-                        }
-                    }
+                    seenCompiler = true;
                 }
 
-                ThrowIfModalDialog();
-                Thread.Sleep(250);
+                if (checkModal != null)
+                {
+                    checkModal();
+                }
+
+                sleepBriefly();
             }
+
+            return !seenCompiler;
         }
 
         public void PackProject(string projectName)

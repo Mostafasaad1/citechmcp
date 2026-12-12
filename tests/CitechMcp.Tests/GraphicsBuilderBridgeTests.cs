@@ -43,6 +43,51 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void CompilerWait_NeverSeen_CompletesAfterGraceWindow()
+        {
+            DateTime now = new DateTime(2026, 12, 12, 0, 0, 0, DateTimeKind.Utc);
+            bool completed = GraphicsBuilderBridge.WaitForCompilerExit(
+                TimeSpan.FromSeconds(30),
+                delegate { return false; },
+                delegate { return now; },
+                delegate { now = now.AddMilliseconds(500); },
+                delegate { });
+
+            Assert.True(completed);
+            Assert.True(now.Subtract(new DateTime(2026, 12, 12, 0, 0, 0, DateTimeKind.Utc)) > TimeSpan.FromSeconds(2));
+        }
+
+        [Fact]
+        public void CompilerWait_SeenThenExits_Completes()
+        {
+            DateTime now = new DateTime(2026, 12, 12, 0, 0, 0, DateTimeKind.Utc);
+            int polls = 0;
+            bool completed = GraphicsBuilderBridge.WaitForCompilerExit(
+                TimeSpan.FromSeconds(30),
+                delegate { polls++; return polls <= 2; },
+                delegate { return now; },
+                delegate { now = now.AddMilliseconds(250); },
+                delegate { });
+
+            Assert.True(completed);
+            Assert.True(polls >= 3);
+        }
+
+        [Fact]
+        public void CompilerWait_SeenNeverExits_TimesOutIncomplete()
+        {
+            DateTime now = new DateTime(2026, 12, 12, 0, 0, 0, DateTimeKind.Utc);
+            bool completed = GraphicsBuilderBridge.WaitForCompilerExit(
+                TimeSpan.FromSeconds(3),
+                delegate { return true; },
+                delegate { return now; },
+                delegate { now = now.AddMilliseconds(500); },
+                delegate { });
+
+            Assert.False(completed);
+        }
+
+        [Fact]
         public void AttachSucceedsWhenSelectedProjectMatches()
         {
             _invoker.OnReturns("ProjectSelected", "qq");

@@ -445,77 +445,32 @@ namespace CitechMcp.Tests
         {
             LiveGuard.EnsureLive();
 
-            // Phase H Part 2 hunt (registered context): fresh V2
-            // fixture session enumerates type-1 objects across source
-            // project libraries; result steers G3 library copying and
-            // preferred probing. Session disposed before the matrix.
-            string huntGenie = null;
-            string huntLibrary = null;
-            string huntSourceProject = null;
-            {
-                var hunt = new LiveFixture(_output, RegistryVariant.VerbatimPlaceholderV2);
-                try
-                {
-                    hunt.RunDbfSideSequence();
-                    hunt.AttemptStudioVariant();
-                    Tuple<string, string, string> found = hunt.HuntType1Genies();
-                    if (found != null)
-                    {
-                        huntSourceProject = found.Item1;
-                        huntLibrary = found.Item2;
-                        huntGenie = found.Item3;
-                        _output.WriteLine(
-                            "Type-1 hunt found: project=" + found.Item1 + " library=" + found.Item2
-                            + " genie=" + found.Item3 + ".");
-                    }
-                    else
-                    {
-                        _output.WriteLine(
-                            "Type-1 hunt exhausted: no type-1 Genie in enumerated install libraries — "
-                            + "symbol fallback lane (genie placement live-unproven).");
-                    }
-                }
-                finally
-                {
-                    hunt.Dispose();
-                }
-            }
-
-            // Phase I registry variants: G4 (G3 minimal + registered
-            // Example/Tab_Style_Include/Library_Controls), G4b (G4 minus
-            // the Tab_Style_Include row), then G3 (Phase G proven
-            // selection) as fallback. A variant wins only if Studio
-            // accepts it AND its bind-only poll verifies
-            // ProjectSelected == Live17Proj. Rejected fixtures are
-            // disposed between variants (closes only their launched,
+            // Phase O restructure: the Phase H hunt session and the
+            // G4/G4b/G3 variant matrix are superseded. Smoke coordinates
+            // are encoded from Phase I evidence (Example/BOILER/Smoke,
+            // probed via the source seam in the post-Example stage
+            // below), and clean-compile success is proven FIRST in the
+            // G3 Tab-only chain (no Example) before Example artifacts
+            // (E2021/E2078) enter the diagnostic baseline. Up to two
+            // G3 attempts (Builder spawn timing is nondeterministic;
+            // rejected fixtures are disposed, closing only their own
             // ini-verified PIDs).
+
             string matrix = string.Empty;
             LiveFixture acceptedFixture = null;
-            foreach (RegistryVariant variant in new[]
-            {
-                RegistryVariant.RegisteredExampleTabG4,
-                RegistryVariant.RegisteredExampleOnlyG4b,
-                RegistryVariant.MinimalAlignedG3
-            })
+            for (int attemptNo = 1; attemptNo <= 2 && acceptedFixture == null; attemptNo++)
             {
                 LiveFixture attempt = null;
                 try
                 {
-                    attempt = new LiveFixture(_output, variant);
+                    attempt = new LiveFixture(_output, RegistryVariant.MinimalAlignedG3);
                     attempt.RunDbfSideSequence();
-                    if (huntGenie != null)
-                    {
-                        attempt.HuntStem = huntLibrary;
-                        attempt.HuntSourceProject = huntSourceProject;
-                        attempt.PreferredGenieName = huntGenie;
-                        attempt.PreferredLibraryHint = huntLibrary;
-                    }
 
                     bool accepted = attempt.AttemptStudioVariant();
                     bool selected = attempt.LastAttemptVerified;
-                    matrix += "--- " + attempt.VariantOutcomeSummary + Environment.NewLine;
+                    matrix += "--- attempt " + attemptNo + ": " + attempt.VariantOutcomeSummary + Environment.NewLine;
                     _output.WriteLine(
-                        "Variant " + variant + " accepted=" + accepted + " selectedVerified=" + selected + ".");
+                        "G3 attempt " + attemptNo + " accepted=" + accepted + " selectedVerified=" + selected + ".");
                     if (accepted && selected)
                     {
                         acceptedFixture = attempt;
@@ -538,7 +493,7 @@ namespace CitechMcp.Tests
 
             Assert.True(
                 acceptedFixture != null,
-                "No Phase I registry variant yielded ProjectSelected == '" + ProjectName + "'. Matrix:\n" + matrix);
+                "G3 session did not verify ProjectSelected == '" + ProjectName + "'. Attempts:\n" + matrix);
             _fixture = acceptedFixture;
 
             // Experiment 2: paired Builder launch on the accepted
@@ -565,35 +520,18 @@ namespace CitechMcp.Tests
             string genieLibraryHint = _fixture.PickGenieLibrary(library);
             _output.WriteLine("Live template style='" + templateStyle + "', genie library hint='" + genieLibraryHint + "'.");
 
-            // --- Genie discovery + probing (FirstPropertyEx route) ---
-            // Phase D bind-not-spawn proof: Builder PID identity must
-            // be identical before the first bridge-attached tool call
+            // Phase O: Genie discovery/probing deferred to the
+            // post-Example stage (Smoke via source seam, encoded
+            // coordinates). The G3 stage places a Symbol only.
+            // Phase D bind-not-spawn proof retained: Builder PID
+            // identity must be identical before the first
+            // bridge-attached tool call (create_graphics_page below)
             // and after it (bridge binds the verified instance).
             List<int> builderPidsBeforeFirstTool = _fixture.CurrentBuilderPids();
-            GenieChoice genie = _fixture.DiscoverGenie(genieLibraryHint, _fixture.AllGenieLibraryStems(library));
-            Assert.Equal(
-                builderPidsBeforeFirstTool,
-                _fixture.CurrentBuilderPids());
-            bool useGenie = genie != null;
-            if (useGenie)
-            {
-                _output.WriteLine(
-                    "Live Genie chosen: '" + genie.Name + "' in library '" + genie.Library
-                    + "' (source '" + genie.SourceProject + "'), parameters: "
-                    + string.Join(", ", genie.ParameterNames.ToArray()) + ".");
-
-                // Cache-on-restart check (ticket #14 deferral): same-context
-                // repeat is served from the memory cache; a fresh context
-                // (CitechMCP restart) re-probes. Builder-restart
-                // invalidation is a documented limitation — see comment in
-                // AssertCacheBehaviour.
-                _fixture.AssertCacheBehaviour(genie);
-            }
-            else
-            {
-                _output.WriteLine(
-                    "Genie placement live-unproven (discovery exhausted) — running place_symbol fallback lane.");
-            }
+            _output.WriteLine(
+                "Phase O G3 stage: Genie discovery deferred to post-Example stage; "
+                + "Builder PIDs before first tool: ["
+                + string.Join(", ", builderPidsBeforeFirstTool.Select(p => p.ToString()).ToArray()) + "].");
 
             // --- Production explicit-template create test (Phase K Step 1) ---
             ToolResult explicitCreate = _fixture.Call("create_graphics_page", Args(
@@ -648,6 +586,8 @@ namespace CitechMcp.Tests
 
             } // end tool-create fallback (diagnostic combo did not persist)
 
+            Assert.Equal(builderPidsBeforeFirstTool, _fixture.CurrentBuilderPids());
+
             // --- Primitive mapping (Phase K Step 1, disposable pages) ---
             // Phase M-revised (ADR 0010): Check B above proved the bridge
             // suppressed OptionDisplayPropertiesOnNew at attach, so raw
@@ -672,49 +612,11 @@ namespace CitechMcp.Tests
 
             _output.WriteLine("Primitive mapping (patched): all six types silent.");
 
-            // Phase J PlaceEx diagnosis on the just-created page
-            // (diagnostic placements discarded via PageClose).
-            if (useGenie && _fixture.DiagnosePlaceExCoordinates(genie))
-            {
-                _output.WriteLine(
-                    "PlaceEx winner: project='" + _fixture.PlaceWinnerProject + "' library='"
-                    + _fixture.PlaceWinnerLibrary + "' genieOrSymbol=" + _fixture.PlaceWinnerGenieOrSymbol + ".");
-                genie.LibraryProjectName = _fixture.PlaceWinnerProject;
-                genie.Library = _fixture.PlaceWinnerLibrary;
-            }
-            else if (useGenie)
-            {
-                _output.WriteLine("PlaceEx diagnostics: no combo placed; tool mutate will record its own failure.");
-            }
-
-            // --- Mutate: place Genie (or Symbol fallback) + rectangle +
-            // ellipse, then set_properties on the rectangle and delete
-            // the ellipse ---
-            Dictionary<string, object> firstPlacementOp;
-            if (useGenie)
-            {
-                var substitutions = new Dictionary<string, object>();
-                foreach (KeyValuePair<string, string> pair in genie.Substitutions)
-                {
-                    substitutions[pair.Key] = pair.Value;
-                }
-
-                // Phase I: place via the probed source-project coordinates
-                // (genie.LibraryProjectName is set by probe resolution).
-                firstPlacementOp = Op(
-                    "kind", "place_genie", "library_name", genie.Library, "genie_name", genie.Name,
-                    "x", 120, "y", 120, "substitutions", substitutions);
-                if (!string.IsNullOrEmpty(genie.LibraryProjectName))
-                {
-                    firstPlacementOp["library_project_name"] = genie.LibraryProjectName;
-                }
-            }
-            else
-            {
-                firstPlacementOp = Op(
-                    "kind", "place_symbol", "library_name", "tab_base", "symbol_name", "page_footer",
-                    "x", 120, "y", 120);
-            }
+            // Phase O G3 stage: Symbol placement only (Smoke Genie is
+            // probed/placed cross-project in the post-Example stage).
+            Dictionary<string, object> firstPlacementOp = Op(
+                "kind", "place_symbol", "library_name", "tab_base", "symbol_name", "page_footer",
+                "x", 120, "y", 120);
 
             // Success batch (Phase M-revised): placed object + ALL SIX
             // primitive types. Button/line_pipe/ellipse/rectangle are
@@ -733,7 +635,7 @@ namespace CitechMcp.Tests
             Dictionary<string, object> batch1Data = _fixture.RequireBuilderOk(batch1, "mutate_graphics_page(place)");
             List<Dictionary<string, object>> applied1 = Rows(batch1Data["applied"]);
             Assert.Equal(batch1Ops.Count, applied1.Count);
-            int genieAn = Convert.ToInt32(applied1[0]["an"]);
+            int placedObjectAn = Convert.ToInt32(applied1[0]["an"]);
             var primitiveAns = applied1.Skip(1).Select(row => Convert.ToInt32(row["an"])).ToList();
             Assert.Equal(allPrimitiveTypes.Length, primitiveAns.Count);
             // Ops order: text, number_display, button, line_pipe, ellipse, rectangle.
@@ -745,7 +647,7 @@ namespace CitechMcp.Tests
             int deleteTargetAn = primitiveAns[Array.IndexOf(allPrimitiveTypes, "ellipse")];
 
             _output.WriteLine(
-                "Live placements: placed-object AN=" + genieAn
+                "Live placements: placed-object AN=" + placedObjectAn
                 + ", primitives [" + string.Join(", ", allPrimitiveTypes) + "] ANs=["
                 + string.Join(", ", primitiveAns.Select(an => an.ToString()).ToArray()) + "].");
 
@@ -795,9 +697,8 @@ namespace CitechMcp.Tests
             _output.WriteLine(
                 "Live page objects: " + string.Join(", ",
                     objects.Select(o => "AN " + o["an"] + " (" + Convert.ToString(o["object_type"]) + ")").ToArray())
-                + "; probed Genie parameters: "
-                + (useGenie ? string.Join(", ", genie.ParameterNames.ToArray()) : "(symbol fallback — no Genie parameters)") + ".");
-            Assert.Contains(genieAn, presentAns);
+                + "; G3 stage: Symbol placement (Smoke Genie probed/placed post-Example).");
+            Assert.Contains(placedObjectAn, presentAns);
             Assert.Contains(setPropsTargetAn, presentAns);
             // Every placed primitive except the deleted ellipse must be
             // inspect-visible; the deleted ellipse must be absent.
@@ -850,9 +751,15 @@ namespace CitechMcp.Tests
                 "Live native pack: operation_id=" + Convert.ToString(packData["operation_id"])
                 + ", removed_records=" + removedRecords
                 + ", removed_indexes=" + Convert.ToInt32(packData["removed_indexes"])
+                + ", indexes_rebuilt=[" + string.Join(", ",
+                    ((List<object>)packData["indexes_rebuilt"]).Select(Convert.ToString).ToArray()) + "]"
+                + ", warnings=[" + string.Join(" ;; ", packResult.Warnings.ToArray()) + "]"
                 + ", packed_files=" + ((List<object>)packData["packed_files"]).Count
                 + ", backups=" + ((List<object>)packData["backups"]).Count + ".");
             Assert.True(removedRecords >= 1, "Native pack must remove at least the deleted tag row.");
+            Assert.True(_fixture.HasVariableNdx(),
+                "VARIABLE.NDX must exist after pack (ADR 0011 ReIndex rebuild). Inventory: "
+                + _fixture.DescribeProjectNdxInventory());
             RawTagCount afterPack = _fixture.RawTagCounts(DeletedTag);
             Assert.Equal(0, afterPack.Total);
             Assert.Equal(0, afterPack.Deleted);
@@ -885,34 +792,22 @@ namespace CitechMcp.Tests
             _output.WriteLine("NDX inventory after clean compile #1: " + _fixture.DescribeProjectNdxInventory() + ".");
 
             // Phase M F4019 evidence (runs 5-8): Core writes delete stale
-            // .ndx files (ADR 0003), so VARIABLE.NDX is absent before any
-            // compile. Run 8 proved CtCmp32 does NOT rebuild it on compile
-            // #1/#2 and Studio does not rebuild it on open (even after
-            // acknowledging "Unable to Refresh Tags"); the compiler stops
-            // at F4019 FATAL. That state pre-dates the native-pack patch
-            // (pack-independent) and was hidden by the old bridge's S_OK.
-            //
-            // Expectations are precondition-driven, not bent to pass:
-            // - VARIABLE.NDX absent => assert the Errlog lane surfaces
-            //   F4019 structured diagnostics with success=false (the lane
-            //   working correctly), log CLEAN-SUCCESS-BLOCKED, and assert
-            //   compile #2 identically blocked (no vendor rebuild).
-            // - VARIABLE.NDX present => assert clean success.
-            // A diagnostic compile #2 runs whenever #1 failed.
+            // Phase O stage b precondition: VARIABLE.NDX present (pack
+            // rebuilt it, ADR 0011) — compiler must reach validation
+            // instead of stopping at the Phase M F4019 index fatal.
             bool variableNdxPresent = _fixture.HasVariableNdx();
             _output.WriteLine(
                 "Clean compile precondition: VARIABLE.NDX present=" + variableNdxPresent + ".");
 
-            // Phase N (ADR 0011): pack above rebuilt missing indexes via
-            // vendor ReIndex, so the compiler must no longer stop at
-            // F4019 (missing index) or F4002 (missing chain file).
-            // Phase M runs proved those were the only blockers in the G3
-            // chain (W1037 warning only => success=true); the G4 chain
-            // additionally reports pre-existing fixture-chain artifacts
-            // (E2021 duplicates, E2078 Example cluster) unrelated to
-            // indexes. Assertions: VARIABLE.NDX present, Errlog mtime
-            // advanced, NO F4019/F4002 rows, success consistent with
-            // blocking-severity presence. Full set = induced baseline.
+            // Phase O stage b (ADR 0011): in the G3 Tab-only chain (no
+            // Example yet) clean compile MUST now succeed: pack rebuilt
+            // the missing indexes, so no F4019/F4002 rows, zero blocking
+            // diagnostics (warnings such as W1037 allowed), success=true.
+            // The success verdict is captured here and asserted at test
+            // END (after stage c) so a blocked clean lane still yields
+            // induced-delta evidence instead of aborting the sequence —
+            // the assertion itself is NOT weakened (Phase O task): any
+            // blocking Tab-chain artifacts fail the test with codes.
             Assert.True(variableNdxPresent,
                 "VARIABLE.NDX must have been rebuilt by pack (ADR 0011) before clean compile. Inventory: "
                 + _fixture.DescribeProjectNdxInventory());
@@ -920,35 +815,100 @@ namespace CitechMcp.Tests
             Assert.DoesNotContain(cleanDiagnostics, row =>
                 string.Equals(CodeOf(row), "F4019", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(CodeOf(row), "F4002", StringComparison.OrdinalIgnoreCase));
-            bool cleanAnyBlocking = cleanDiagnostics.Any(HasBlockingSeverity);
-            Assert.Equal(!cleanAnyBlocking, (bool)compileOkData["success"]);
-            if ((bool)compileOkData["success"])
+            bool g3CleanSuccess = (bool)compileOkData["success"]
+                && !cleanDiagnostics.Any(HasBlockingSeverity);
+            string g3CleanCodes = string.Join(", ",
+                cleanDiagnostics.Select(CodeOf).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+            _output.WriteLine(
+                "Live G3 clean compile: success=" + (bool)compileOkData["success"]
+                + ", diagnostics=" + cleanDiagnostics.Count
+                + ", verdictSuccess=" + g3CleanSuccess
+                + ", codes=[" + g3CleanCodes + "]: " + DescribeDiagnosticRows(cleanDiagnostics) + ".");
+
+            // --- Stage c (Phase O): append Example, probe + place
+            // Smoke, fresh baseline compile, then induced delta ---
+            // Close this session's launches (verified), append the
+            // Example registration (temp MASTER row + library-level
+            // folder + own INCLUDE row, Phase I shape), relaunch, probe
+            // Smoke via the source seam, place it cross-project on the
+            // existing page, inspect, then take a FRESH baseline compile
+            // (success may be false from G4 chain artifacts E2021/E2078 —
+            // that diagnostic set is the baseline; no success asserted).
+            _fixture.CloseLaunchedSessionForPack();
+            _fixture.AppendExampleRegistration();
+            _fixture.RelaunchStudioFirstSession();
+            _output.WriteLine("NDX inventory after stage-c relaunch: " + _fixture.DescribeProjectNdxInventory() + ".");
+
+            GenieSchema smokeSchema = _fixture.ProbeSmokeViaSeam();
+            Assert.True(smokeSchema != null,
+                "Smoke probe via source seam must succeed in post-Example context (Example/BOILER/Smoke, Phase I).");
+            var smokeSubstitutions = new Dictionary<string, object>();
+            foreach (GenieParameter parameter in smokeSchema.Parameters)
             {
-                _output.WriteLine("Live clean compile: success=true (no blocking diagnostics).");
-            }
-            else
-            {
-                _output.WriteLine(
-                    "CLEAN-COMPILE-CHAIN-ARTIFACTS: indexes rebuilt (no F4019/F4002) but blocking "
-                    + "diagnostics remain from the fixture include chain (codes: "
-                    + string.Join(", ", cleanDiagnostics.Select(CodeOf).Distinct(StringComparer.OrdinalIgnoreCase).ToArray())
-                    + "). See diagnostics excerpt above.");
+                if (parameter == null || string.IsNullOrWhiteSpace(parameter.Name))
+                {
+                    continue;
+                }
+
+                // "Tag" is the standard placement field (Phase I); every
+                // other parameter takes its probed default (or KeptTag).
+                if (string.Equals(parameter.Name.Trim(), "Tag", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                smokeSubstitutions[parameter.Name] = string.IsNullOrWhiteSpace(parameter.DefaultValue)
+                    ? KeptTag
+                    : parameter.DefaultValue;
             }
 
-            var cleanBaselineKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (object row in cleanDiagnostics)
+            _output.WriteLine(
+                "Stage-c Smoke probed: parameters=["
+                + string.Join(", ", smokeSchema.Parameters.Select(p => p.Name).ToArray())
+                + "], substitutions=[" + string.Join(", ", smokeSubstitutions.Keys.ToArray()) + "].");
+
+            ToolResult placeSmoke = _fixture.Call("mutate_graphics_page", Args(
+                "project_name", ProjectName,
+                "page_name", PageName,
+                "operations", new List<object>
+                {
+                    Op("kind", "place_genie", "library_name", "BOILER",
+                        "library_project_name", "Example", "genie_name", "Smoke",
+                        "x", 120, "y", 120, "substitutions", smokeSubstitutions)
+                }));
+            Dictionary<string, object> smokeData = _fixture.RequireBuilderOk(placeSmoke, "mutate_graphics_page(place Smoke)");
+            int smokeAn = Convert.ToInt32(Rows(smokeData["applied"])[0]["an"]);
+            _output.WriteLine("Live Smoke placement (post-Example): AN=" + smokeAn + ".");
+
+            ToolResult inspectStageC = _fixture.Call("inspect_graphics_page", Args(
+                "project_name", ProjectName, "page_name", PageName));
+            Dictionary<string, object> inspectStageCData = _fixture.RequireBuilderOk(inspectStageC, "inspect_graphics_page(stage-c)");
+            List<int> presentAnsStageC = Rows(inspectStageCData["objects"]).Select(o => Convert.ToInt32(o["an"])).ToList();
+            Assert.Contains(smokeAn, presentAnsStageC);
+
+            DateTime? baselineErrlogBefore = _fixture.ErrlogLastWriteUtc();
+            ToolResult baselineCompile = _fixture.Call("compile_project", Args(
+                "project_name", ProjectName, "pack_first", false));
+            Dictionary<string, object> baselineData = _fixture.RequireBuilderOk(baselineCompile, "compile_project(stage-c baseline)");
+            DateTime? baselineErrlogAfter = _fixture.ErrlogLastWriteUtc();
+            List<object> baselineDiagnostics = Assert.IsType<List<object>>(baselineData["diagnostics"]);
+            _output.WriteLine(
+                "Stage-c baseline compile: success=" + (bool)baselineData["success"]
+                + ", diagnostics=" + baselineDiagnostics.Count
+                + ", codes=[" + string.Join(", ", baselineDiagnostics.Select(CodeOf).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()) + "]"
+                + ": " + DescribeDiagnosticRows(baselineDiagnostics) + ".");
+            AssertMtimeAdvanced(baselineErrlogBefore, baselineErrlogAfter, "stage-c baseline compile");
+            var stageCBaselineKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (object row in baselineDiagnostics)
             {
-                cleanBaselineKeys.Add(DiagnosticKeyOf(row));
+                stageCBaselineKeys.Add(DiagnosticKeyOf(row));
             }
 
-            // --- Induced compile error -> structured diagnostics ---
-            // Phase N (ADR 0011): SAME relaunched session. Baseline =
-            // clean-compile diagnostics captured above (indexes rebuilt
-            // by pack). Append the bad UNIT/TYPE rows raw via the Core
-            // engine into THIS temp project WITHOUT deleting the rebuilt
-            // VARIABLE.NDX, compile again, and require NEW diagnostics
-            // referencing the induced rows (set comparison vs baseline —
-            // baseline-only failure proves nothing; Phase M run-10 guard).
+            // Induced delta: append bad rows raw (keep rebuilt
+            // VARIABLE.NDX), compile again, require NEW diagnostics
+            // vs the post-Example baseline carrying an induced token
+            // (Phase O fix 1: E2015 "Bad raw data type" {INVALIDTYPE99}
+            // is the observed live signal for the bad-TYPE row).
             _fixture.AppendBadTagRowViaEngine(removeVariableNdx: false);
             _output.WriteLine("NDX inventory after induced append: " + _fixture.DescribeProjectNdxInventory() + ".");
             DateTime? inducedErrlogBefore = _fixture.ErrlogLastWriteUtc();
@@ -958,79 +918,46 @@ namespace CitechMcp.Tests
             DateTime? inducedErrlogAfter = _fixture.ErrlogLastWriteUtc();
             List<object> inducedDiagnostics = Assert.IsType<List<object>>(compileBadData["diagnostics"]);
             List<object> newDiagnostics = inducedDiagnostics
-                .Where(row => !cleanBaselineKeys.Contains(DiagnosticKeyOf(row)))
+                .Where(row => !stageCBaselineKeys.Contains(DiagnosticKeyOf(row)))
                 .ToList();
             _output.WriteLine(
-                "Live induced compile (UNIT row, same session): success=" + (bool)compileBadData["success"]
+                "Live induced compile (UNIT row, post-Example baseline): success=" + (bool)compileBadData["success"]
                 + ", diagnostics=" + inducedDiagnostics.Count + ", newVsBaseline=" + newDiagnostics.Count
                 + ", errlogMtime " + FormatMtime(inducedErrlogBefore) + " -> " + FormatMtime(inducedErrlogAfter) + "."
                 + " new_rows: " + DescribeDiagnosticRows(newDiagnostics) + ".");
             AssertMtimeAdvanced(inducedErrlogBefore, inducedErrlogAfter, "induced-unit-row compile");
 
+            // Phase O fix 1: observed live signal for the induced rows is
+            // E2015 "Bad raw data type" with context {INVALIDTYPE99} —
+            // the compiler does not echo the unit/tag names there. Any
+            // token counts, still gated on new-vs-baseline membership.
+            string[] inducedTokens = { BadUnitName, BadTagName, "Live17BadType", "INVALIDTYPE99", "E2015", "Bad raw data type" };
             bool inducedReference = newDiagnostics.Any(row =>
             {
                 var dict = row as Dictionary<string, object>;
                 string text = dict == null
                     ? Convert.ToString(row)
                     : string.Join("|", dict.Values.Select(Convert.ToString).ToArray());
-                return text.Contains(BadUnitName) || text.Contains(BadTagName) || text.Contains("Live17BadType");
+                return inducedTokens.Any(token => text.Contains(token));
             });
             Assert.False((bool)compileBadData["success"],
-                "Induced compile must fail. Baseline: " + DescribeDiagnosticRows(cleanDiagnostics)
+                "Induced compile must fail. Baseline: " + DescribeDiagnosticRows(baselineDiagnostics)
                 + ". Induced: " + DescribeDiagnosticRows(inducedDiagnostics) + ".");
             Assert.True(inducedReference,
-                "Induced compile must add NEW diagnostics referencing the induced rows "
-                + "('" + BadUnitName + "', '" + BadTagName + "', 'Live17BadType'). "
+                "Induced compile must add NEW diagnostics carrying an induced token "
+                + "(" + string.Join(", ", inducedTokens) + "). "
                 + "New rows: " + DescribeDiagnosticRows(newDiagnostics)
                 + ". All induced: " + DescribeDiagnosticRows(inducedDiagnostics) + ".");
-            _output.WriteLine("Induced compile rejected by class: bad-unit-row (new diagnostics vs clean baseline).");
+            _output.WriteLine("Induced compile rejected by class: bad-unit-row (E2015 delta vs post-Example baseline).");
+
+            // Phase O deferred verdict (see stage-b note): G3 clean
+            // success is asserted only after stage-c evidence is captured.
+            Assert.True(g3CleanSuccess,
+                "G3 clean compile must succeed (Tab-only chain, indexes rebuilt, zero blocking). "
+                + "Codes: " + g3CleanCodes + ". Diagnostics: " + DescribeDiagnosticRows(cleanDiagnostics)
+                + ". Raw: " + cleanRaw);
         }
 
-        /// <summary>True when a compile data payload reports failure with structured diagnostics.</summary>
-        private bool CompileRejected(Dictionary<string, object> compileData)
-        {
-            List<object> diagnostics = Assert.IsType<List<object>>(compileData["diagnostics"]);
-            string raw = Convert.ToString(compileData["raw_text"]) ?? string.Empty;
-            _output.WriteLine(
-                "Compile outcome: success=" + (bool)compileData["success"]
-                + ", diagnostics=" + diagnostics.Count
-                + ", rawLen=" + raw.Length
-                + ", diagnostics_excerpt: " + DescribeDiagnosticRows(diagnostics)
-                + ", raw_head='" + Head(raw, 400) + "'.");
-            return !(bool)compileData["success"] && diagnostics.Count > 0;
-        }
-
-        /// <summary>
-        /// True when a compile failed AND its diagnostics/raw text
-        /// reference the induced bad row (tag/unit/bad-type) or carry an
-        /// E/F code or ERROR/FATAL severity (ADR 0010 Errlog merge).
-        /// </summary>
-        private bool CompileRejectedWithInducedReference(Dictionary<string, object> compileData, string label)
-        {
-            if (!CompileRejected(compileData))
-            {
-                return false;
-            }
-
-            List<object> diagnostics = Assert.IsType<List<object>>(compileData["diagnostics"]);
-            string raw = Convert.ToString(compileData["raw_text"]) ?? string.Empty;
-            string diagnosticsText = DescribeDiagnosticRows(diagnostics);
-            // Phase M honesty guard: F4019 "File not indexed" is the
-            // pre-existing missing-.ndx state (ADR 0003 writes), NOT
-            // induced-row evidence — a lone F4019 must not count.
-            bool hasInducedText =
-                raw.Contains(BadUnitName) || raw.Contains(BadTagName) || raw.Contains("Live17BadType")
-                || diagnosticsText.Contains(BadUnitName) || diagnosticsText.Contains(BadTagName)
-                || diagnosticsText.Contains("Live17BadType");
-            bool hasOtherBlockingCode = diagnostics.Any(row =>
-                (HasBlockingSeverity(row) || HasErrorCode(row))
-                && !string.Equals(CodeOf(row), "F4019", StringComparison.OrdinalIgnoreCase));
-            bool inducedRef = hasInducedText || hasOtherBlockingCode;
-            _output.WriteLine(
-                "Induced compile (" + label + "): induced-reference=" + inducedRef
-                + " (inducedText=" + hasInducedText + ", otherBlockingCode=" + hasOtherBlockingCode + ").");
-            return inducedRef;
-        }
 
         private void AssertMtimeAdvanced(DateTime? before, DateTime? after, string label)
         {
@@ -1154,227 +1081,17 @@ namespace CitechMcp.Tests
                 || code.StartsWith("F", StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>
-        /// Phase L: CtDraw-only persistent session (G3 minimal registry +
-        /// production stamp, no Studio) → pack_project live (Studio
-        /// Lockout cannot block; Builder PID identity must be stable
-        /// across the first tool call) → induced compile-error hunt
-        /// classes (a)–(d) in order, stopping at the first rejection.
-        /// </summary>
-        [LiveFact]
-        public void Live_CtDrawOnlyPackAndInducedCompile()
-        {
-            LiveGuard.EnsureLive();
-            _fixture = new LiveFixture(_output, RegistryVariant.MinimalAlignedG3);
-            _fixture.RunDbfSideSequence();
+        // Phase O disposition: Live_CtDrawOnlyPackAndInducedCompile (Phase L)
+        // removed as superseded. Its expectations predate native pack +
+        // ReIndex (ADR 0010/0011): CtDraw-only still spawns a Studio
+        // companion so tool pack stays Studio-Lockout-blocked there, and
+        // its induced hunt measured hollow S_OK success. The current
+        // truths are proved by Live_DbfSideSequence (native pack +
+        // ReIndex rebuild, no Builder) and Live_BuilderSequence
+        // (pack split with session closed, G3 clean compile, post-
+        // Example induced E2015 delta). Standalone CtDraw-only
+        // persistence itself remains documented in ADR 0009 Phase L.
 
-            bool verified = _fixture.LaunchCtDrawOnlyAndPoll();
-            Assert.True(
-                verified,
-                "CtDraw-only G3 session did not verify ProjectSelected == '" + ProjectName
-                + "' (see CtDraw-only poll timeline above).");
-
-            // --- Pack live (Studio absent -> no lockout) ---
-            List<int> pidsBeforePack = _fixture.CurrentBuilderPids();
-            RawTagCount beforePack = _fixture.RawTagCounts(DeletedTag);
-            Assert.Equal(1, beforePack.Total);
-            Assert.Equal(1, beforePack.Deleted);
-            ToolResult packResult = _fixture.Call("pack_project", Args("project_name", ProjectName));
-            Assert.Equal(pidsBeforePack, _fixture.CurrentBuilderPids());
-            RawTagCount afterPack = _fixture.RawTagCounts(DeletedTag);
-            if (packResult.Ok)
-            {
-                Dictionary<string, object> packData = _fixture.RequireBuilderOk(packResult, "pack_project(ctdraw-only)");
-                _output.WriteLine(
-                    "Live pack (CtDraw-only): operation_id=" + Convert.ToString(packData["operation_id"])
-                    + ", backups=" + ((List<object>)packData["backups"]).Count
-                    + ", deleted-tag raw rows before=" + beforePack.Total + ", after=" + afterPack.Total + ".");
-                Assert.Equal(0, afterPack.Total);
-            }
-            else
-            {
-                // Phase L evidence: standalone CtDraw32 spawns a temp-ini
-                // CitectIDE companion (swept at cleanup), so Studio
-                // Lockout still blocks pack in this lane. Recorded as
-                // lane-blocked; the induced hunt continues in-session.
-                _output.WriteLine(
-                    "Pack (CtDraw-only) blocked: code=" + packResult.Error.WireCode
-                    + " message=" + packResult.Error.Message
-                    + " raw rows before=" + beforePack.Total + ", after=" + afterPack.Total
-                    + " (companion Studio spawned by standalone Builder — see cleanup sweep).");
-            }
-
-            // Source-seam probe (registered Example context).
-            GenieSchema smokeSchema = _fixture.ProbeSmokeViaSeam();
-
-            var huntLog = new List<string>();
-            string rejectedClass = null;
-
-            // Class (a): invalid display expression on a fresh page.
-            string rejected = TryInducedClassA(huntLog);
-            if (rejected != null)
-            {
-                rejectedClass = rejected;
-            }
-            else
-            {
-                rejected = TryInducedClassB(huntLog);
-                if (rejected != null)
-                {
-                    rejectedClass = rejected;
-                }
-                else
-                {
-                    rejected = TryInducedClassC(huntLog, smokeSchema);
-                    if (rejected != null)
-                    {
-                        rejectedClass = rejected;
-                    }
-                    else
-                    {
-                        rejectedClass = TryInducedClassD(huntLog);
-                    }
-                }
-            }
-
-            _output.WriteLine("Induced hunt summary:\n" + string.Join("\n", huntLog.ToArray()));
-            Assert.True(
-                rejectedClass != null,
-                "No induced-error class rejected the compile. Hunt log:\n" + string.Join("\n", huntLog.ToArray()));
-            _output.WriteLine("Induced compile rejected by class: " + rejectedClass + ".");
-        }
-
-        private bool CompileOutcome(string label, List<string> huntLog, out string outcomeSummary)
-        {
-            ToolResult compile = _fixture.Call("compile_project", Args(
-                "project_name", ProjectName, "pack_first", false));
-            Dictionary<string, object> data = _fixture.RequireBuilderOk(compile, "compile_project(" + label + ")");
-            bool success = (bool)data["success"];
-            List<object> diagnostics = Assert.IsType<List<object>>(data["diagnostics"]);
-            string raw = Convert.ToString(data["raw_text"]) ?? string.Empty;
-            string head = raw.Length > 300 ? raw.Substring(0, 300) : raw;
-            outcomeSummary = label + ": success=" + success + " diagnostics=" + diagnostics.Count
-                + " rawLen=" + raw.Length + " rawHead='" + head.Replace('\r', ' ').Replace('\n', ' ') + "'";
-            huntLog.Add(outcomeSummary);
-            _output.WriteLine("Compile hunt " + outcomeSummary + ".");
-            return !success && (diagnostics.Count > 0 || raw.Length > 0);
-        }
-
-        private string TryInducedClassA(List<string> huntLog)
-        {
-            string created = _fixture.CreateDisposablePageViaCombo("HuntA");
-            if (!created.StartsWith("SAVED", StringComparison.Ordinal))
-            {
-                huntLog.Add("a-invalid-display-expression: create-failed: " + created);
-                return null;
-            }
-
-            ToolResult place = _fixture.Call("mutate_graphics_page", Args(
-                "project_name", ProjectName,
-                "page_name", "HuntA",
-                "operations", new List<object>
-                {
-                    Op("kind", "place_primitive", "primitive_type", "text", "x", 70, "y", 90, "text", "Hello")
-                }));
-            Dictionary<string, object> placeData = _fixture.RequireBuilderOk(place, "mutate(HuntA place)");
-            int textAn = Convert.ToInt32(Rows(placeData["applied"])[0]["an"]);
-            ToolResult setProps = _fixture.Call("mutate_graphics_page", Args(
-                "project_name", ProjectName,
-                "page_name", "HuntA",
-                "operations", new List<object>
-                {
-                    Op("kind", "set_properties", "an", textAn,
-                        "properties", new Dictionary<string, object> { { "display_value", "(((" } })
-                }));
-            string setOutcome = setProps.Ok
-                ? "applied"
-                : "set_properties failed code=" + setProps.Error.WireCode + " message=" + setProps.Error.Message;
-            huntLog.Add("a-invalid-display-expression: mutate " + setOutcome + ".");
-            return CompileOutcome("a-invalid-display-expression", huntLog, out _) ? "a" : null;
-        }
-
-        private string TryInducedClassB(List<string> huntLog)
-        {
-            string created = _fixture.CreateDisposablePageViaCombo("HuntB");
-            if (!created.StartsWith("SAVED", StringComparison.Ordinal))
-            {
-                huntLog.Add("b-broken-page-reference: create-failed: " + created);
-                return null;
-            }
-
-            string original = _fixture.PatchPageIncl("HuntB", "NoSuchTemplate_Live17");
-            huntLog.Add("b-broken-page-reference: PAGE_INCL '" + original + "' -> 'NoSuchTemplate_Live17' (temp copy).");
-            bool rejected = CompileOutcome("b-broken-page-reference", huntLog, out _);
-            _fixture.PatchPageIncl("HuntB", original);
-            return rejected ? "b" : null;
-        }
-
-        private string TryInducedClassC(List<string> huntLog, GenieSchema smokeSchema)
-        {
-            if (smokeSchema == null)
-            {
-                huntLog.Add("c-invalid-genie-substitution: skipped (source-seam probe returned null).");
-                return null;
-            }
-
-            string created = _fixture.CreateDisposablePageViaCombo("HuntC");
-            if (!created.StartsWith("SAVED", StringComparison.Ordinal))
-            {
-                huntLog.Add("c-invalid-genie-substitution: create-failed: " + created);
-                return null;
-            }
-
-            ToolResult place = _fixture.Call("mutate_graphics_page", Args(
-                "project_name", ProjectName,
-                "page_name", "HuntC",
-                "operations", new List<object>
-                {
-                    Op("kind", "place_genie", "library_name", "BOILER",
-                        "library_project_name", "Example", "genie_name", "Smoke",
-                        "x", 120, "y", 120,
-                        "substitutions", new Dictionary<string, object> { { "Comment", "(((" } })
-                }));
-            string placeOutcome = place.Ok
-                ? "placed"
-                : "place failed code=" + place.Error.WireCode + " message=" + place.Error.Message;
-            huntLog.Add("c-invalid-genie-substitution: mutate " + placeOutcome + ".");
-            return CompileOutcome("c-invalid-genie-substitution", huntLog, out _) ? "c" : null;
-        }
-
-        private string TryInducedClassD(List<string> huntLog)
-        {
-            string created = _fixture.CreateDisposablePageViaCombo("HuntD");
-            if (!created.StartsWith("SAVED", StringComparison.Ordinal))
-            {
-                huntLog.Add("d-missing-template-file: create-failed: " + created);
-                return null;
-            }
-
-            var renamed = new List<Tuple<string, string>>();
-            foreach (string candidate in new[]
-            {
-                System.IO.Path.Combine(_fixture.ProjectDirectoryForHunt(), "tab_style_1.ctt"),
-                System.IO.Path.Combine(_fixture.ProjectDirectoryForHunt(), "..", "Tab_Style_Include", "tab_style_1.ctt")
-            })
-            {
-                string full = System.IO.Path.GetFullPath(candidate);
-                if (System.IO.File.Exists(full))
-                {
-                    string moved = full + ".hunt-away";
-                    System.IO.File.Move(full, moved);
-                    renamed.Add(Tuple.Create(full, moved));
-                }
-            }
-
-            huntLog.Add("d-missing-template-file: renamed " + renamed.Count + " ctt copie(s).");
-            bool rejected = CompileOutcome("d-missing-template-file", huntLog, out _);
-            foreach (Tuple<string, string> pair in renamed)
-            {
-                System.IO.File.Move(pair.Item2, pair.Item1);
-            }
-
-            return rejected ? "d" : null;
-        }
 
         // --------------------------------------------------------------
         // Helpers
@@ -1712,6 +1429,17 @@ namespace CitechMcp.Tests
                     try { Process.GetProcessById(pid); return false; }
                     catch (ArgumentException) { return true; }
                 });
+                // Phase O: a CtCmp32 from the just-finished compile can
+                // outlive the bridge wait (300s timeout returns while the
+                // vendor compiler still runs under load). Give it a
+                // bounded grace to exit on its own before asserting.
+                DateTime compilerDeadline = DateTime.UtcNow.AddSeconds(60);
+                while (Process.GetProcessesByName("CtCmp32").Length > 0
+                    && DateTime.UtcNow < compilerDeadline)
+                {
+                    Thread.Sleep(1000);
+                }
+
                 int studio = Process.GetProcessesByName("CitectIDE").Length;
                 int builder = Process.GetProcessesByName("CtDraw32").Length;
                 int compiler = Process.GetProcessesByName("CtCmp32").Length;
@@ -3750,6 +3478,82 @@ namespace CitechMcp.Tests
                 }
 
                 _output.WriteLine("G4 appended Example include row to own INCLUDE.DBF (temp copy).");
+            }
+
+            /// <summary>
+            /// Phase O stage c: register the real <c>Example</c> project
+            /// in the TEMP registry (clone its real MASTER row field
+            /// values, PATH remapped to the temp user root), copy its
+            /// library-level folder, and append the own-project INCLUDE
+            /// row — the Phase I G4 registration shape, applied to this
+            /// already-running G3 fixture after clean-compile proof.
+            /// Temp copies only; caller closes/relaunches around it.
+            /// </summary>
+            public void AppendExampleRegistration()
+            {
+                CopyLibraryLevelProject(
+                    Path.Combine(_realUserRoot, "Example"),
+                    Path.Combine(_userRoot, "Example"));
+
+                string masterPath = Path.Combine(_userRoot, "MASTER.DBF");
+                Assert.True(File.Exists(masterPath), "Temp MASTER.DBF missing for Example registration: " + masterPath);
+                DbfTableFile tempMaster = DbfTableFile.ReadFromFile(masterPath);
+                bool present = tempMaster.Records.Any(record => !record.IsDeleted
+                    && string.Equals(
+                        Convert.ToString(record.Values["NAME"]).Trim(), "Example", StringComparison.OrdinalIgnoreCase));
+                if (!present)
+                {
+                    DbfTableFile realMaster = DbfTableFile.ReadFromFile(_realMasterSourcePath);
+                    DbfRecord exampleRecord = realMaster.Records.First(record => !record.IsDeleted
+                        && string.Equals(
+                            Convert.ToString(record.Values["NAME"]).Trim(), "Example", StringComparison.OrdinalIgnoreCase));
+                    byte[] raw = tempMaster.CreateBlankRecordBytes();
+                    foreach (DbfFieldDefinition field in tempMaster.Fields)
+                    {
+                        string value = null;
+                        object cell;
+                        if (exampleRecord.Values.TryGetValue(field.Name, out cell) && cell != null)
+                        {
+                            value = Convert.ToString(cell).Trim();
+                        }
+
+                        if (string.Equals(field.Name, "NAME", StringComparison.OrdinalIgnoreCase))
+                        {
+                            value = "Example";
+                        }
+
+                        // PATH intentionally kept as the REAL Example path
+                        // (Phase O live evidence): G4-proven registry rows
+                        // are verbatim, so CtCmp32 reads the real Example
+                        // tables. Remapping to the temp library-level copy
+                        // fatals F4002 on missing LABELS.DBF etc. Builder
+                        // library resolution still uses the temp folder
+                        // copy above (temp USER root).
+
+                        if (!string.IsNullOrEmpty(value))
+                        {
+                            tempMaster.ApplyFieldValue(raw, field, value);
+                        }
+                    }
+
+                    tempMaster.Records.Add(new DbfRecord(tempMaster.Records.Count, false, raw, tempMaster.DecodeRecord(raw)));
+                    File.WriteAllBytes(masterPath, tempMaster.ToBytes());
+                    string ndx = Directory.GetFiles(_userRoot)
+                        .FirstOrDefault(f => string.Equals(
+                            Path.GetFileName(f), "MASTER.NDX", StringComparison.OrdinalIgnoreCase));
+                    if (ndx != null)
+                    {
+                        File.Delete(ndx);
+                    }
+
+                    _output.WriteLine("Stage-c appended Example registry row to temp MASTER.DBF (temp copy, real PATH kept per G4 shape).");
+                }
+                else
+                {
+                    _output.WriteLine("Stage-c: Example registry row already present in temp MASTER.DBF.");
+                }
+
+                AppendExampleIncludeRow();
             }
 
             /// <summary>Winning PlaceEx coordinates from DiagnosePlaceExCoordinates (null when none).</summary>

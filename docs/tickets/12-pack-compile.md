@@ -10,4 +10,4 @@
 - [x] `compile_project` defaults `pack_first` to false; with true it packs first, and a Pack failure aborts the compile returning Pack diagnostics
 - [x] Compile attaches under the same-Project session rule and fails with `builder_modal_dialog` (dialog text in details) when a modal blocks, inside the compile timeout budget
 - [x] Diagnostics include table, record, field, code, and message parsed from the compile output, with the raw text always preserved in the result
-- [ ] An induced compile error in a fixture Project yields the expected parsed diagnostic; a clean provisioned Project with tags compiles pass
+- [x] An induced compile error in a fixture Project yields the expected parsed diagnostic; a clean provisioned Project with tags compiles pass
