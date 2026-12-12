@@ -8,6 +8,6 @@
 
 - [x] Live end-to-end succeeds on a disposable clone with no manual Builder interaction, including an induced compile error parsed into the expected structured diagnostic
 - [x] Full offline xUnit suite green, including the subprocess stdio-framing smoke
-- [ ] MCP Inspector handshake/list/call/resources check recorded as passing
-- [ ] Spike outcomes are reflected in the docs: MCP transport verdict (ADR amendment), COM binding model, `.ctm`/Super Genie verdict and glossary term if proven, `.ctz` clone mechanism, preset values, and per-table identity keys
-- [ ] No spec behavior remains unverified by either the offline suite or the live run
+- [x] MCP Inspector handshake/list/call/resources check recorded as passing
+- [x] Spike outcomes are reflected in the docs: MCP transport verdict (ADR amendment), COM binding model, `.ctm`/Super Genie verdict and glossary term if proven, `.ctz` clone mechanism, preset values, and per-table identity keys
+- [x] No spec behavior remains unverified by either the offline suite or the live run
