@@ -208,9 +208,46 @@ namespace CitechMcp.Core.Build
             string field = FirstNonEmpty(values, FieldColumns);
             string message = FirstNonEmpty(values, MessageColumns);
             string context = FirstNonEmpty(values, ContextColumns);
+
+            // Cicode compile diagnostics (ticket #23): when the .ci filename
+            // is evidenced in E_TABLE or E_PAGE, surface that filename as the
+            // diagnostic table and E_REC (the line number) as the record.
+            // E_TABLE is preferred when both columns end in .ci. When E_REC
+            // is absent the current E_TAG/E_REC record preference above is
+            // kept. The live Errlog shape for Cicode errors has NOT been
+            // live-proven yet (confirmation is deferred to the hardening
+            // ticket); both plausible shapes are handled defensively here:
+            //   (a) E_TABLE = <file>.ci, E_PAGE = <page>
+            //   (b) E_PAGE  = <file>.ci, E_TABLE = <other>
+            string eTable = FirstNonEmpty(values, new[] { "E_TABLE" });
+            string ePage = FirstNonEmpty(values, PageColumns);
+            string eRec = FirstNonEmpty(values, new[] { "E_REC" });
+            string cicodeFile = null;
+            bool cicodeFromPage = false;
+            if (EndsWithCi(eTable))
+            {
+                cicodeFile = eTable;
+            }
+            else if (EndsWithCi(ePage))
+            {
+                cicodeFile = ePage;
+                cicodeFromPage = true;
+            }
+
+            if (cicodeFile != null)
+            {
+                table = cicodeFile;
+                if (!string.IsNullOrWhiteSpace(eRec))
+                {
+                    record = eRec;
+                }
+            }
+
             if (string.IsNullOrWhiteSpace(context))
             {
-                context = FirstNonEmpty(values, PageColumns);
+                // When E_PAGE was consumed as the .ci table, do not repeat
+                // it as the context fallback.
+                context = cicodeFromPage ? null : FirstNonEmpty(values, PageColumns);
             }
 
             // Fallback when Errlog.dbf uses unexpected column names: preserve every non-empty cell.
@@ -260,6 +297,12 @@ namespace CitechMcp.Core.Build
                 Message = message,
                 Context = context
             };
+        }
+
+        private static bool EndsWithCi(string value)
+        {
+            return !string.IsNullOrWhiteSpace(value)
+                && value.Trim().EndsWith(".ci", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string FirstNonEmpty(Dictionary<string, object> values, string[] candidates)

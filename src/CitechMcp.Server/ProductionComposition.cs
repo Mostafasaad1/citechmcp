@@ -8,7 +8,7 @@ namespace CitechMcp.Server
 {
     /// <summary>
     /// Shared production composition (ticket #17): the single place that
-    /// registers the 28 V1 tools plus the V2 alarm tools (tickets #20/#21) and the V2 trend tools (ticket #22) and creates the production Graphics
+    /// registers the 28 V1 tools plus the V2 alarm tools (tickets #20/#21), the V2 trend tools (ticket #22), and the V2 Cicode File tools (ticket #23) and creates the production Graphics
     /// Builder bridge / tool context. <see cref="Program"/> hosts the
     /// stdio transport over this composition; the opt-in
     /// <c>LiveCitect</c> test suite composes the identical production
@@ -45,6 +45,10 @@ namespace CitechMcp.Server
             registry.Register(ListTrendsTool.CreateDefinition());
             registry.Register(BulkUpsertTrendsTool.CreateDefinition());
             registry.Register(DeleteTrendsTool.CreateDefinition());
+            registry.Register(ListCicodeFilesTool.CreateDefinition());
+            registry.Register(ReadCicodeFileTool.CreateDefinition());
+            registry.Register(WriteCicodeFileTool.CreateDefinition());
+            registry.Register(DeleteCicodeFileTool.CreateDefinition());
             registry.Register(PackProjectTool.CreateDefinition());
             registry.Register(CompileProjectTool.CreateDefinition());
             registry.Register(ListBackupsTool.CreateDefinition());
