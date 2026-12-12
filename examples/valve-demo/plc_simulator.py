@@ -8,14 +8,15 @@ Signal map (protocol offsets as transmitted on the wire; the parenthesised
 form is the 1-indexed Citect-facing address):
   * coil offset 1 (Citect 00002): BOOLEAN "ValveOpen" -- open 4 s / closed 2 s
   * holding offsets 10-11 (Citect 40011): REAL "TempC" float32 ABCD,
-    slow sine 18-26 degC, refreshed every 1 s
+    slow sine 18-26 degC, refreshed every 0.25 s (UPDATE_INTERVAL_SECONDS)
   * holding offsets 12-13 (Citect 40013): REAL "FlowRate" float32 ABCD,
-    follows the valve (open: varying 4-6, closed: 0), refreshed every 1 s
+    follows the valve (open: varying 4-6, closed: 0), refreshed every 0.25 s
 
 All shared state is guarded by one lock; the process simulation runs on a
 background thread while each client connection is served on its own thread.
 """
 
+import argparse
 import math
 import socket
 import struct
@@ -51,10 +52,19 @@ class PlcState:
         self._holding = {}
 
     # -- simulation -----------------------------------------------------
-    def refresh(self, now):
-        """Recompute the process signals for monotonic time ``now``."""
+    def refresh(self, now, manual_valve=False):
+        """Recompute the process signals for monotonic time ``now``.
+
+        In manual-valve mode (``--manual-valve``) the simulation loop does
+        not drive COIL_VALVE_OPEN: FC5 writes stick until the next write,
+        while TempC/FlowRate keep refreshing (FlowRate follows the current
+        coil state).
+        """
         cycle = VALVE_OPEN_SECONDS + VALVE_CLOSED_SECONDS
-        valve_open = (now % cycle) < VALVE_OPEN_SECONDS
+        if manual_valve:
+            valve_open = self.read_coil(COIL_VALVE_OPEN)
+        else:
+            valve_open = (now % cycle) < VALVE_OPEN_SECONDS
 
         phase = 2.0 * math.pi * (now % TEMP_PERIOD_SECONDS) / TEMP_PERIOD_SECONDS
         temp_c = 22.0 + 4.0 * math.sin(phase)
@@ -66,7 +76,8 @@ class PlcState:
             flow = 0.0
 
         with self._lock:
-            self._coils[COIL_VALVE_OPEN] = valve_open
+            if not manual_valve:
+                self._coils[COIL_VALVE_OPEN] = valve_open
             hi, lo = _float32_regs(temp_c)
             self._holding[REG_TEMP_C] = hi
             self._holding[REG_TEMP_C + 1] = lo
@@ -92,10 +103,13 @@ class PlcState:
             self._holding[offset] = int(value) & 0xFFFF
 
 
-def _simulation_loop(state, stop_event):
+def _simulation_loop(state, stop_event, manual_valve=False):
+    # Background loop: refreshes COIL_VALVE_OPEN, REG_TEMP_C and
+    # REG_FLOW_RATE every UPDATE_INTERVAL_SECONDS (0.25 s). With
+    # --manual-valve the coil is left to FC5 writes (see PlcState.refresh).
     started = time.monotonic()
     while not stop_event.is_set():
-        state.refresh(time.monotonic() - started)
+        state.refresh(time.monotonic() - started, manual_valve=manual_valve)
         stop_event.wait(UPDATE_INTERVAL_SECONDS)
 
 
@@ -154,6 +168,10 @@ def _handle_frame(state, frame):
         if len(payload) < 4:
             return _exception_response(txn, unit, function, 0x03)
         address, value = struct.unpack(">HH", payload[:4])
+        if value not in (0x0000, 0xFF00):
+            # Modbus TCP spec: FC5 value must be 0xFF00 (ON) or 0x0000 (OFF).
+            print(f"[{stamp}] txn={txn} FC5 addr={address} value=0x{value:04X} -> exception 0x03", flush=True)
+            return _exception_response(txn, unit, function, 0x03)
         state.write_coil(address, value == 0xFF00)
         body = bytes([function]) + payload[:4]
         print(f"[{stamp}] txn={txn} FC5 addr={address} value=0x{value:04X} (echo)", flush=True)
@@ -204,11 +222,20 @@ def _serve_client(state, conn, addr):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="ValveDemoLive Modbus TCP PLC simulator")
+    parser.add_argument(
+        "--manual-valve", action="store_true",
+        help="do not auto-cycle COIL_VALVE_OPEN; FC5 writes stick (interactive Runtime testing)")
+    args = parser.parse_args()
+
     state = PlcState()
     stop_event = threading.Event()
-    sim = threading.Thread(target=_simulation_loop, args=(state, stop_event),
-                           name="valve-process", daemon=True)
+    sim = threading.Thread(
+        target=_simulation_loop, args=(state, stop_event, args.manual_valve),
+        name="valve-process", daemon=True)
     sim.start()
+    if args.manual_valve:
+        print("manual-valve mode: COIL_VALVE_OPEN is driven by FC5 writes only", flush=True)
 
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

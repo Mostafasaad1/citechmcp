@@ -71,6 +71,69 @@ namespace CitechMcp.Tests
             Assert.Null(ModalDialogWatchdog.FindCancelButton(new List<ModalDialogWatchdog.DialogControlInfo>()));
         }
 
+        private static ModalDialogWatchdog.DialogControlInfo Button(string text)
+        {
+            return new ModalDialogWatchdog.DialogControlInfo
+            {
+                Hwnd = new IntPtr(42),
+                ClassName = "BUTTON",
+                Text = text,
+                ControlId = 1
+            };
+        }
+
+        [Fact]
+        public void IsBlockingCompilerDialog_ProgressWindowWithOnlyCancel_IsNotBlocking()
+        {
+            var controls = new List<ModalDialogWatchdog.DialogControlInfo>
+            {
+                Button("Cancel")
+            };
+
+            Assert.False(ModalDialogWatchdog.IsBlockingCompilerDialog("#32770", "Compiling...", controls));
+        }
+
+        [Theory]
+        [InlineData("OK")]
+        [InlineData("Yes")]
+        [InlineData("No")]
+        public void IsBlockingCompilerDialog_ErrorDialogWithConfirmationButton_IsBlocking(string buttonText)
+        {
+            var controls = new List<ModalDialogWatchdog.DialogControlInfo>
+            {
+                Button(buttonText)
+            };
+
+            Assert.True(ModalDialogWatchdog.IsBlockingCompilerDialog("#32770", "Citect Compiler", controls));
+        }
+
+        [Fact]
+        public void IsBlockingCompilerDialog_ExcludedClass_IsNotBlocking()
+        {
+            var controls = new List<ModalDialogWatchdog.DialogControlInfo>
+            {
+                Button("OK")
+            };
+
+            Assert.False(ModalDialogWatchdog.IsBlockingCompilerDialog("ctDraw", "Citect Compiler", controls));
+            Assert.False(ModalDialogWatchdog.IsBlockingCompilerDialog("HwndWrapper[internal]", "Citect Compiler", controls));
+        }
+
+        [Fact]
+        public void ProbeCompilerModalAndSnapshotWithNoCompilerProcessAreEmpty()
+        {
+            if (System.Diagnostics.Process.GetProcessesByName(ModalDialogWatchdog.CompilerProcessName).Length > 0)
+            {
+                return;
+            }
+
+            using (var watchdog = new ModalDialogWatchdog())
+            {
+                Assert.Null(watchdog.ProbeCompilerModalNow());
+                Assert.Empty(watchdog.SnapshotVisibleWindows(ModalDialogWatchdog.CompilerProcessName));
+            }
+        }
+
         [Fact]
         public void TryDismissWithNoBuilderProcessIsNoOp()
         {

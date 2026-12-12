@@ -607,22 +607,52 @@ namespace CitechMcp.Server.GraphicsBuilder
                     delegate { return CompilerProcessRunning(); },
                     delegate { return DateTime.UtcNow; },
                     delegate { Thread.Sleep(250); },
-                    delegate { ThrowIfModalDialog(); });
+                    delegate
+                    {
+                        ThrowIfModalDialog();
+                        ModalDialogInfo compilerModal = _watchdog.ProbeCompilerModalNow();
+                        if (compilerModal != null)
+                        {
+                            throw new ToolException(
+                                ToolErrorCode.BuilderModalDialog,
+                                "CtCmp32 is showing a blocking dialog while compiling Project '" + projectName + "'.",
+                                new Dictionary<string, object>
+                                {
+                                    { "process", ModalDialogWatchdog.CompilerProcessName },
+                                    { "title", compilerModal.Title },
+                                    { "text", compilerModal.Text }
+                                });
+                        }
+                    });
                 if (!compilerCompleted)
                 {
                     // Never report a compile result from a possibly-incomplete
                     // Errlog.dbf: CtCmp32 outlived the wait budget (live Phase O
                     // evidence). Surface an honest timeout instead of a
                     // false success read from stale/empty diagnostics.
+                    bool studioRunning = StudioProcessRunning();
+                    string message = "Timed out waiting for CtCmp32 to finish compiling Project '" + projectName
+                        + "'; compile may still be running in Graphics Builder. Errlog.dbf was not read.";
+                    if (studioRunning)
+                    {
+                        message += " Citect Studio was open during compile; closing Studio and retrying may allow the compiler to finish.";
+                    }
+
                     throw new ToolException(
                         ToolErrorCode.InternalError,
-                        "Timed out waiting for CtCmp32 to finish compiling Project '" + projectName
-                            + "'; compile may still be running in Graphics Builder. Errlog.dbf was not read.",
+                        message,
                         new Dictionary<string, object>
                         {
                             { "operation", "ProjectCompile" },
                             { "reason", "compiler_wait_timeout" },
-                            { "timeout_seconds", (int)_compileTimeout.TotalSeconds }
+                            { "timeout_seconds", (int)_compileTimeout.TotalSeconds },
+                            { "studio_running", studioRunning },
+                            {
+                                "visible_windows",
+                                _watchdog.SnapshotVisibleWindows(
+                                    ModalDialogWatchdog.BuilderProcessName,
+                                    ModalDialogWatchdog.CompilerProcessName).Cast<object>().ToList()
+                            }
                         });
                 }
             }
@@ -648,6 +678,30 @@ namespace CitechMcp.Server.GraphicsBuilder
                 Diagnostics = ParseDiagnostics(raw),
                 RawOutput = raw
             };
+        }
+
+        private static bool StudioProcessRunning()
+        {
+            Process[] studios = null;
+            try
+            {
+                studios = Process.GetProcessesByName("CitectIDE");
+                return studios.Length > 0;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                if (studios != null)
+                {
+                    foreach (Process p in studios)
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
         }
 
         private static bool CompilerProcessRunning()

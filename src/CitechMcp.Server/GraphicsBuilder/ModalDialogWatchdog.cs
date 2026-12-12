@@ -27,6 +27,7 @@ namespace CitechMcp.Server.GraphicsBuilder
     public sealed class ModalDialogWatchdog : IDisposable
     {
         public const string BuilderProcessName = "CtDraw32";
+        public const string CompilerProcessName = "CtCmp32";
 
         private static readonly HashSet<string> ExcludedClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -282,10 +283,10 @@ namespace CitechMcp.Server.GraphicsBuilder
             return found;
         }
 
-        private static HashSet<int> BuilderProcessIds()
+        private static HashSet<int> ProcessIdsByName(string processName)
         {
             var ids = new HashSet<int>();
-            foreach (Process process in Process.GetProcessesByName(BuilderProcessName))
+            foreach (Process process in Process.GetProcessesByName(processName))
             {
                 try { ids.Add(process.Id); }
                 finally { process.Dispose(); }
@@ -294,7 +295,146 @@ namespace CitechMcp.Server.GraphicsBuilder
             return ids;
         }
 
+        private static HashSet<int> BuilderProcessIds()
+        {
+            return ProcessIdsByName(BuilderProcessName);
+        }
+
+        private static HashSet<int> CompilerProcessIds()
+        {
+            return ProcessIdsByName(CompilerProcessName);
+        }
+
+        private static readonly string[] BlockingButtonTexts = { "OK", "Yes", "No", "Retry", "Abort", "Ignore" };
+
+        /// <summary>
+        /// Classifies a CtCmp32 window as a blocking modal dialog: it must
+        /// carry a blocking confirmation button (OK/Yes/No/Retry/Abort/
+        /// Ignore), must not be an excluded/HwndWrapper shell class, and
+        /// must not be a progress window (title containing Compiling or
+        /// Progress — normal non-blocking compile UI, typically only a
+        /// Cancel button). Pure classification over collected controls so
+        /// it is unit-testable without Win32.
+        /// </summary>
+        internal static bool IsBlockingCompilerDialog(string className, string title, IReadOnlyList<DialogControlInfo> controls)
+        {
+            if (className != null
+                && (ExcludedClasses.Contains(className)
+                    || className.StartsWith("HwndWrapper", StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(title)
+                && (title.IndexOf("Compiling", StringComparison.OrdinalIgnoreCase) >= 0
+                    || title.IndexOf("Progress", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                return false;
+            }
+
+            if (controls == null)
+            {
+                return false;
+            }
+
+            foreach (DialogControlInfo control in controls)
+            {
+                if (!string.Equals(control.ClassName, "BUTTON", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string text = control.Text != null ? control.Text.Trim() : string.Empty;
+                foreach (string blocking in BlockingButtonTexts)
+                {
+                    if (string.Equals(text, blocking, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// One-shot probe for a blocking modal dialog owned by CtCmp32
+        /// (the standalone compiler ProjectCompile dispatches to). Normal
+        /// compile/progress windows are not reported (see
+        /// <see cref="IsBlockingCompilerDialog"/>).
+        /// </summary>
+        public ModalDialogInfo ProbeCompilerModalNow()
+        {
+            HashSet<int> pids = CompilerProcessIds();
+            if (pids.Count == 0) return null;
+
+            ModalDialogInfo found = null;
+            EnumTopWindows(pids, delegate(IntPtr hwnd, string cls, string title)
+            {
+                if (found != null) return;
+                if (ExcludedClasses.Contains(cls)) return;
+                if (cls != null && cls.StartsWith("HwndWrapper", StringComparison.OrdinalIgnoreCase)) return;
+                List<DialogControlInfo> controls = CollectControls(hwnd);
+                if (IsBlockingCompilerDialog(cls, title, controls))
+                {
+                    found = new ModalDialogInfo
+                    {
+                        Title = title ?? string.Empty,
+                        Text = CollectChildText(hwnd)
+                    };
+                }
+            });
+            return found;
+        }
+
+        /// <summary>
+        /// Concise snapshot ("ProcessName(pid=N) [Class] 'Title' — child
+        /// text") of visible, non-excluded top-level windows owned by any
+        /// of the named processes. Used to enrich compiler-wait timeout
+        /// diagnostics with live window context.
+        /// </summary>
+        public IReadOnlyList<string> SnapshotVisibleWindows(params string[] processNames)
+        {
+            var entries = new List<string>();
+            if (processNames == null) return entries;
+
+            foreach (string processName in processNames)
+            {
+                HashSet<int> pids = ProcessIdsByName(processName);
+                if (pids.Count == 0) continue;
+
+                EnumTopWindowsWithPid(pids, delegate(IntPtr hwnd, string cls, string title, int pid)
+                {
+                    if (cls != null
+                        && (ExcludedClasses.Contains(cls)
+                            || cls.StartsWith("HwndWrapper", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return;
+                    }
+
+                    string childText = CollectChildText(hwnd);
+                    if (childText != null && childText.Length > 120)
+                    {
+                        childText = childText.Substring(0, 120) + "...";
+                    }
+
+                    entries.Add(processName + "(pid=" + pid + ") [" + (cls ?? string.Empty) + "] '"
+                        + (title ?? string.Empty) + "' — " + (childText ?? string.Empty));
+                });
+            }
+
+            return entries;
+        }
+
         private static void EnumTopWindows(HashSet<int> pids, Action<IntPtr, string, string> visit)
+        {
+            EnumTopWindowsWithPid(pids, delegate(IntPtr hwnd, string cls, string title, int pid)
+            {
+                visit(hwnd, cls, title);
+            });
+        }
+
+        private static void EnumTopWindowsWithPid(HashSet<int> pids, Action<IntPtr, string, string, int> visit)
         {
             NativeMethods.EnumWindows(delegate(IntPtr hwnd, IntPtr lParam)
             {
@@ -302,7 +442,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 int pid;
                 NativeMethods.GetWindowThreadProcessId(hwnd, out pid);
                 if (!pids.Contains(pid)) return true;
-                visit(hwnd, NativeMethods.ClassName(hwnd), NativeMethods.WindowText(hwnd));
+                visit(hwnd, NativeMethods.ClassName(hwnd), NativeMethods.WindowText(hwnd), pid);
                 return true;
             }, IntPtr.Zero);
         }

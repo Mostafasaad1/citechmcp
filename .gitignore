@@ -7,3 +7,6 @@ TestResults/
 examples/bool-demo/*.log
 
 examples/valve-demo/*.log
+examples/*/driver-result.json
+examples/*/preview.bmp
+examples/*/*.log
