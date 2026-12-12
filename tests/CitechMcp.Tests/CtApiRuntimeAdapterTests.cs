@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using CitechMcp.Core.Runtime;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Server.Runtime;
@@ -11,10 +12,12 @@ namespace CitechMcp.Tests
     /// <summary>
     /// Recording fake over the internal native CtAPI seam
     /// (<see cref="INativeCtApi"/>): every native entry records the
-    /// calling thread id + apartment and the open/close/read counts, so
-    /// the production adapter's MTA serialisation and per-call
-    /// connect/disconnect lifecycle are proven offline. No real
-    /// <c>ctapi.dll</c> load, no live Runtime attach.
+    /// calling thread id + apartment, the ordered call sequence, and
+    /// the open/close/read/write/Cicode counts (plus verbatim written
+    /// values / Cicode expressions), so the production adapter's MTA
+    /// serialisation and per-call connect/disconnect lifecycle are
+    /// proven offline. No real <c>ctapi.dll</c> load, no live Runtime
+    /// attach.
     /// </summary>
     internal sealed class FakeNativeCtApi : INativeCtApi
     {
@@ -24,9 +27,14 @@ namespace CitechMcp.Tests
         {
             Values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             ErrorGles = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            WriteErrorGles = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             ThreadIds = new List<int>();
             Apartments = new List<ApartmentState>();
             Reads = new List<string>();
+            Writes = new List<string>();
+            WriteValues = new List<string>();
+            CicodeExpressions = new List<string>();
+            CallSequence = new List<string>();
         }
 
         public bool Loaded { get; set; } = true;
@@ -41,17 +49,43 @@ namespace CitechMcp.Tests
 
         public Dictionary<string, uint> ErrorGles { get; }
 
+        /// <summary>Per-tag <c>ctTagWrite</c> failure gle by name; wins over the known-tag store (unknown tags default to 424).</summary>
+        public Dictionary<string, uint> WriteErrorGles { get; }
+
+        /// <summary>Raw <c>DWORD</c> return for <c>CtCicode</c> (default 1 = TRUE, the spike's shape).</summary>
+        public uint CicodeReturnValue { get; set; } = 1;
+
+        /// <summary>Result-buffer string returned by <c>CtCicode</c> (default "8", the spike's <c>Version(0)</c> result).</summary>
+        public string CicodeResult { get; set; } = "8";
+
+        /// <summary>When set, <c>CtCicode</c> reports this gle (tests set <see cref="CicodeReturnValue"/> to 0 alongside it).</summary>
+        public uint? CicodeGle { get; set; }
+
         public List<int> ThreadIds { get; }
 
         public List<ApartmentState> Apartments { get; }
 
         public List<string> Reads { get; }
 
+        public List<string> Writes { get; }
+
+        /// <summary>Verbatim values passed to <c>CtTagWrite</c>, parallel to <see cref="Writes"/>.</summary>
+        public List<string> WriteValues { get; }
+
+        public List<string> CicodeExpressions { get; }
+
+        /// <summary>Ordered native entry names across every method ("EnsureLoaded", "CtOpen", ...).</summary>
+        public List<string> CallSequence { get; }
+
         public int OpenCount { get; private set; }
 
         public int CloseCount { get; private set; }
 
         public int ReadCount { get; private set; }
+
+        public int WriteCount { get; private set; }
+
+        public int CicodeCount { get; private set; }
 
         private void Record()
         {
@@ -65,6 +99,11 @@ namespace CitechMcp.Tests
         public bool EnsureLoaded(out string detail, out uint gle)
         {
             Record();
+            lock (_gate)
+            {
+                CallSequence.Add("EnsureLoaded");
+            }
+
             if (Loaded)
             {
                 detail = null;
@@ -83,6 +122,7 @@ namespace CitechMcp.Tests
             lock (_gate)
             {
                 OpenCount++;
+                CallSequence.Add("CtOpen");
             }
 
             if (OpenGle.HasValue)
@@ -101,6 +141,7 @@ namespace CitechMcp.Tests
             lock (_gate)
             {
                 CloseCount++;
+                CallSequence.Add("CtClose");
             }
 
             gle = 0;
@@ -114,6 +155,7 @@ namespace CitechMcp.Tests
             {
                 ReadCount++;
                 Reads.Add(tagName);
+                CallSequence.Add("CtTagRead");
             }
 
             uint errorGle;
@@ -136,6 +178,50 @@ namespace CitechMcp.Tests
             gle = RuntimeCtApiErrors.CitectErrorBase + RuntimeCtApiErrors.UnknownTagCitectStatus;
             return false;
         }
+
+        public bool CtTagWrite(IntPtr handle, string tagName, string value, out uint gle)
+        {
+            Record();
+            lock (_gate)
+            {
+                WriteCount++;
+                Writes.Add(tagName);
+                WriteValues.Add(value);
+                CallSequence.Add("CtTagWrite");
+            }
+
+            uint errorGle;
+            if (WriteErrorGles.TryGetValue(tagName, out errorGle))
+            {
+                gle = errorGle;
+                return false;
+            }
+
+            if (Values.ContainsKey(tagName))
+            {
+                Values[tagName] = value;
+                gle = 0;
+                return true;
+            }
+
+            gle = RuntimeCtApiErrors.CitectErrorBase + RuntimeCtApiErrors.UnknownTagCitectStatus;
+            return false;
+        }
+
+        public uint CtCicode(IntPtr handle, string expression, out string result, out uint gle)
+        {
+            Record();
+            lock (_gate)
+            {
+                CicodeCount++;
+                CicodeExpressions.Add(expression);
+                CallSequence.Add("CtCicode");
+            }
+
+            result = CicodeResult ?? string.Empty;
+            gle = CicodeGle.HasValue ? CicodeGle.Value : 0;
+            return CicodeReturnValue;
+        }
     }
 
     /// <summary>
@@ -147,15 +233,22 @@ namespace CitechMcp.Tests
     /// internal_error with gle/detail; unknown-tag 424 rides the
     /// per-tag DTO; a Win32 tag failure short-circuits the batch;
     /// status never throws and does not connect when nothing runs.
-    /// The injected process probe keeps this deterministic on a
-    /// machine where a real Runtime may be up — it is never probed.
+    /// Ticket #30 adds the gated-write lane proofs: gate-closed
+    /// adapters refuse before any native call, gate-open writes/Cicode
+    /// calls run the same MTA per-call lifecycle in exact
+    /// connect→write/call→close order, and unknown-tag 424 /
+    /// Citect-status / Win32 gles ride the result DTOs. The injected
+    /// process probe keeps this deterministic on a machine where a
+    /// real Runtime may be up — it is never probed (and no real
+    /// Runtime is ever connected to by these offline tests).
     /// </summary>
     public sealed class CtApiRuntimeAdapterTests
     {
         private static CtApiRuntimeAdapter CreateAdapter(
             FakeNativeCtApi native,
             IReadOnlyList<RuntimeServerProcess> processes = null,
-            Func<string, PreviewCapture> capture = null)
+            Func<string, PreviewCapture> capture = null,
+            bool allowRuntimeWrites = false)
         {
             return new CtApiRuntimeAdapter(
                 null,
@@ -163,7 +256,8 @@ namespace CitechMcp.Tests
                 native,
                 capture,
                 delegate { return processes ?? new List<RuntimeServerProcess>(); },
-                null);
+                null,
+                allowRuntimeWrites);
         }
 
         private static List<RuntimeServerProcess> OneClientProcess()
@@ -464,6 +558,308 @@ namespace CitechMcp.Tests
                 Assert.Same(expected, capture);
                 Assert.Equal("PumpDemoLive", seenProject);
             }
+        }
+
+        // ------------------------------------------------------------------
+        // Ticket #30 gated writes over the same MTA per-call lifecycle
+        // ------------------------------------------------------------------
+
+        private static void AssertAllNativeCallsOnSingleMtaWorker(FakeNativeCtApi native, int callerThreadId)
+        {
+            Assert.NotEmpty(native.ThreadIds);
+            int worker = native.ThreadIds[0];
+            Assert.NotEqual(callerThreadId, worker);
+            foreach (int id in native.ThreadIds)
+            {
+                Assert.Equal(worker, id);
+            }
+
+            foreach (ApartmentState apartment in native.Apartments)
+            {
+                Assert.Equal(ApartmentState.MTA, apartment);
+            }
+        }
+
+        [Fact]
+        public void WriteTagGateOpenRunsOnSingleMtaWorkerWithPerCallLifecycleAndVerbatimValue()
+        {
+            var native = new FakeNativeCtApi();
+            native.Values["Bool_MotorRun"] = "1";
+            int callerThreadId = Thread.CurrentThread.ManagedThreadId;
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native, allowRuntimeWrites: true))
+            {
+                RuntimeTagWriteResult result = adapter.WriteTag("Bool_MotorRun", "0");
+
+                Assert.True(result.Success);
+                Assert.Equal("Bool_MotorRun", result.TagName);
+                Assert.Null(result.Gle);
+                Assert.Null(result.CitectStatus);
+            }
+
+            // Exact call order: load → connect → write → close, once each.
+            Assert.Equal(new List<string> { "EnsureLoaded", "CtOpen", "CtTagWrite", "CtClose" }, native.CallSequence);
+            Assert.Equal(1, native.OpenCount);
+            Assert.Equal(1, native.WriteCount);
+            Assert.Equal(1, native.CloseCount);
+            Assert.Equal(new List<string> { "Bool_MotorRun" }, native.Writes);
+            Assert.Equal(new List<string> { "0" }, native.WriteValues);
+            Assert.Equal("0", native.Values["Bool_MotorRun"]);
+            AssertAllNativeCallsOnSingleMtaWorker(native, callerThreadId);
+        }
+
+        [Fact]
+        public void WriteTagGateClosedRefusesBeforeAnyNativeCall()
+        {
+            var native = new FakeNativeCtApi();
+            native.Values["Bool_MotorRun"] = "1";
+
+            // Default adapter construction is gate-closed (fail closed).
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    delegate { adapter.WriteTag("Bool_MotorRun", "0"); });
+
+                Assert.Equal(ToolErrorCode.ValidationFailed, ex.Code);
+                Assert.Contains("--allow-runtime-writes", ex.Message);
+                var details = Assert.IsType<Dictionary<string, object>>(ex.Details);
+                Assert.Equal("runtime_writes_disabled", details["reason"]);
+                Assert.Equal("--allow-runtime-writes", details["flag"]);
+            }
+
+            Assert.Empty(native.ThreadIds);
+            Assert.Empty(native.CallSequence);
+            Assert.Equal(0, native.OpenCount);
+            Assert.Equal(0, native.WriteCount);
+            Assert.Equal(0, native.CloseCount);
+            Assert.Equal("1", native.Values["Bool_MotorRun"]);
+        }
+
+        [Fact]
+        public void CallCicodeGateClosedRefusesBeforeAnyNativeCall()
+        {
+            var native = new FakeNativeCtApi();
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    delegate { adapter.CallCicode("Version(0)"); });
+
+                Assert.Equal(ToolErrorCode.ValidationFailed, ex.Code);
+                var details = Assert.IsType<Dictionary<string, object>>(ex.Details);
+                Assert.Equal("runtime_writes_disabled", details["reason"]);
+            }
+
+            Assert.Empty(native.ThreadIds);
+            Assert.Empty(native.CallSequence);
+            Assert.Equal(0, native.OpenCount);
+            Assert.Equal(0, native.CicodeCount);
+            Assert.Equal(0, native.CloseCount);
+        }
+
+        [Fact]
+        public void ServiceGateOffWithRealAdapterMakesZeroNativeCallsForBothGatedTools()
+        {
+            // End-to-end offline gate proof through the dispatch
+            // boundary with the REAL adapter over the fake native seam:
+            // neither gated tool reaches any native entry when the
+            // Runtime Write Gate is closed.
+            var native = new FakeNativeCtApi();
+            native.Values["Bool_MotorRun"] = "1";
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native))
+            {
+                var registry = new ToolRegistry();
+                registry.Register(RuntimeWriteTagTool.CreateDefinition());
+                registry.Register(RuntimeCallCicodeTool.CreateDefinition());
+                var context = new ToolContext(null, null, null)
+                {
+                    RuntimeBridge = adapter,
+                    RuntimeWritesAllowed = false
+                };
+
+                ToolResult write = registry.Dispatch(RuntimeWriteTagTool.ToolName, new Dictionary<string, object>
+                {
+                    { "tag_name", "Bool_MotorRun" },
+                    { "value", "0" }
+                }, context);
+                ToolResult cicode = registry.Dispatch(RuntimeCallCicodeTool.ToolName, new Dictionary<string, object>
+                {
+                    { "expression", "Version(0)" }
+                }, context);
+
+                Assert.False(write.Ok);
+                Assert.Equal(ToolErrorCode.ValidationFailed, write.Error.Code);
+                Assert.False(cicode.Ok);
+                Assert.Equal(ToolErrorCode.ValidationFailed, cicode.Error.Code);
+            }
+
+            Assert.Empty(native.ThreadIds);
+            Assert.Empty(native.CallSequence);
+            Assert.Equal(0, native.OpenCount);
+            Assert.Equal(0, native.WriteCount);
+            Assert.Equal(0, native.CicodeCount);
+        }
+
+        [Fact]
+        public void WriteUnknownTag424RidesDtoAndStillClosesPerCallConnection()
+        {
+            var native = new FakeNativeCtApi();
+            // __NoSuchTag__ unconfigured => fake 424 (spike-frozen shape).
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native, allowRuntimeWrites: true))
+            {
+                RuntimeTagWriteResult result = adapter.WriteTag("__NoSuchTag__", "1");
+
+                Assert.False(result.Success);
+                Assert.Equal(RuntimeCtApiErrors.CitectErrorBase + 424u, result.Gle.Value);
+                Assert.Equal(424, result.CitectStatus.Value);
+                Assert.Contains("__NoSuchTag__", result.ErrorMessage);
+            }
+
+            Assert.Equal(1, native.WriteCount);
+            Assert.Equal(1, native.CloseCount);
+        }
+
+        [Fact]
+        public void WriteConnectGle2ThrowsValidationRuntimeNotRunningMirrorReads()
+        {
+            var native = new FakeNativeCtApi { OpenGle = RuntimeCtApiErrors.ErrorFileNotFound };
+            native.Values["Bool_MotorRun"] = "1";
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native, allowRuntimeWrites: true))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    delegate { adapter.WriteTag("Bool_MotorRun", "0"); });
+
+                Assert.Equal(ToolErrorCode.ValidationFailed, ex.Code);
+                var details = Assert.IsType<Dictionary<string, object>>(ex.Details);
+                Assert.Equal("runtime_not_running", details["reason"]);
+                Assert.Equal(2u, details["gle"]);
+            }
+
+            Assert.Equal(0, native.WriteCount);
+            Assert.Equal(0, native.CloseCount);
+        }
+
+        [Fact]
+        public void WriteLoadFailureThrowsInternalErrorCtapiLoadFailedMirrorReads()
+        {
+            var native = new FakeNativeCtApi
+            {
+                Loaded = false,
+                LoadGle = 126,
+                LoadDetail = "LoadLibrary('D:\\Bin\\ctapi.dll') failed (gle=126)"
+            };
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native, allowRuntimeWrites: true))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    delegate { adapter.WriteTag("Bool_MotorRun", "0"); });
+
+                Assert.Equal(ToolErrorCode.InternalError, ex.Code);
+                var details = Assert.IsType<Dictionary<string, object>>(ex.Details);
+                Assert.Equal("ctapi_load_failed", details["reason"]);
+                Assert.Equal(126u, details["gle"]);
+                Assert.Contains("ctapi.dll", (string)details["detail"]);
+            }
+
+            Assert.Equal(0, native.OpenCount);
+            Assert.Equal(0, native.WriteCount);
+        }
+
+        [Fact]
+        public void CallCicodeSuccessReturnsRetAndResultOnSingleMtaWorkerPerCallLifecycle()
+        {
+            var native = new FakeNativeCtApi(); // defaults: ret 1, result "8" (spike shape)
+            int callerThreadId = Thread.CurrentThread.ManagedThreadId;
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native, allowRuntimeWrites: true))
+            {
+                RuntimeCicodeCallResult result = adapter.CallCicode("Version(0)");
+
+                Assert.True(result.Success);
+                Assert.Equal(1u, result.ReturnValue);
+                Assert.Equal("8", result.Result);
+                Assert.Null(result.Gle);
+                Assert.Null(result.CitectStatus);
+            }
+
+            Assert.Equal(new List<string> { "EnsureLoaded", "CtOpen", "CtCicode", "CtClose" }, native.CallSequence);
+            Assert.Equal(1, native.OpenCount);
+            Assert.Equal(1, native.CicodeCount);
+            Assert.Equal(1, native.CloseCount);
+            Assert.Equal(new List<string> { "Version(0)" }, native.CicodeExpressions);
+            AssertAllNativeCallsOnSingleMtaWorker(native, callerThreadId);
+        }
+
+        [Fact]
+        public void CallCicodeCitectStatusFailureRidesDtoAsDataWithDerivedStatus()
+        {
+            var native = new FakeNativeCtApi
+            {
+                CicodeReturnValue = 0,
+                CicodeResult = string.Empty,
+                CicodeGle = RuntimeCtApiErrors.CitectErrorBase + 999u
+            };
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native, allowRuntimeWrites: true))
+            {
+                RuntimeCicodeCallResult result = adapter.CallCicode("NoSuchFunction(0)");
+
+                Assert.False(result.Success);
+                Assert.Equal(0u, result.ReturnValue);
+                Assert.Equal(string.Empty, result.Result);
+                Assert.Equal(RuntimeCtApiErrors.CitectErrorBase + 999u, result.Gle.Value);
+                Assert.Equal(999, result.CitectStatus.Value);
+            }
+
+            Assert.Equal(1, native.CloseCount);
+        }
+
+        [Fact]
+        public void CallCicodeWin32GleRidesDtoForServiceWholeCallMapping()
+        {
+            var native = new FakeNativeCtApi
+            {
+                CicodeReturnValue = 0,
+                CicodeResult = string.Empty,
+                CicodeGle = RuntimeCtApiErrors.ErrorPipeNotConnected
+            };
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native, allowRuntimeWrites: true))
+            {
+                RuntimeCicodeCallResult result = adapter.CallCicode("Version(0)");
+
+                Assert.False(result.Success);
+                Assert.Equal(233u, result.Gle.Value);
+                Assert.Null(result.CitectStatus);
+            }
+        }
+
+        [Fact]
+        public void CallCicodeLoadFailureThrowsInternalErrorCtapiLoadFailedMirrorReads()
+        {
+            var native = new FakeNativeCtApi
+            {
+                Loaded = false,
+                LoadGle = 126,
+                LoadDetail = "LoadLibrary('D:\\Bin\\ctapi.dll') failed (gle=126)"
+            };
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(native, allowRuntimeWrites: true))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    delegate { adapter.CallCicode("Version(0)"); });
+
+                Assert.Equal(ToolErrorCode.InternalError, ex.Code);
+                var details = Assert.IsType<Dictionary<string, object>>(ex.Details);
+                Assert.Equal("ctapi_load_failed", details["reason"]);
+                Assert.Equal(126u, details["gle"]);
+            }
+
+            Assert.Equal(0, native.OpenCount);
+            Assert.Equal(0, native.CicodeCount);
         }
 
         [Fact]

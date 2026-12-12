@@ -16,7 +16,8 @@ namespace CitechMcp.Server.Runtime
     /// satellite <c>Citect.Platform.Transport.Interfaces</c> is probed
     /// from the AppDomain base only) → <c>LoadLibrary(full path)</c> →
     /// <c>GetProcAddress</c> for <c>ctOpen</c>/<c>ctClose</c>/
-    /// <c>ctTagRead</c>. A naive <c>[DllImport("ctapi.dll")]</c> would
+    /// <c>ctTagRead</c>/<c>ctTagWrite</c>/<c>ctCicode</c>. A naive
+    /// <c>[DllImport("ctapi.dll")]</c> would
     /// hit <c>gle=126</c> and the managed-satellite
     /// <see cref="FileNotFoundException"/> inside <c>ctOpen</c>; both
     /// are mapped here to a load-failure detail + gle instead of ever
@@ -30,6 +31,14 @@ namespace CitechMcp.Server.Runtime
         private const int InitialBufferChars = 256;
         private const int RetryBufferChars = 1024;
 
+        /// <summary>
+        /// <c>ctCicode</c> result-buffer size (ticket #30): generous
+        /// (4096 chars) so legitimate result strings are not truncated
+        /// into a vendor-side failure (the help states a result longer
+        /// than the buffer fails the call even though the function ran).
+        /// </summary>
+        internal const int CicodeResultBufferChars = 4096;
+
         private readonly ICitectHostEnvironment _host;
         private readonly object _gate = new object();
 
@@ -42,6 +51,8 @@ namespace CitechMcp.Server.Runtime
         private CtOpenDelegate _ctOpen;
         private CtCloseDelegate _ctClose;
         private CtTagReadDelegate _ctTagRead;
+        private CtTagWriteDelegate _ctTagWrite;
+        private CtCicodeDelegate _ctCicode;
 
         public NativeCtApi(ICitectHostEnvironment host)
         {
@@ -115,9 +126,13 @@ namespace CitechMcp.Server.Runtime
                 IntPtr openPtr = NativeMethods.GetProcAddress(module, "ctOpen");
                 IntPtr closePtr = NativeMethods.GetProcAddress(module, "ctClose");
                 IntPtr readPtr = NativeMethods.GetProcAddress(module, "ctTagRead");
+                IntPtr writePtr = NativeMethods.GetProcAddress(module, "ctTagWrite");
+                IntPtr cicodePtr = NativeMethods.GetProcAddress(module, "ctCicode");
                 string missing = openPtr == IntPtr.Zero ? "ctOpen"
                     : closePtr == IntPtr.Zero ? "ctClose"
                     : readPtr == IntPtr.Zero ? "ctTagRead"
+                    : writePtr == IntPtr.Zero ? "ctTagWrite"
+                    : cicodePtr == IntPtr.Zero ? "ctCicode"
                     : null;
                 if (missing != null)
                 {
@@ -129,6 +144,8 @@ namespace CitechMcp.Server.Runtime
                 _ctOpen = (CtOpenDelegate)Marshal.GetDelegateForFunctionPointer(openPtr, typeof(CtOpenDelegate));
                 _ctClose = (CtCloseDelegate)Marshal.GetDelegateForFunctionPointer(closePtr, typeof(CtCloseDelegate));
                 _ctTagRead = (CtTagReadDelegate)Marshal.GetDelegateForFunctionPointer(readPtr, typeof(CtTagReadDelegate));
+                _ctTagWrite = (CtTagWriteDelegate)Marshal.GetDelegateForFunctionPointer(writePtr, typeof(CtTagWriteDelegate));
+                _ctCicode = (CtCicodeDelegate)Marshal.GetDelegateForFunctionPointer(cicodePtr, typeof(CtCicodeDelegate));
                 _loaded = true;
                 detail = null;
                 gle = 0;
@@ -236,6 +253,47 @@ namespace CitechMcp.Server.Runtime
             return false;
         }
 
+        public bool CtTagWrite(IntPtr handle, string tagName, string value, out uint gle)
+        {
+            gle = 0;
+            string detail;
+            uint loadGle;
+            if (!EnsureLoaded(out detail, out loadGle))
+            {
+                gle = loadGle;
+                return false;
+            }
+
+            // Value forwarded verbatim as an ANSI string (ADR 0016 Lane D
+            // proved ctTagWrite on Bool_MotorRun); no coercion here.
+            bool ok = _ctTagWrite(handle, tagName, value);
+            gle = (uint)Marshal.GetLastWin32Error();
+            return ok;
+        }
+
+        public uint CtCicode(IntPtr handle, string expression, out string result, out uint gle)
+        {
+            result = null;
+            gle = 0;
+            string detail;
+            uint loadGle;
+            if (!EnsureLoaded(out detail, out loadGle))
+            {
+                gle = loadGle;
+                return 0;
+            }
+
+            // Synchronous lane (ticket #30): window 0, mode 0, NULL
+            // overlapped. The 4096-char buffer is documented on the
+            // seam; a longer function result makes the vendor call
+            // report failure even though the function executed.
+            var buffer = new StringBuilder(CicodeResultBufferChars);
+            uint ret = _ctCicode(handle, expression, 0, 0, buffer, (uint)CicodeResultBufferChars, IntPtr.Zero);
+            gle = (uint)Marshal.GetLastWin32Error();
+            result = buffer.ToString().TrimEnd('\0');
+            return ret;
+        }
+
         [UnmanagedFunctionPointer(CallingConvention.StdCall, SetLastError = true)]
         private delegate IntPtr CtOpenDelegate(IntPtr computer, IntPtr user, IntPtr password, uint mode);
 
@@ -248,6 +306,22 @@ namespace CitechMcp.Server.Runtime
             [MarshalAs(UnmanagedType.LPStr)] string tagName,
             [MarshalAs(UnmanagedType.LPStr)] StringBuilder buffer,
             uint length);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall, SetLastError = true)]
+        private delegate bool CtTagWriteDelegate(
+            IntPtr handle,
+            [MarshalAs(UnmanagedType.LPStr)] string tagName,
+            [MarshalAs(UnmanagedType.LPStr)] string value);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall, SetLastError = true)]
+        private delegate uint CtCicodeDelegate(
+            IntPtr handle,
+            [MarshalAs(UnmanagedType.LPStr)] string expression,
+            uint window,
+            uint mode,
+            [MarshalAs(UnmanagedType.LPStr)] StringBuilder resultBuffer,
+            uint length,
+            IntPtr overlapped);
 
         private static class NativeMethods
         {

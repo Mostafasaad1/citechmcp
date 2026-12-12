@@ -8,17 +8,23 @@ namespace CitechMcp.Tests.Fakes
 {
     /// <summary>
     /// Deterministic in-memory <see cref="ICtApiRuntimeBridge"/> for
-    /// offline tests (ticket #29): configured status snapshot, tag
+    /// offline tests (tickets #29/#30): configured status snapshot, tag
     /// values/failures (unknown tags default to the spike-frozen
-    /// Citect status 424), whole-call connect/load failures mapped the
-    /// way the production adapter maps them, and a configurable
-    /// screenshot capture/failure. Every method records its call and
-    /// the calling managed thread id first, so tests can prove e.g.
-    /// that validation failures never reach the bridge. No real
+    /// Citect status 424, for writes too), whole-call connect/load
+    /// failures mapped the way the production adapter maps them, a
+    /// configurable screenshot capture/failure, and scriptable gated
+    /// writes/<c>ctCicode</c> outcomes (success updates the in-memory
+    /// tag store; per-tag/per-call gle injection rides the result
+    /// DTOs). Every method records its call and the calling managed
+    /// thread id first, so tests can prove e.g. that gate refusals and
+    /// validation failures never reach the bridge. No real
     /// <c>ctapi.dll</c> is loaded and no live **Runtime** is touched.
     /// (MTA-worker threading itself is proven at the adapter/native
     /// seam in <c>CtApiRuntimeAdapterTests</c>; this fake sits above
-    /// that seam, mirroring <c>FakeGraphicsBuilderBridge</c>.)
+    /// that seam, mirroring <c>FakeGraphicsBuilderBridge</c>. The
+    /// Runtime Write Gate itself lives in the Core service, so this
+    /// fake assumes its caller is already gated — gate-off proofs
+    /// assert this fake was never called at all.)
     /// </summary>
     public sealed class FakeCtApiRuntimeBridge : ICtApiRuntimeBridge
     {
@@ -26,6 +32,7 @@ namespace CitechMcp.Tests.Fakes
         {
             TagValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             TagErrorGles = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            TagWriteErrorGles = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             CallLog = new List<string>();
             CallThreadIds = new List<int>();
         }
@@ -39,14 +46,30 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>Per-tag failure gle by name; wins over <see cref="TagValues"/>.</summary>
         public Dictionary<string, uint> TagErrorGles { get; }
 
+        /// <summary>Per-tag <c>ctTagWrite</c> failure gle by name; wins over the known-tag store (unknown tags default to 424).</summary>
+        public Dictionary<string, uint> TagWriteErrorGles { get; }
+
+        /// <summary>Scripted <c>ctCicode</c> result returned verbatim when set (after load/connect checks); null uses the <see cref="CicodeReturnValue"/>/<see cref="CicodeResult"/>/<see cref="CicodeErrorGle"/> fields.</summary>
+        public RuntimeCicodeCallResult CicodeToReturn { get; set; }
+
+        /// <summary>Raw <c>DWORD</c> return for the default <c>CallCicode</c> outcome (default 1 = TRUE).</summary>
+        public uint CicodeReturnValue { get; set; } = 1;
+
+        /// <summary>Result-buffer string for the default <c>CallCicode</c> outcome (default null ⇒ "").</summary>
+        public string CicodeResult { get; set; }
+
+        /// <summary>When set, the default <c>CallCicode</c> outcome fails with this gle and a 0 return value (use <see cref="CicodeToReturn"/> to script any other return/result combination).</summary>
+        public uint? CicodeErrorGle { get; set; }
+
         /// <summary>
-        /// When set, ReadTags fails whole-call as a connect failure with
-        /// this gle: 2/233 map to validation_failed/runtime_not_running,
-        /// anything else to internal_error (production-adapter mapping).
+        /// When set, every CtAPI operation fails whole-call as a connect
+        /// failure with this gle: 2/233 map to
+        /// validation_failed/runtime_not_running, anything else to
+        /// internal_error (production-adapter mapping).
         /// </summary>
         public uint? ConnectGle { get; set; }
 
-        /// <summary>When set, ReadTags throws this (load failure); GetStatus reports its message as load-error data.</summary>
+        /// <summary>When set, CtAPI operations throw this (load failure); GetStatus reports its message as load-error data.</summary>
         public ToolException LoadFailure { get; set; }
 
         /// <summary>Capture returned by CaptureRuntimeScreenshot; null mimics "no Client window" (the fake throws runtime_not_running).</summary>
@@ -67,6 +90,15 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>project_name argument of the most recent CaptureRuntimeScreenshot call.</summary>
         public string LastScreenshotProjectName { get; private set; }
 
+        /// <summary>Tag name passed to the most recent WriteTag call.</summary>
+        public string LastWriteTagName { get; private set; }
+
+        /// <summary>Value passed to the most recent WriteTag call (verbatim).</summary>
+        public string LastWriteValue { get; private set; }
+
+        /// <summary>Expression passed to the most recent CallCicode call (verbatim).</summary>
+        public string LastCicodeExpression { get; private set; }
+
         public int ReadTagsCallCount
         {
             get { return CallLog.FindAll(entry => entry == "ReadTags").Count; }
@@ -75,6 +107,16 @@ namespace CitechMcp.Tests.Fakes
         public int ScreenshotCallCount
         {
             get { return CallLog.FindAll(entry => entry == "CaptureRuntimeScreenshot").Count; }
+        }
+
+        public int WriteTagCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "WriteTag").Count; }
+        }
+
+        public int CallCicodeCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "CallCicode").Count; }
         }
 
         public RuntimeStatusSnapshot GetStatus()
@@ -107,29 +149,7 @@ namespace CitechMcp.Tests.Fakes
 
             if (ConnectGle.HasValue)
             {
-                uint gle = ConnectGle.Value;
-                if (RuntimeCtApiErrors.IsNotRunningGle(gle))
-                {
-                    throw new ToolException(
-                        ToolErrorCode.ValidationFailed,
-                        "Citect Runtime is not running (no CtAPI connection could be opened, gle=" + gle + ").",
-                        new Dictionary<string, object>
-                        {
-                            { "reason", RuntimeService.ReasonRuntimeNotRunning },
-                            { "gle", gle },
-                            { "citect_status", null }
-                        });
-                }
-
-                throw new ToolException(
-                    ToolErrorCode.InternalError,
-                    "CtAPI connect to the running Runtime failed (gle=" + gle + ").",
-                    new Dictionary<string, object>
-                    {
-                        { "reason", "ctapi_connect_failed" },
-                        { "gle", gle },
-                        { "citect_status", null }
-                    });
+                throw ConnectFailure(ConnectGle.Value);
             }
 
             var results = new List<RuntimeTagReadResult>();
@@ -159,6 +179,102 @@ namespace CitechMcp.Tests.Fakes
             }
 
             return results;
+        }
+
+        public RuntimeTagWriteResult WriteTag(string tagName, string value)
+        {
+            Record("WriteTag");
+            LastWriteTagName = tagName;
+            LastWriteValue = value;
+
+            if (LoadFailure != null)
+            {
+                throw LoadFailure;
+            }
+
+            if (ConnectGle.HasValue)
+            {
+                throw ConnectFailure(ConnectGle.Value);
+            }
+
+            uint errorGle;
+            if (tagName != null && TagWriteErrorGles.TryGetValue(tagName, out errorGle))
+            {
+                return RuntimeTagWriteResult.Failed(
+                    tagName, errorGle, "ctTagWrite failed for tag '" + tagName + "' (gle=" + errorGle + ").");
+            }
+
+            if (tagName != null && TagValues.ContainsKey(tagName))
+            {
+                // Successful write updates the in-memory store so a
+                // subsequent read observes the new value.
+                TagValues[tagName] = value;
+                return RuntimeTagWriteResult.Ok(tagName);
+            }
+
+            // Spike-frozen unknown-tag behaviour (ADR 0016 Lane D reads;
+            // designed-for writes, live confirmation in hardening #32).
+            uint gle = RuntimeCtApiErrors.CitectErrorBase + RuntimeCtApiErrors.UnknownTagCitectStatus;
+            return RuntimeTagWriteResult.Failed(
+                tagName, gle, "ctTagWrite failed for tag '" + tagName + "' (gle=" + gle + ", citect_status=424).");
+        }
+
+        public RuntimeCicodeCallResult CallCicode(string expression)
+        {
+            Record("CallCicode");
+            LastCicodeExpression = expression;
+
+            if (LoadFailure != null)
+            {
+                throw LoadFailure;
+            }
+
+            if (ConnectGle.HasValue)
+            {
+                throw ConnectFailure(ConnectGle.Value);
+            }
+
+            if (CicodeToReturn != null)
+            {
+                return CicodeToReturn;
+            }
+
+            if (CicodeErrorGle.HasValue)
+            {
+                uint gle = CicodeErrorGle.Value;
+                return RuntimeCicodeCallResult.Failed(
+                    expression, 0, CicodeResult ?? string.Empty, gle,
+                    "ctCicode failed for expression '" + expression + "' (gle=" + gle + ").");
+            }
+
+            return RuntimeCicodeCallResult.Ok(expression, CicodeReturnValue, CicodeResult ?? string.Empty);
+        }
+
+        /// <summary>Production-adapter connect mapping, shared by every fake operation (frozen #29 shapes).</summary>
+        private static ToolException ConnectFailure(uint gle)
+        {
+            if (RuntimeCtApiErrors.IsNotRunningGle(gle))
+            {
+                return new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Citect Runtime is not running (no CtAPI connection could be opened, gle=" + gle + ").",
+                    new Dictionary<string, object>
+                    {
+                        { "reason", RuntimeService.ReasonRuntimeNotRunning },
+                        { "gle", gle },
+                        { "citect_status", null }
+                    });
+            }
+
+            return new ToolException(
+                ToolErrorCode.InternalError,
+                "CtAPI connect to the running Runtime failed (gle=" + gle + ").",
+                new Dictionary<string, object>
+                {
+                    { "reason", "ctapi_connect_failed" },
+                    { "gle", gle },
+                    { "citect_status", null }
+                });
         }
 
         public PreviewCapture CaptureRuntimeScreenshot(string projectName)

@@ -28,14 +28,22 @@ namespace CitechMcp.Core.Seams
     /// <c>internal_error</c> with raw gle in details. Per-tag Citect-status
     /// failures ride on the results for <see cref="RuntimeCtApiErrors"/>
     /// mapping by the caller.</item>
+    /// <item><see cref="WriteTag"/>/<see cref="CallCicode"/> (ticket #30,
+    /// gated): single-tag <c>ctTagWrite</c> / single verbatim
+    /// <c>ctCicode</c> call on the same per-call MTA Lane-A lifecycle as
+    /// reads. Native-call failures ride the result DTOs (the caller maps
+    /// Citect statuses and Win32 transport gles); load/connect/timeout
+    /// whole-call failures throw exactly like <see cref="ReadTags"/>.
+    /// Implementations may assume the caller already passed the
+    /// <b>Runtime Write Gate</b> — the Core runtime service enforces it
+    /// before any bridge contact (and the production adapter refuses
+    /// again when constructed gate-closed), so these methods are only
+    /// ever reached with the gate open.</item>
     /// <item><see cref="CaptureRuntimeScreenshot"/> throws
     /// <c>validation_failed</c> with <c>reason=runtime_not_running</c>
     /// when no Runtime Client window qualifies; it never touches CtAPI
     /// and never disturbs any process.</item>
     /// </list>
-    /// Read-only in this slice: no gated writes/<c>ctCicode</c> exist on
-    /// this seam yet (ticket #30 adds them behind the
-    /// <b>Runtime Write Gate</b>).
     /// </summary>
     public interface ICtApiRuntimeBridge
     {
@@ -57,6 +65,38 @@ namespace CitechMcp.Core.Seams
         /// as documented on the interface.
         /// </summary>
         IReadOnlyList<RuntimeTagReadResult> ReadTags(IReadOnlyList<string> tagNames);
+
+        /// <summary>
+        /// Writes one named **Variable Tag** via <c>ctTagWrite</c> on a fresh
+        /// per-call connection (same lifecycle as <see cref="ReadTags"/>).
+        /// <paramref name="value"/> is the caller's string forwarded
+        /// <b>verbatim</b> — no numeric/bool coercion (callers pass
+        /// <c>"0"</c>/<c>"1"</c>/<c>"3.14"</c>). Native-call failures ride
+        /// the returned DTO (424 ⇒ <c>not_found</c> mapping by the caller;
+        /// unproven for writes by the spike — designed for it, live
+        /// confirmation is hardening #32); load/connect failures throw
+        /// whole-call exactly like reads. Gate enforcement is the
+        /// caller's contract (see the interface remarks): this method is
+        /// only invoked after the **Runtime Write Gate** passed.
+        /// </summary>
+        RuntimeTagWriteResult WriteTag(string tagName, string value);
+
+        /// <summary>
+        /// Executes one Cicode function call via synchronous
+        /// <c>ctCicode</c> (NULL overlapped, 4096-char result buffer) on
+        /// a fresh per-call connection (same lifecycle as
+        /// <see cref="ReadTags"/>). <paramref name="expression"/> is
+        /// forwarded <b>verbatim</b> — per ADR 0016 <c>ctCicode</c> takes
+        /// a single function-call string (e.g. <c>Version(0)</c>), not a
+        /// general expression, and this seam never validates grammar:
+        /// non-call-shaped input surfaces as a Citect error on the DTO.
+        /// Citect-status failures ride the DTO as data; Win32
+        /// transport/not-running gles ride it too and the caller maps them
+        /// to whole-call errors; load/connect failures throw like reads.
+        /// Gate enforcement is the caller's contract (see
+        /// <see cref="WriteTag"/>).
+        /// </summary>
+        RuntimeCicodeCallResult CallCicode(string expression);
 
         /// <summary>
         /// <c>PrintWindow</c> capture of the **Runtime** Client window

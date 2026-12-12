@@ -9,10 +9,17 @@ using CitechMcp.Core.Tools;
 namespace CitechMcp.Server.Runtime
 {
     /// <summary>
-    /// Production <see cref="ICtApiRuntimeBridge"/> (ticket #29, ADR
-    /// 0012/0016): in-process 32-bit CtAPI from the x86 server process,
-    /// behind the <see cref="INativeCtApi"/> seam so tests substitute a
-    /// recording fake and no live **Runtime** is touched offline.
+    /// Production <see cref="ICtApiRuntimeBridge"/> (tickets #29/#30,
+    /// ADR 0012/0016): in-process 32-bit CtAPI from the x86 server
+    /// process, behind the <see cref="INativeCtApi"/> seam so tests
+    /// substitute a recording fake and no live **Runtime** is touched
+    /// offline. The gated writes (<c>ctTagWrite</c>/<c>ctCicode</c>)
+    /// run the identical per-call MTA Lane-A lifecycle; the
+    /// <b>Runtime Write Gate</b> is enforced first in the Core service
+    /// and again here (defense in depth — this adapter is constructed
+    /// gate-closed by default and refuses before any queue/native
+    /// contact unless production composition passed the parsed
+    /// <c>--allow-runtime-writes</c> value).
     ///
     /// Threading/lifecycle (decided from spike evidence):
     /// <list type="bullet">
@@ -56,16 +63,23 @@ namespace CitechMcp.Server.Runtime
     {
         private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
         private const double TagSecondsPerTag = 15.0;
+        private const double CicodeSeconds = 30.0;
 
         private readonly ICitechMcpLogger _logger;
         private readonly INativeCtApi _native;
         private readonly Func<string, PreviewCapture> _captureScreenshot;
         private readonly Func<IReadOnlyList<RuntimeServerProcess>> _processProbe;
         private readonly MtaWorkerQueue _queue;
+        private readonly bool _runtimeWritesAllowed;
         private bool _disposed;
 
         public CtApiRuntimeAdapter(ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger)
-            : this(hostEnvironment, logger, new NativeCtApi(hostEnvironment), null, null, null)
+            : this(hostEnvironment, logger, false)
+        {
+        }
+
+        public CtApiRuntimeAdapter(ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger, bool runtimeWritesAllowed)
+            : this(hostEnvironment, logger, new NativeCtApi(hostEnvironment), null, null, null, runtimeWritesAllowed)
         {
         }
 
@@ -75,13 +89,15 @@ namespace CitechMcp.Server.Runtime
             INativeCtApi nativeApi,
             Func<string, PreviewCapture> captureScreenshot,
             Func<IReadOnlyList<RuntimeServerProcess>> processProbe,
-            MtaWorkerQueue queue)
+            MtaWorkerQueue queue,
+            bool runtimeWritesAllowed = false)
         {
             _logger = logger;
             _native = nativeApi ?? throw new ArgumentNullException(nameof(nativeApi));
             _captureScreenshot = captureScreenshot ?? RuntimeWindowCapture.CaptureRuntimeScreenshot;
             _processProbe = processProbe ?? DefaultProcessProbe;
             _queue = queue ?? new MtaWorkerQueue();
+            _runtimeWritesAllowed = runtimeWritesAllowed;
         }
 
         /// <summary>
@@ -216,49 +232,7 @@ namespace CitechMcp.Server.Runtime
 
         private IReadOnlyList<RuntimeTagReadResult> ReadTagsCore(IReadOnlyList<string> tagNames)
         {
-            string loadDetail;
-            uint loadGle;
-            if (!_native.EnsureLoaded(out loadDetail, out loadGle))
-            {
-                throw new ToolException(
-                    ToolErrorCode.InternalError,
-                    "CtAPI library could not be loaded: " + loadDetail,
-                    new Dictionary<string, object>
-                    {
-                        { "reason", "ctapi_load_failed" },
-                        { "detail", loadDetail },
-                        { "gle", loadGle },
-                        { "citect_status", StatusOrNull(loadGle) }
-                    });
-            }
-
-            uint gle;
-            IntPtr handle = _native.CtOpen(out gle);
-            if (handle == IntPtr.Zero)
-            {
-                if (RuntimeCtApiErrors.IsNotRunningGle(gle))
-                {
-                    throw new ToolException(
-                        ToolErrorCode.ValidationFailed,
-                        "Citect Runtime is not running (no CtAPI connection could be opened, gle=" + gle + ").",
-                        new Dictionary<string, object>
-                        {
-                            { "reason", RuntimeService.ReasonRuntimeNotRunning },
-                            { "gle", gle },
-                            { "citect_status", StatusOrNull(gle) }
-                        });
-                }
-
-                throw new ToolException(
-                    ToolErrorCode.InternalError,
-                    "CtAPI connect to the running Runtime failed (gle=" + gle + ").",
-                    new Dictionary<string, object>
-                    {
-                        { "reason", "ctapi_connect_failed" },
-                        { "gle", gle },
-                        { "citect_status", StatusOrNull(gle) }
-                    });
-            }
+            IntPtr handle = OpenConnectionOrThrow();
 
             var results = new List<RuntimeTagReadResult>();
             bool transportDead = false;
@@ -315,6 +289,263 @@ namespace CitechMcp.Server.Runtime
         }
 
         /// <summary>
+        /// Gated single-tag write: per-call connect → <c>ctTagWrite</c>
+        /// (value verbatim) → close, all on the MTA worker. The
+        /// <b>Runtime Write Gate</b> is re-checked here before any
+        /// queue/native contact (defense in depth — the Core service
+        /// already refused gate-closed calls before reaching this
+        /// bridge). Native-call failures ride the DTO; load/connect
+        /// whole-call failures throw exactly like reads.
+        /// </summary>
+        public RuntimeTagWriteResult WriteTag(string tagName, string value)
+        {
+            RequireRuntimeWritesAllowed(
+                "runtime_write_tag",
+                "tag '" + (tagName ?? "(missing)") + "'");
+            if (string.IsNullOrWhiteSpace(tagName))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Argument 'tag_name' is required and must be a non-empty string.",
+                    new Dictionary<string, object> { { "reason", "tag_name_required" } });
+            }
+
+            if (value == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Argument 'value' is required and must be a string forwarded verbatim to ctTagWrite.",
+                    new Dictionary<string, object> { { "reason", "value_required" } });
+            }
+
+            TimeSpan timeout = TimeSpan.FromSeconds(ConnectTimeout.TotalSeconds + TagSecondsPerTag);
+            try
+            {
+                return _queue.Invoke<RuntimeTagWriteResult>(
+                    delegate { return WriteTagCore(tagName, value); },
+                    timeout,
+                    "ctTagWrite");
+            }
+            catch (TimeoutException ex)
+            {
+                if (_logger != null)
+                {
+                    _logger.Warning("CtAPI runtime write timed out: " + ex.Message);
+                }
+
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Writing a Variable Tag in the Runtime timed out (" + ex.Message + ")",
+                    new Dictionary<string, object>
+                    {
+                        { "reason", "ctapi_timeout" },
+                        { "timeout_seconds", timeout.TotalSeconds },
+                        { "tag_name", tagName }
+                    });
+            }
+        }
+
+        private RuntimeTagWriteResult WriteTagCore(string tagName, string value)
+        {
+            IntPtr handle = OpenConnectionOrThrow();
+            try
+            {
+                uint gle;
+                bool ok = _native.CtTagWrite(handle, tagName, value, out gle);
+                if (ok)
+                {
+                    return RuntimeTagWriteResult.Ok(tagName);
+                }
+
+                return RuntimeTagWriteResult.Failed(tagName, gle, TagWriteFailureMessage(tagName, gle));
+            }
+            finally
+            {
+                CloseQuietly(handle);
+            }
+        }
+
+        /// <summary>
+        /// Gated Cicode call: per-call connect → synchronous
+        /// <c>ctCicode</c> (expression verbatim, 4096-char result
+        /// buffer, NULL overlapped) → close, all on the MTA worker.
+        /// The <b>Runtime Write Gate</b> is re-checked here before any
+        /// queue/native contact (see <see cref="WriteTag"/>). The raw
+        /// DWORD return rides the DTO (<c>ReturnValue</c>; success =
+        /// non-zero); load/connect whole-call failures throw exactly
+        /// like reads.
+        /// </summary>
+        public RuntimeCicodeCallResult CallCicode(string expression)
+        {
+            RequireRuntimeWritesAllowed(
+                "runtime_call_cicode",
+                "expression '" + TruncateForLog(expression, 200) + "'");
+            if (string.IsNullOrWhiteSpace(expression))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Argument 'expression' is required and must be a non-empty string.",
+                    new Dictionary<string, object> { { "reason", "expression_required" } });
+            }
+
+            // ADR 0016 budget: connect 15s + Cicode 30s (a long-running
+            // function call may legitimately outlast a tag call).
+            TimeSpan timeout = TimeSpan.FromSeconds(ConnectTimeout.TotalSeconds + CicodeSeconds);
+            try
+            {
+                return _queue.Invoke<RuntimeCicodeCallResult>(
+                    delegate { return CallCicodeCore(expression); },
+                    timeout,
+                    "ctCicode");
+            }
+            catch (TimeoutException ex)
+            {
+                if (_logger != null)
+                {
+                    _logger.Warning("CtAPI runtime Cicode call timed out: " + ex.Message);
+                }
+
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Executing Cicode in the Runtime timed out (" + ex.Message + ")",
+                    new Dictionary<string, object>
+                    {
+                        { "reason", "ctapi_timeout" },
+                        { "timeout_seconds", timeout.TotalSeconds }
+                    });
+            }
+        }
+
+        private RuntimeCicodeCallResult CallCicodeCore(string expression)
+        {
+            IntPtr handle = OpenConnectionOrThrow();
+            try
+            {
+                string result;
+                uint gle;
+                uint ret = _native.CtCicode(handle, expression, out result, out gle);
+                if (ret != 0)
+                {
+                    return RuntimeCicodeCallResult.Ok(expression, ret, result);
+                }
+
+                return RuntimeCicodeCallResult.Failed(
+                    expression, ret, result, gle, CicodeFailureMessage(expression, gle));
+            }
+            finally
+            {
+                CloseQuietly(handle);
+            }
+        }
+
+        /// <summary>
+        /// Shared load + Lane-A connect for every per-call operation
+        /// (reads and gated writes): load failure ⇒
+        /// <c>internal_error</c>/<c>ctapi_load_failed</c>; connect gle
+        /// 2/233 ⇒ <c>validation_failed</c>/<c>runtime_not_running</c>;
+        /// other connect Win32 ⇒ <c>internal_error</c>/
+        /// <c>ctapi_connect_failed</c> — the frozen #29 shapes, verbatim.
+        /// Mode 0: <c>CT_OPEN_READ_ONLY</c> is deliberately not used
+        /// (ADR 0016/0017: it would corrupt gated-off error shapes; the
+        /// gate is enforced in-process before this point).
+        /// </summary>
+        private IntPtr OpenConnectionOrThrow()
+        {
+            string loadDetail;
+            uint loadGle;
+            if (!_native.EnsureLoaded(out loadDetail, out loadGle))
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "CtAPI library could not be loaded: " + loadDetail,
+                    new Dictionary<string, object>
+                    {
+                        { "reason", "ctapi_load_failed" },
+                        { "detail", loadDetail },
+                        { "gle", loadGle },
+                        { "citect_status", StatusOrNull(loadGle) }
+                    });
+            }
+
+            uint gle;
+            IntPtr handle = _native.CtOpen(out gle);
+            if (handle == IntPtr.Zero)
+            {
+                if (RuntimeCtApiErrors.IsNotRunningGle(gle))
+                {
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "Citect Runtime is not running (no CtAPI connection could be opened, gle=" + gle + ").",
+                        new Dictionary<string, object>
+                        {
+                            { "reason", RuntimeService.ReasonRuntimeNotRunning },
+                            { "gle", gle },
+                            { "citect_status", StatusOrNull(gle) }
+                        });
+                }
+
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "CtAPI connect to the running Runtime failed (gle=" + gle + ").",
+                    new Dictionary<string, object>
+                    {
+                        { "reason", "ctapi_connect_failed" },
+                        { "gle", gle },
+                        { "citect_status", StatusOrNull(gle) }
+                    });
+            }
+
+            return handle;
+        }
+
+        /// <summary>
+        /// Adapter-side Runtime Write Gate (defense in depth): refuses
+        /// before any queue/native contact when this adapter was not
+        /// constructed with writes allowed, logging the refusal like
+        /// the service does. In the production path the Core service
+        /// gate fires first with this same parsed flag.
+        /// </summary>
+        private void RequireRuntimeWritesAllowed(string toolName, string subject)
+        {
+            if (_runtimeWritesAllowed)
+            {
+                return;
+            }
+
+            if (_logger != null)
+            {
+                _logger.Warning(toolName + " refused (reason=" + RuntimeService.ReasonRuntimeWritesDisabled
+                    + ") for " + subject + "; restart the server with " + RuntimeService.AllowRuntimeWritesFlag
+                    + " to enable gated runtime writes.");
+            }
+
+            throw new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Runtime writes are disabled: '" + toolName + "' refused before any Runtime contact. "
+                    + "Restart the server with " + RuntimeService.AllowRuntimeWritesFlag
+                    + " to enable gated runtime writes.",
+                new Dictionary<string, object>
+                {
+                    { "reason", RuntimeService.ReasonRuntimeWritesDisabled },
+                    { "flag", RuntimeService.AllowRuntimeWritesFlag }
+                });
+        }
+
+        private void CloseQuietly(IntPtr handle)
+        {
+            try
+            {
+                uint ignored;
+                _native.CtClose(handle, out ignored);
+            }
+            catch (Exception)
+            {
+                // Close failure on a per-call handle: nothing sane to
+                // retry; the collected result already stands.
+            }
+        }
+
+        /// <summary>
         /// PrintWindow capture via the injected/production capture
         /// lane. No CtAPI involvement and no process is disturbed.
         /// A null capture (no qualifying Client window) maps to the
@@ -357,6 +588,35 @@ namespace CitechMcp.Server.Runtime
             int? status = RuntimeCtApiErrors.CitectStatusOf(gle);
             return "ctTagRead failed for tag '" + tagName + "' (gle=" + gle
                 + (status.HasValue ? ", citect_status=" + status.Value : string.Empty) + ").";
+        }
+
+        private static string TagWriteFailureMessage(string tagName, uint gle)
+        {
+            int? status = RuntimeCtApiErrors.CitectStatusOf(gle);
+            return "ctTagWrite failed for tag '" + tagName + "' (gle=" + gle
+                + (status.HasValue ? ", citect_status=" + status.Value : string.Empty) + ").";
+        }
+
+        private static string CicodeFailureMessage(string expression, uint gle)
+        {
+            int? status = RuntimeCtApiErrors.CitectStatusOf(gle);
+            return "ctCicode failed for expression '" + TruncateForLog(expression, 200) + "' (gle=" + gle
+                + (status.HasValue ? ", citect_status=" + status.Value : string.Empty) + ").";
+        }
+
+        private static string TruncateForLog(string text, int maxChars)
+        {
+            if (text == null)
+            {
+                return "(missing)";
+            }
+
+            if (text.Length <= maxChars)
+            {
+                return text;
+            }
+
+            return text.Substring(0, maxChars) + "...";
         }
 
         /// <summary>

@@ -36,6 +36,20 @@ namespace CitechMcp.Core.Tools
         /// </summary>
         public ICtApiRuntimeBridge RuntimeBridge { get; set; }
 
+        /// <summary>
+        /// <b>Runtime Write Gate</b> state (ticket #30, ADR 0012): true
+        /// only when the server was launched with
+        /// <c>--allow-runtime-writes</c>. Defaults false (fail closed):
+        /// contexts built by pre-gate tests keep compiling/running and
+        /// their <c>runtime_write_tag</c>/<c>runtime_call_cicode</c>
+        /// calls refuse with <c>runtime_writes_disabled</c> before any
+        /// bridge contact. Production composition sets this once from
+        /// the parsed startup flag; the Core runtime service enforces
+        /// it, and the production adapter carries the same parsed value
+        /// as a second, fail-closed layer.
+        /// </summary>
+        public bool RuntimeWritesAllowed { get; set; }
+
         public ICitechMcpLogger Logger { get; }
 
         /// <summary>

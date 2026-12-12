@@ -2,15 +2,15 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using CitechMcp.Core.Environment;
+using CitechMcp.Core.Logging;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 
 namespace CitechMcp.Core.Runtime
 {
     /// <summary>
-    /// Core service behind the ticket #29 read-only **Runtime** tools
-    /// (<c>runtime_status</c>, <c>runtime_read_tags</c>,
-    /// <c>runtime_capture_screenshot</c>), over the
+    /// Core service behind the **Runtime** tools (ticket #29 read-only
+    /// tools plus the ticket #30 gated writes), over the
     /// <see cref="ICtApiRuntimeBridge"/> seam (ADR 0012/0016). The
     /// service owns argument validation and the frozen wire shapes;
     /// the Server adapter owns CtAPI/Win32 mechanics on its MTA worker.
@@ -40,17 +40,48 @@ namespace CitechMcp.Core.Runtime
     /// (<c>capture_source="runtime_window"</c>); not-running (no
     /// qualifying Client window) is <c>validation_failed</c> with
     /// <c>reason=runtime_not_running</c> from the bridge.</item>
+    /// <item>Gated writes (ticket #30, spec story 23): the
+    /// <b>Runtime Write Gate</b> is checked <b>first</b> in this service
+    /// — before argument validation and before any bridge contact — via
+    /// <see cref="ToolContext.RuntimeWritesAllowed"/> (parsed once from
+    /// the <c>--allow-runtime-writes</c> startup flag; default false).
+    /// Gate-closed calls fail <c>validation_failed</c> with
+    /// <c>reason=runtime_writes_disabled</c> naming the flag, with zero
+    /// bridge/native calls; every gated attempt (refused or executed) is
+    /// logged through <see cref="ToolContext.Logger"/> only (never
+    /// stdout), with expression heads truncated to 200 chars.
+    /// <c>runtime_write_tag</c> forwards its string
+    /// <c>value</c> verbatim to <c>ctTagWrite</c> (no coercion) and
+    /// returns <c>{tag_name, value_written, project_name}</c> on success;
+    /// native failures map via <see cref="RuntimeCtApiErrors"/> (424 ⇒
+    /// <c>not_found</c>). <c>runtime_call_cicode</c> forwards its
+    /// expression verbatim to synchronous <c>ctCicode</c> (4096-char
+    /// result buffer): Citect-status failures are data
+    /// (<c>success:false</c> on an ok result), Win32 transport /
+    /// not-running / load failures are whole-call errors mirroring the
+    /// read lane.</item>
     /// </list>
-    /// <c>project_name</c> on read/screenshot is accepted for symmetry
-    /// only: when provided it must be a single path segment; the
-    /// Runtime tools never switch projects (CtAPI has no such lever in
-    /// this slice — for screenshots it only narrows window-title
-    /// matching in the adapter). No writes exist in this slice.
+    /// <c>project_name</c> on read/screenshot/write/call is accepted for
+    /// symmetry only: when provided it must be a single path segment;
+    /// the Runtime tools never switch projects (CtAPI has no such lever
+    /// in this slice — for screenshots it only narrows window-title
+    /// matching in the adapter).
     /// </summary>
     public sealed class RuntimeService
     {
         /// <summary>Frozen <c>reason</c> detail for whole-call not-running failures (spec story 25).</summary>
         public const string ReasonRuntimeNotRunning = "runtime_not_running";
+
+        /// <summary>Frozen <c>reason</c> detail for Runtime Write Gate refusals (ticket #30, ADR 0012).</summary>
+        public const string ReasonRuntimeWritesDisabled = "runtime_writes_disabled";
+
+        /// <summary>Frozen <c>reason</c> detail for mid-call Win32 transport failures on gated calls (ticket #30).</summary>
+        public const string ReasonCtapiTransportFailed = "ctapi_transport_failed";
+
+        /// <summary>The startup flag that opens the <b>Runtime Write Gate</b> (named in every refusal).</summary>
+        public const string AllowRuntimeWritesFlag = "--allow-runtime-writes";
+
+        private const int LogExpressionHeadChars = 200;
 
         private readonly ToolContext _context;
 
@@ -217,6 +248,215 @@ namespace CitechMcp.Core.Runtime
         }
 
         // ------------------------------------------------------------------
+        // runtime_write_tag / runtime_call_cicode (story 23) — gated writes
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Writes exactly one **Variable Tag** through the bridge. The
+        /// <b>Runtime Write Gate</b> is checked first (before validation
+        /// and any bridge contact): gate-closed ⇒
+        /// <c>validation_failed</c>/<c>reason=runtime_writes_disabled</c>
+        /// naming <c>--allow-runtime-writes</c>. Gate-open argument
+        /// problems (missing/non-string <c>tag_name</c>/<c>value</c>,
+        /// blank tag, non-single-segment <c>project_name</c>) fail
+        /// <c>validation_failed</c> before bridge contact. <c>value</c>
+        /// is a string forwarded verbatim to <c>ctTagWrite</c> — no
+        /// numeric/bool coercion (non-string values are rejected) — and
+        /// echoed back as <c>value_written</c>. Native failures map via
+        /// <see cref="RuntimeCtApiErrors.PerTagErrorCode"/> (424 ⇒
+        /// <c>not_found</c> with gle/citect_status details; Win32 2/233
+        /// ⇒ <c>validation_failed</c>/<c>reason=runtime_not_running</c>);
+        /// load/connect bridge failures propagate mirroring reads.
+        /// Every attempt is logged (refused ⇒ Warning; executed ⇒
+        /// Info on success, Warning on failure).
+        /// </summary>
+        public ToolResult RuntimeWriteTag(IReadOnlyDictionary<string, object> arguments)
+        {
+            // GATE FIRST (ticket #30): before validation, before bridge.
+            string peekedTag = PeekStringArgument(arguments, "tag_name");
+            RequireRuntimeWritesAllowed(
+                "runtime_write_tag",
+                "tag '" + (peekedTag ?? "(missing)") + "'");
+
+            string projectName = ReadOptionalProjectName(arguments);
+            string tagName = ReadRequiredVerbatimString(arguments, "tag_name", false,
+                "Argument 'tag_name' is required and must be a non-empty string.");
+            string value = ReadRequiredVerbatimString(arguments, "value", true,
+                "Argument 'value' is required and must be a string forwarded verbatim to ctTagWrite "
+                + "(no numeric/bool coercion — pass e.g. \"0\", \"1\", \"3.14\").");
+
+            ICtApiRuntimeBridge bridge = RequireBridge();
+            RuntimeTagWriteResult result;
+            try
+            {
+                result = bridge.WriteTag(tagName, value);
+            }
+            catch (Exception ex)
+            {
+                LogWarning("runtime_write_tag executed: tag '" + tagName
+                    + "' failed (outcome=error): " + ex.Message);
+                throw;
+            }
+
+            if (result == null)
+            {
+                string message = "Runtime bridge returned no result for runtime_write_tag.";
+                LogWarning("runtime_write_tag executed: tag '" + tagName
+                    + "' failed (outcome=error): " + message);
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    message,
+                    new Dictionary<string, object> { { "tag_name", tagName }, { "project_name", projectName } });
+            }
+
+            if (!result.Success)
+            {
+                uint gle = result.Gle.HasValue ? result.Gle.Value : 0;
+                ToolErrorCode code = result.Gle.HasValue
+                    ? RuntimeCtApiErrors.PerTagErrorCode(gle)
+                    : ToolErrorCode.InternalError;
+
+                var details = new Dictionary<string, object>
+                {
+                    { "tag_name", tagName },
+                    { "project_name", projectName },
+                    { "gle", result.Gle.HasValue ? (object)gle : null },
+                    { "citect_status", result.CitectStatus.HasValue ? (object)result.CitectStatus.Value : null }
+                };
+                if (result.Gle.HasValue && RuntimeCtApiErrors.IsNotRunningGle(gle))
+                {
+                    details["reason"] = ReasonRuntimeNotRunning;
+                }
+
+                string message = !string.IsNullOrEmpty(result.ErrorMessage)
+                    ? result.ErrorMessage
+                    : "ctTagWrite failed for tag '" + tagName + "' (gle=" + gle + ").";
+                LogWarning("runtime_write_tag executed: tag '" + tagName
+                    + "' failed (outcome=failed, gle=" + gle
+                    + ", citect_status=" + StatusText(result.CitectStatus) + ").");
+                throw new ToolException(code, message, details);
+            }
+
+            LogInfo("runtime_write_tag executed: tag '" + tagName + "' (outcome=success).");
+            var data = new Dictionary<string, object>
+            {
+                { "tag_name", tagName },
+                { "value_written", value },
+                { "project_name", projectName }
+            };
+            return ToolResult.Success(data);
+        }
+
+        /// <summary>
+        /// Executes one verbatim Cicode function-call string through the
+        /// bridge. The <b>Runtime Write Gate</b> is checked first
+        /// identically to <see cref="RuntimeWriteTag"/>. Gate-open,
+        /// <c>expression</c> must be a non-empty string and is forwarded
+        /// <b>verbatim</b> to <c>ctCicode</c> (no trimming, no grammar
+        /// validation — function-call-shaped input per ADR 0016;
+        /// non-call strings surface as Citect errors). Result data is
+        /// <c>{expression, project_name, success, return_value, result}</c>
+        /// plus <c>gle</c>/<c>citect_status</c> when the call failed as
+        /// data (Citect-status failure, e.g. unknown function ⇒ tool
+        /// ok=true with <c>success:false</c>). Win32 transport gle
+        /// (2/233 ⇒ <c>validation_failed</c>/<c>reason=runtime_not_running</c>;
+        /// other Win32 ⇒ <c>internal_error</c>) and load/connect bridge
+        /// failures are whole-call errors mirroring reads. Every attempt
+        /// is logged with the expression head truncated to 200 chars.
+        /// </summary>
+        public ToolResult RuntimeCallCicode(IReadOnlyDictionary<string, object> arguments)
+        {
+            // GATE FIRST (ticket #30): before validation, before bridge.
+            string peekedExpression = PeekStringArgument(arguments, "expression");
+            RequireRuntimeWritesAllowed(
+                "runtime_call_cicode",
+                "expression '" + TruncateForLog(peekedExpression, LogExpressionHeadChars) + "'");
+
+            string projectName = ReadOptionalProjectName(arguments);
+            string expression = ReadRequiredVerbatimString(arguments, "expression", false,
+                "Argument 'expression' is required and must be a non-empty string.");
+
+            ICtApiRuntimeBridge bridge = RequireBridge();
+            RuntimeCicodeCallResult result;
+            try
+            {
+                result = bridge.CallCicode(expression);
+            }
+            catch (Exception ex)
+            {
+                LogWarning("runtime_call_cicode executed: expression '" + TruncateForLog(expression, LogExpressionHeadChars)
+                    + "' failed (outcome=error): " + ex.Message);
+                throw;
+            }
+
+            if (result == null)
+            {
+                string message = "Runtime bridge returned no result for runtime_call_cicode.";
+                LogWarning("runtime_call_cicode executed: expression '" + TruncateForLog(expression, LogExpressionHeadChars)
+                    + "' failed (outcome=error): " + message);
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    message,
+                    new Dictionary<string, object> { { "expression", expression }, { "project_name", projectName } });
+            }
+
+            // Win32 transport / not-running: whole-call error, mirroring reads.
+            if (!result.Success
+                && result.Gle.HasValue
+                && result.Gle.Value != 0
+                && !RuntimeCtApiErrors.IsCitectError(result.Gle.Value))
+            {
+                uint gle = result.Gle.Value;
+                bool notRunning = RuntimeCtApiErrors.IsNotRunningGle(gle);
+                var details = new Dictionary<string, object>
+                {
+                    { "expression", expression },
+                    { "project_name", projectName },
+                    { "gle", gle },
+                    { "citect_status", result.CitectStatus.HasValue ? (object)result.CitectStatus.Value : null },
+                    { "reason", notRunning ? ReasonRuntimeNotRunning : ReasonCtapiTransportFailed }
+                };
+                string message = !string.IsNullOrEmpty(result.ErrorMessage)
+                    ? result.ErrorMessage
+                    : "ctCicode failed (gle=" + gle + ").";
+                LogWarning("runtime_call_cicode executed: expression '" + TruncateForLog(expression, LogExpressionHeadChars)
+                    + "' failed (outcome=failed, gle=" + gle
+                    + ", citect_status=" + StatusText(result.CitectStatus) + ").");
+                throw new ToolException(
+                    notRunning ? ToolErrorCode.ValidationFailed : ToolErrorCode.InternalError,
+                    message,
+                    details);
+            }
+
+            var data = new Dictionary<string, object>
+            {
+                { "expression", expression },
+                { "project_name", projectName },
+                { "success", result.Success },
+                { "return_value", result.ReturnValue },
+                { "result", result.Result ?? string.Empty }
+            };
+
+            if (result.Success)
+            {
+                LogInfo("runtime_call_cicode executed: expression '" + TruncateForLog(expression, LogExpressionHeadChars)
+                    + "' (outcome=success, return_value=" + result.ReturnValue + ").");
+            }
+            else
+            {
+                // Citect-status failure (or FALSE with gle 0) is data, not
+                // a tool error: function errors ride the ok envelope.
+                data["gle"] = result.Gle.HasValue ? (object)result.Gle.Value : null;
+                data["citect_status"] = result.CitectStatus.HasValue ? (object)result.CitectStatus.Value : null;
+                LogWarning("runtime_call_cicode executed: expression '" + TruncateForLog(expression, LogExpressionHeadChars)
+                    + "' failed-as-data (outcome=failed, gle=" + (result.Gle.HasValue ? result.Gle.Value.ToString() : "null")
+                    + ", citect_status=" + StatusText(result.CitectStatus) + ").");
+            }
+
+            return ToolResult.Success(data);
+        }
+
+        // ------------------------------------------------------------------
         // runtime_capture_screenshot (story 24) — PrintWindow via bridge
         // ------------------------------------------------------------------
 
@@ -294,6 +534,132 @@ namespace CitechMcp.Core.Runtime
             }
 
             return bridge;
+        }
+
+        /// <summary>
+        /// The <b>Runtime Write Gate</b> (ticket #30, ADR 0012), checked
+        /// first in both gated methods: when the startup flag was not
+        /// passed (the default) the call is refused
+        /// <c>validation_failed</c>/<c>reason=runtime_writes_disabled</c>
+        /// naming <c>--allow-runtime-writes</c>, before argument
+        /// validation and with zero bridge/native contact. The refusal
+        /// itself is logged (Warning) — every gated attempt is logged.
+        /// </summary>
+        private void RequireRuntimeWritesAllowed(string toolName, string subject)
+        {
+            if (_context != null && _context.RuntimeWritesAllowed)
+            {
+                return;
+            }
+
+            LogWarning(toolName + " refused (reason=" + ReasonRuntimeWritesDisabled + ") for " + subject
+                + "; restart the server with " + AllowRuntimeWritesFlag + " to enable gated runtime writes.");
+            throw new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Runtime writes are disabled: '" + toolName + "' refused before any Runtime contact. "
+                    + "Restart the server with " + AllowRuntimeWritesFlag + " to enable gated runtime writes.",
+                new Dictionary<string, object>
+                {
+                    { "reason", ReasonRuntimeWritesDisabled },
+                    { "flag", AllowRuntimeWritesFlag }
+                });
+        }
+
+        private void LogInfo(string message)
+        {
+            ICitechMcpLogger logger = _context != null ? _context.Logger : null;
+            if (logger != null)
+            {
+                logger.Info(message);
+            }
+        }
+
+        private void LogWarning(string message)
+        {
+            ICitechMcpLogger logger = _context != null ? _context.Logger : null;
+            if (logger != null)
+            {
+                logger.Warning(message);
+            }
+        }
+
+        private static string StatusText(int? citectStatus)
+        {
+            return citectStatus.HasValue ? citectStatus.Value.ToString() : "null";
+        }
+
+        /// <summary>Best-effort raw string peek for gate-refusal logging (never validates).</summary>
+        private static string PeekStringArgument(IReadOnlyDictionary<string, object> arguments, string name)
+        {
+            object value;
+            if (arguments == null || !arguments.TryGetValue(name, out value))
+            {
+                return null;
+            }
+
+            return value as string;
+        }
+
+        private static string TruncateForLog(string text, int maxChars)
+        {
+            if (text == null)
+            {
+                return "(missing)";
+            }
+
+            if (text.Length <= maxChars)
+            {
+                return text;
+            }
+
+            return text.Substring(0, maxChars) + "...";
+        }
+
+        /// <summary>
+        /// Required string forwarded <b>verbatim</b> (no trimming —
+        /// <c>ctTagWrite</c>/<c>ctCicode</c> receive exactly what the
+        /// caller sent). Missing/null/non-string input fails
+        /// <c>validation_failed</c> before bridge contact;
+        /// <paramref name="allowEmpty"/> false additionally rejects
+        /// whitespace-only input (tag names, expressions), while the
+        /// write <c>value</c> may legitimately be an empty string
+        /// (forwarded as-is).
+        /// </summary>
+        private static string ReadRequiredVerbatimString(
+            IReadOnlyDictionary<string, object> arguments, string name, bool allowEmpty, string requiredMessage)
+        {
+            object value;
+            if (arguments == null || !arguments.TryGetValue(name, out value) || value == null)
+            {
+                throw VerbatimStringValidation(name, requiredMessage);
+            }
+
+            string text = value as string;
+            if (text == null)
+            {
+                throw VerbatimStringValidation(name,
+                    "Argument '" + name + "' must be a string (no coercion is performed).");
+            }
+
+            if (!allowEmpty && string.IsNullOrWhiteSpace(text))
+            {
+                throw VerbatimStringValidation(name, requiredMessage);
+            }
+
+            return text;
+        }
+
+        private static ToolException VerbatimStringValidation(string field, string message)
+        {
+            return TopologyToolArguments.Validation(
+                message,
+                TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                {
+                    { field + "_required", true },
+                    {
+                        "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(message, field))
+                    }
+                }));
         }
 
         /// <summary>

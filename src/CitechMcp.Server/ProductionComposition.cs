@@ -17,7 +17,14 @@ namespace CitechMcp.Server
     /// exercise exactly what ships (no test-only wiring drift).
     /// Ticket #29 adds the three read-only Runtime tools (42 → 45)
     /// behind the CtAPI runtime bridge seam wired in
-    /// <see cref="CreateToolContext"/>.
+    /// <see cref="CreateToolContext"/>. Ticket #30 adds the two gated
+    /// Runtime write tools (45 → 47); the parsed
+    /// <c>--allow-runtime-writes</c> value is handed to both the tool
+    /// context (<see cref="ToolContext.RuntimeWritesAllowed"/>) and the
+    /// production adapter (defense in depth) by the gate-aware
+    /// <see cref="CreateToolContext(ICitectHostEnvironment, IGraphicsBuilderBridge, ICitechMcpLogger, bool)"/>
+    /// overload — the pre-existing overloads without the gate parameter
+    /// keep the fail-closed default for every existing caller.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -69,6 +76,8 @@ namespace CitechMcp.Server
             registry.Register(RuntimeStatusTool.CreateDefinition());
             registry.Register(RuntimeReadTagsTool.CreateDefinition());
             registry.Register(RuntimeCaptureScreenshotTool.CreateDefinition());
+            registry.Register(RuntimeWriteTagTool.CreateDefinition());
+            registry.Register(RuntimeCallCicodeTool.CreateDefinition());
             return registry;
         }
 
@@ -81,7 +90,13 @@ namespace CitechMcp.Server
         public static ICtApiRuntimeBridge CreateCtApiRuntimeBridge(
             ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger)
         {
-            return new CtApiRuntimeAdapter(hostEnvironment, logger);
+            return CreateCtApiRuntimeBridge(hostEnvironment, logger, false);
+        }
+
+        public static ICtApiRuntimeBridge CreateCtApiRuntimeBridge(
+            ICitectHostEnvironment hostEnvironment, ICitechMcpLogger logger, bool runtimeWritesAllowed)
+        {
+            return new CtApiRuntimeAdapter(hostEnvironment, logger, runtimeWritesAllowed);
         }
 
         public static ToolContext CreateToolContext(
@@ -89,10 +104,21 @@ namespace CitechMcp.Server
             IGraphicsBuilderBridge graphicsBuilder,
             ICitechMcpLogger logger)
         {
+            return CreateToolContext(hostEnvironment, graphicsBuilder, logger, false);
+        }
+
+        public static ToolContext CreateToolContext(
+            ICitectHostEnvironment hostEnvironment,
+            IGraphicsBuilderBridge graphicsBuilder,
+            ICitechMcpLogger logger,
+            bool runtimeWritesAllowed)
+        {
             var context = new ToolContext(hostEnvironment, graphicsBuilder, logger);
             // Ticket #29: CtAPI Runtime bridge (MTA worker + per-call
-            // connect; read-only surface — no gated writes in this slice).
-            context.RuntimeBridge = CreateCtApiRuntimeBridge(hostEnvironment, logger);
+            // connect). Ticket #30: the same parsed gate value feeds the
+            // context (service gate) and the adapter (second layer).
+            context.RuntimeBridge = CreateCtApiRuntimeBridge(hostEnvironment, logger, runtimeWritesAllowed);
+            context.RuntimeWritesAllowed = runtimeWritesAllowed;
             // ADR 0011: native pack recreates deleted/missing .ndx indexes
             // through the vendor ReIndex.exe runner (Server-side process
             // seam; Core stays process-free).
