@@ -1,21 +1,21 @@
 # CitechMCP
 
-A local Windows MCP server for full-project automation and Graphics Builder authoring in Citect SCADA 2018.
+A local Windows MCP server for full-project automation, Graphics Builder authoring, and dev-safe Runtime verification in Citect SCADA 2018.
 
 ## Language
 
 ### Core & Boundaries
 
 **CitechMCP**:
-The unified local MCP server exposing both **Project Engineering** and **Graphics** automation for Citect SCADA 2018.
+The unified local MCP server exposing **Project Engineering**, **Graphics**, and **Runtime** automation for Citect SCADA 2018.
 _Avoid_: Citect server, plugin, bridge
 
 **Project**:
-A Citect SCADA 2018 configuration directory registered in the installation's project registry, containing configuration tables, graphics pages, and **Include** references.
+A Citect SCADA 2018 configuration directory registered in the installation's project registry, containing configuration tables, **Cicode Files**, **Graphics Pages**, and **Include** references.
 _Avoid_: Solution, workspace, database
 
 **Include**:
-A referenced **Project** whose configuration tables, **Templates**, **Genies**, and **Symbols** are inherited by a parent **Project** at design time and compile time.
+A referenced **Project** whose configuration tables, **Cicode Files**, **Templates**, **Genies**, and **Symbols** are inherited by a parent **Project** at design time and compile time.
 _Avoid_: Dependency, library project, sub-project
 
 **Starter Project**:
@@ -27,11 +27,11 @@ A built-in Citect SCADA 2018 **Project** (such as `System`, `Include`, `Tab_Styl
 _Avoid_: Built-in library, default include
 
 **Studio Lockout**:
-The safety rule that blocks configuration-table writes whenever Citect Studio is running to prevent file locks or silent in-memory overwrites.
+The safety rule that blocks configuration-table and **Cicode File** writes whenever Citect Studio or **Runtime** is running to prevent file locks or silent in-memory overwrites.
 _Avoid_: IDE lock, Studio check
 
 **Snapshot Backup**:
-A timestamped copy of affected configuration tables or **Graphics Pages** stored outside the **Project** directory immediately before a write, restorable on rollback.
+A timestamped copy of affected configuration tables, **Cicode Files**, **Graphics Pages**, or runtime configuration files stored outside the **Project** directory immediately before a write, restorable on rollback.
 _Avoid_: Undo file, shadow copy, temp backup
 
 ### Project Engineering
@@ -72,12 +72,28 @@ _Avoid_: Point, signal, PLC tag, variable
 A hierarchical asset instance (for example, `Plant.Area1.Pump01`) used to organize **Variable Tags** and operational context.
 _Avoid_: Asset, object, equipment type
 
+**Alarm**:
+A configured Digital, Analog, or Advanced alarm record in a **Project** linked to a **Cluster**, an **Alarm Category**, and one or more **Variable Tags** or expressions.
+_Avoid_: Alert, event rule, trip point
+
+**Alarm Category**:
+A configuration record defining priority, display, logging, and action behavior shared by **Alarms** assigned to it.
+_Avoid_: Alarm group, severity class, alarm level
+
+**Trend Tag**:
+A configured historical sampling record in a **Project** linked to a **Cluster** and a **Variable Tag** or Cicode expression.
+_Avoid_: Historian tag, chart series, log tag
+
+**Cicode File**:
+A `.ci` source file stored in a **Project** directory containing Cicode functions compiled alongside configuration tables.
+_Avoid_: Script file, macro, code module
+
 **Pack**:
 The maintenance operation that physically removes logically deleted records from a **Project**'s configuration tables and rebuilds clean indexes.
 _Avoid_: Compact, vacuum, reindex
 
 **Compile Diagnostic**:
-A structured error or warning produced by compiling a **Project**, identifying the offending table, record, field, code, and message.
+A structured error or warning produced by compiling a **Project**, identifying the offending table or **Cicode File**, record or line, field, code, and message.
 _Avoid_: Build log, compiler output
 
 ### Graphics
@@ -91,7 +107,7 @@ A reusable parameterized graphic object placed on a **Graphics Page** and bound 
 _Avoid_: Widget, component, faceplate, symbol
 
 **Super Genie**:
-A page-based library object (library type 2, stored in `.ctm` Super Genie library files) that a **Graphics Page** is based on and that binds values through page associations rather than **Genie** substitution fields. Placing Super Genies is out of V1 (see ADR 0007).
+A page-based library object (library type 2, stored in `.ctm` Super Genie library files) that a **Graphics Page** is based on and that binds values through page associations rather than **Genie** substitution fields.
 _Avoid_: Genie, template, faceplate
 
 **Template**:
@@ -109,3 +125,13 @@ _Avoid_: Shape, drawing object
 **AN (Animation Number)**:
 The stable numeric identifier assigned by Graphics Builder to an object placed on a **Graphics Page**, used as the stateless handle for edits.
 _Avoid_: Object ID, selection handle, cursor
+
+### Runtime
+
+**Runtime**:
+The live Citect SCADA execution engine running the active compiled **Project** to evaluate **Variable Tags**, **Alarms**, **Trend Tags**, and **Cicode Files**.
+_Avoid_: Player, simulator, live mode
+
+**Runtime Write Gate**:
+The explicit server opt-in safety control that defaults **Runtime** tools to read-only inspection and blocks live **Variable Tag** writes unless explicitly enabled at startup.
+_Avoid_: Safety toggle, write mode, prod lock

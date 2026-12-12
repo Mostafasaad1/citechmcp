@@ -18,8 +18,8 @@ Single-context repo (most repos):
 /
 ├── GLOSSARY.md
 ├── docs/
-│   ├── adr/            (0001–0005)
-│   └── specs/          (0001-citechmcp-v1.md)
+│   ├── adr/            (0001–0014)
+│   └── specs/          (0001-citechmcp-v1.md, 0002-citechmcp-v2.md)
 └── src/                (planned: CitechMcp.Core / CitechMcp.Server)
 ```
 

@@ -116,5 +116,5 @@ Industrial automation engineers using Citect SCADA 2018 spend repetitive hours c
 
 ## Further Notes
 
-- Companion domain documentation lives alongside this specification in `GLOSSARY.md` and `docs/adr/0001` through `docs/adr/0009` (ADR 0009, ticket #17: Builder project resolution is name-based against the Builder-visible registry — no open-by-path lane exists, so Builder-attached live steps cannot run against a temp-root-isolated Project; the opt-in `LiveCitect` suite self-skips while Studio/Builder run and converts that mismatch to the documented blocker).
+- Companion domain documentation lives alongside this specification in `GLOSSARY.md` and `docs/adr/0001` through `docs/adr/0014` (ADR 0009, ticket #17: Builder project resolution is name-based against the Builder-visible registry — no open-by-path lane exists, so Builder-attached live steps cannot run against a temp-root-isolated Project; the opt-in `LiveCitect` suite self-skips while Studio/Builder run and converts that mismatch to the documented blocker).
 - All V1 decisions are designed to extend cleanly to V2 (Alarms, Trends, Cicode, Equipment Types, Runtime) using the same dual-engine architecture, external backup scheme, and explicit `project_name` contract.
