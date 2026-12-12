@@ -37,6 +37,9 @@ namespace CitechMcp.Core.Build
         private static readonly Regex CodePattern =
             new Regex(@"\b([EWF]\d{2,5})\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        private static readonly Regex CiLinePattern =
+            new Regex(@"Line\[(\d+)\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
         /// <summary>
         /// Locates <c>Errlog.dbf</c> (case-insensitive) inside
         /// <paramref name="projectDirectory"/>, or returns null if absent.
@@ -209,16 +212,15 @@ namespace CitechMcp.Core.Build
             string message = FirstNonEmpty(values, MessageColumns);
             string context = FirstNonEmpty(values, ContextColumns);
 
-            // Cicode compile diagnostics (ticket #23): when the .ci filename
-            // is evidenced in E_TABLE or E_PAGE, surface that filename as the
-            // diagnostic table and E_REC (the line number) as the record.
-            // E_TABLE is preferred when both columns end in .ci. When E_REC
-            // is absent the current E_TAG/E_REC record preference above is
-            // kept. The live Errlog shape for Cicode errors has NOT been
-            // live-proven yet (confirmation is deferred to the hardening
-            // ticket); both plausible shapes are handled defensively here:
-            //   (a) E_TABLE = <file>.ci, E_PAGE = <page>
-            //   (b) E_PAGE  = <file>.ci, E_TABLE = <other>
+            // Cicode compile diagnostics (ticket #23, live shape proven in
+            // ticket #24 Lane E / ADR 0015): E_TABLE carries the full .ci
+            // path, E_PAGE the file stem, E_REC is always '0', and the line
+            // number lives inside E_CONTEXT as "Line[<n>]: ...". Surface the
+            // .ci filename as the diagnostic table and parse the line from
+            // E_CONTEXT; E_REC is only a fallback (and a literal "0" is the
+            // no-line sentinel, never a record). The FATAL "Cannot compile
+            // all functions (F4028)" row has an empty E_TABLE with the stem
+            // in E_PAGE — recover "<stem>.ci" for that shape only.
             string eTable = FirstNonEmpty(values, new[] { "E_TABLE" });
             string ePage = FirstNonEmpty(values, PageColumns);
             string eRec = FirstNonEmpty(values, new[] { "E_REC" });
@@ -233,11 +235,33 @@ namespace CitechMcp.Core.Build
                 cicodeFile = ePage;
                 cicodeFromPage = true;
             }
+            else if (string.IsNullOrWhiteSpace(table)
+                && !string.IsNullOrWhiteSpace(ePage)
+                && message != null
+                && message.IndexOf("F4028", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                cicodeFile = ePage + ".ci";
+                cicodeFromPage = true;
+            }
 
             if (cicodeFile != null)
             {
                 table = cicodeFile;
-                if (!string.IsNullOrWhiteSpace(eRec))
+                string lineFromContext = null;
+                if (!string.IsNullOrWhiteSpace(context))
+                {
+                    Match lineMatch = CiLinePattern.Match(context);
+                    if (lineMatch.Success)
+                    {
+                        lineFromContext = lineMatch.Groups[1].Value;
+                    }
+                }
+
+                if (lineFromContext != null)
+                {
+                    record = lineFromContext;
+                }
+                else if (!string.IsNullOrWhiteSpace(eRec) && !string.Equals(eRec, "0", StringComparison.Ordinal))
                 {
                     record = eRec;
                 }

@@ -826,6 +826,29 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Errlog_CicodeLiveShape_LineParsedFromContextNotERec()
+        {
+            // ADR 0015 Lane E verbatim shape: E_TABLE = full .ci path,
+            // E_PAGE = file stem, E_REC = '0' always, line inside
+            // E_CONTEXT as Line[<n>]: ..., E_TAG = project name.
+            string directory = Path.Combine(_root, "ErrlogLiveCi");
+            string ciPath = "D:\\ProgramData\\AVEVA\\Citect SCADA 2018 R2\\User\\Live17Proj\\spike24bad.ci";
+            WriteErrlog(directory,
+                new object[] { false, "ERROR", "0", "spike24bad", "", ciPath, "Operand expected (E2041)", "Line[4]: x = ((1 + {;} RETURN", "Live17Proj" },
+                new object[] { false, "FATAL", "0", "spike24bad", "", "", "Cannot compile all functions (F4028)", "", "Live17Proj" });
+
+            List<CompileDiagnostic> diagnostics = ReadErrlogDiagnostics(directory);
+            Assert.Equal(2, diagnostics.Count);
+            Assert.Equal(ciPath, diagnostics[0].Table);
+            Assert.Equal("4", diagnostics[0].Record);
+            Assert.Equal("E2041", diagnostics[0].Code);
+            Assert.Equal("Line[4]: x = ((1 + {;} RETURN", diagnostics[0].Context);
+            Assert.Equal("FATAL", diagnostics[1].Severity);
+            Assert.Equal("spike24bad.ci", diagnostics[1].Table);
+            Assert.Equal("F4028", diagnostics[1].Code);
+        }
+
+        [Fact]
         public void Errlog_NonCicodeRow_KeepsExistingETagPreference()
         {
             // Regression: without a .ci value in E_TABLE/E_PAGE the current
