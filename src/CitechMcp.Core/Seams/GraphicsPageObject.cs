@@ -108,6 +108,14 @@ namespace CitechMcp.Core.Seams
         public string GenieName { get; set; }
 
         public int? GenieKind { get; set; }
+
+        /// <summary>
+        /// <b>Symbol Set</b> read-back (ticket #45); populated by the
+        /// bridge only on <c>Set</c>-class objects
+        /// (<c>PropertiesSymbolSetGet</c> + <c>SymbolGetEx</c> probes).
+        /// Null on every other class and when the read failed.
+        /// </summary>
+        public SymbolSetProperties SymbolSet { get; set; }
     }
 
     /// <summary>Alarm indicator read-back (<c>AlarmIndicatorGet*</c> property-gets, ADR 0015 Lane C).</summary>

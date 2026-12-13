@@ -43,7 +43,7 @@ namespace CitechMcp.Core.Graphics
         private static readonly HashSet<string> OperationKinds =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                "place_genie", "place_symbol", "place_primitive", "set_properties", "delete_objects"
+                "place_genie", "place_symbol", "place_symbol_set", "place_primitive", "set_properties", "delete_objects"
             };
 
         private static readonly Dictionary<string, PrimitiveDefaults> PrimitiveKinds =
@@ -137,6 +137,7 @@ namespace CitechMcp.Core.Graphics
             public GraphicsColorValue FillColorValue;
             public GraphicsColorValue LineColorValue;
             public GraphicsColorValue TextColorValue;
+            public SymbolSetBinding SymbolSet;
 
             public GraphicsPageMutation ToDto()
             {
@@ -167,7 +168,8 @@ namespace CitechMcp.Core.Graphics
                         : new HashSet<string>(StringComparer.OrdinalIgnoreCase),
                     FillColorValue = FillColorValue,
                     LineColorValue = LineColorValue,
-                    TextColorValue = TextColorValue
+                    TextColorValue = TextColorValue,
+                    SymbolSet = SymbolSet
                 };
                 return dto;
             }
@@ -229,6 +231,18 @@ namespace CitechMcp.Core.Graphics
                 {
                     throw ValidationFailed(displayProject, canonicalPageName, schemaIssues,
                         "Graphics mutation batch failed Genie substitution validation; no mutation was applied.");
+                }
+
+                // Symbol Set offline pre-validation (ticket #45,
+                // ADR-0020 §3): every {library_name, symbol_name} frame
+                // is checked against the cached Include-chain catalog
+                // before the Snapshot Backup / any Builder contact.
+                var symbolSetIssues = new List<object>();
+                ValidateSymbolSetsOffline(displayProject, operations, symbolSetIssues);
+                if (symbolSetIssues.Count > 0)
+                {
+                    throw ValidationFailed(displayProject, canonicalPageName, symbolSetIssues,
+                        "Graphics mutation batch failed Symbol Set offline Symbol validation; no mutation was applied and no Builder calls were made.");
                 }
 
                 // Wiring warnings (ADR 0004): live tag + equipment
@@ -369,7 +383,7 @@ namespace CitechMcp.Core.Graphics
                 if (!OperationKinds.Contains(kind))
                 {
                     issues.Add(OpIssue(i, "kind",
-                        "Unknown operation kind '" + kind + "'; allowed kinds are: place_genie, place_symbol, place_primitive, set_properties, delete_objects."));
+                        "Unknown operation kind '" + kind + "'; allowed kinds are: place_genie, place_symbol, place_symbol_set, place_primitive, set_properties, delete_objects."));
                     continue;
                 }
 
@@ -391,6 +405,9 @@ namespace CitechMcp.Core.Graphics
                         break;
                     case "place_symbol":
                         ParsePlacedLibraryItem(parsed, raw, issues, isGenie: false);
+                        break;
+                    case "place_symbol_set":
+                        ParsePlaceSymbolSet(parsed, raw, issues);
                         break;
                     case "place_primitive":
                         ParsePrimitive(parsed, raw, issues);
@@ -500,6 +517,47 @@ namespace CitechMcp.Core.Graphics
             }
         }
 
+        /// <summary>
+        /// <c>place_symbol_set</c> (ticket #45): x/y plus the shared
+        /// Symbol Set block {mode, expressions, symbols}. Structural
+        /// findings (mode/index bounds, duplicates, empty names) are
+        /// collected here with zero Builder calls; the offline catalog
+        /// existence check runs later in <see cref="ValidateSymbolSetsOffline"/>.
+        /// </summary>
+        private static void ParsePlaceSymbolSet(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "x", "y", "mode", "expressions", "symbols" });
+            parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
+            parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
+
+            var block = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            object value;
+            if (TryGetCaseInsensitiveValue(raw, "mode", out value)) block["mode"] = value;
+            if (TryGetCaseInsensitiveValue(raw, "expressions", out value)) block["expressions"] = value;
+            if (TryGetCaseInsensitiveValue(raw, "symbols", out value)) block["symbols"] = value;
+
+            var symbolIssues = new List<SymbolSetValidationIssue>();
+            SymbolSetBinding binding;
+            if (SymbolSetAnimation.TryParseBlock(block, "operations[" + parsed.Index + "]", out binding, symbolIssues))
+            {
+                parsed.SymbolSet = binding;
+                parsed.Properties["symbol_set"] = binding.ToDictionary();
+                if (binding.Expressions != null)
+                {
+                    parsed.Properties["expressions"] = binding.Expressions.Cast<object>().ToList();
+                }
+            }
+            else
+            {
+                foreach (SymbolSetValidationIssue issue in symbolIssues)
+                {
+                    issues.Add(OpIssue(parsed.Index, issue.Field, issue.Message));
+                }
+            }
+
+            MirrorCommonProperties(parsed);
+        }
+
         private static void ParsePrimitive(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
         {
             int i = parsed.Index;
@@ -589,9 +647,11 @@ namespace CitechMcp.Core.Graphics
                 // Ticket #44 foundation: structured animation keys are
                 // recognized now so explicit-null clearing can be tracked
                 // (ClearedProperties) ahead of the #45-#47 authoring
-                // slices. A non-null animation value is still rejected
-                // fail-fast with zero Builder calls (exactly like unknown
-                // keys today); omitting the key preserves any binding.
+                // slices. Ticket #45 lands symbol_set authoring: a
+                // non-null symbol_set block is parsed/validated here
+                // (offline catalog check later); every other non-null
+                // animation value is still rejected fail-fast with zero
+                // Builder calls; omitting the key preserves any binding.
                 if (GraphicsAnimationCompatibility.IsAnimationCategory(supplied))
                 {
                     string animationKey = GraphicsAnimationCompatibility.NormalizeCategory(supplied);
@@ -605,6 +665,26 @@ namespace CitechMcp.Core.Graphics
                     if (pair.Value == null)
                     {
                         parsed.ClearedProperties.Add(animationKey);
+                        continue;
+                    }
+
+                    if (string.Equals(animationKey, GraphicsAnimationCompatibility.CategorySymbolSet, StringComparison.Ordinal))
+                    {
+                        var symbolIssues = new List<SymbolSetValidationIssue>();
+                        SymbolSetBinding binding;
+                        if (SymbolSetAnimation.TryParseBlock(pair.Value, "properties.symbol_set", out binding, symbolIssues))
+                        {
+                            parsed.SymbolSet = binding;
+                            parsed.Properties[animationKey] = binding.ToDictionary();
+                        }
+                        else
+                        {
+                            foreach (SymbolSetValidationIssue issue in symbolIssues)
+                            {
+                                issues.Add(OpIssue(i, "properties.symbol_set." + issue.Field, issue.Message));
+                            }
+                        }
+
                         continue;
                     }
 
@@ -872,6 +952,67 @@ namespace CitechMcp.Core.Graphics
 
                 ResolveGenieLibrary(parsed, projectName, libraryService, issues, requireSubstitutions: true);
             }
+        }
+
+        /// <summary>
+        /// Ticket #45 offline Symbol pre-validation: when any operation
+        /// carries a Symbol Set binding, load the V3 cached catalog for
+        /// the target Project once and check every frame against the
+        /// active Include chain. Misses fail with
+        /// <c>validation_failed</c> issues carrying closest ranked
+        /// suggestions — before the Snapshot Backup and before any
+        /// Graphics Builder contact.
+        /// </summary>
+        private void ValidateSymbolSetsOffline(string projectName, List<ParsedOperation> operations, List<object> issues)
+        {
+            bool anySymbolSet = operations.Any(o => o.SymbolSet != null);
+            if (!anySymbolSet) return;
+
+            GraphicsLibraryCatalog catalog = new GraphicsLibraryService(_context).GetLibraryCatalog(projectName);
+            foreach (ParsedOperation parsed in operations)
+            {
+                if (parsed.SymbolSet == null) continue;
+                string prefix = string.Equals(parsed.Kind, "place_symbol_set", StringComparison.Ordinal)
+                    ? "operations[" + parsed.Index + "]"
+                    : "operations[" + parsed.Index + "].properties.symbol_set";
+                var symbolIssues = new List<SymbolSetValidationIssue>();
+                SymbolSetAnimation.ValidateAgainstCatalog(
+                    parsed.SymbolSet, catalog != null ? catalog.Entries : null, prefix, symbolIssues);
+                foreach (SymbolSetValidationIssue issue in symbolIssues)
+                {
+                    Dictionary<string, object> entry = OpIssue(parsed.Index,
+                        string.Equals(parsed.Kind, "place_symbol_set", StringComparison.Ordinal)
+                            ? issue.Field
+                            : "properties.symbol_set." + issue.Field,
+                        issue.Message);
+                    if (issue.StateIndex.HasValue) entry["state_index"] = issue.StateIndex.Value;
+                    if (issue.LibraryName != null) entry["library_name"] = issue.LibraryName;
+                    if (issue.SymbolName != null) entry["symbol_name"] = issue.SymbolName;
+                    entry["suggestions"] = SuggestionDictionaries(issue.Suggestions);
+                    issues.Add(entry);
+                }
+            }
+        }
+
+        private static List<object> SuggestionDictionaries(IReadOnlyList<GraphicsCatalogEntry> suggestions)
+        {
+            var result = new List<object>();
+            if (suggestions == null) return result;
+            foreach (GraphicsCatalogEntry suggestion in suggestions)
+            {
+                if (suggestion == null) continue;
+                result.Add(new Dictionary<string, object>
+                {
+                    { "library_name", suggestion.Library },
+                    { "library", suggestion.Library },
+                    { "symbol_name", suggestion.Name },
+                    { "name", suggestion.Name },
+                    { "source_project", suggestion.SourceProject },
+                    { "kind", suggestion.Kind }
+                });
+            }
+
+            return result;
         }
 
         private bool ValidateExplicitLibraryProject(
@@ -1161,6 +1302,10 @@ namespace CitechMcp.Core.Graphics
                         ScanExpression(parsed.Index, "substitutions." + pair.Key, pair.Value, tagNames, equipmentNames, warnings, seen);
                     }
                 }
+                else if (string.Equals(parsed.Kind, "place_symbol_set", StringComparison.Ordinal))
+                {
+                    ScanSymbolSetExpressions(parsed, "expressions", tagNames, equipmentNames, warnings, seen);
+                }
                 else if (string.Equals(parsed.Kind, "set_properties", StringComparison.Ordinal))
                 {
                     foreach (string field in new[] { "display_value", "touch_cicode", "alarm_indicator" })
@@ -1171,10 +1316,37 @@ namespace CitechMcp.Core.Graphics
                             ScanExpression(parsed.Index, field, value as string ?? string.Empty, tagNames, equipmentNames, warnings, seen);
                         }
                     }
+
+                    if (parsed.SymbolSet != null)
+                    {
+                        ScanSymbolSetExpressions(parsed, "symbol_set.expressions", tagNames, equipmentNames, warnings, seen);
+                    }
                 }
             }
 
             return warnings;
+        }
+
+        /// <summary>
+        /// Ticket #45: run every non-empty Symbol Set expression through
+        /// the ADR-0004 plain-token check (non-blocking warnings[]).
+        /// </summary>
+        private static void ScanSymbolSetExpressions(
+            ParsedOperation parsed,
+            string field,
+            HashSet<string> tagNames,
+            HashSet<string> equipmentNames,
+            List<object> warnings,
+            HashSet<string> seen)
+        {
+            if (parsed.SymbolSet == null || parsed.SymbolSet.Expressions == null) return;
+            foreach (string expression in parsed.SymbolSet.Expressions)
+            {
+                if (!string.IsNullOrWhiteSpace(expression))
+                {
+                    ScanExpression(parsed.Index, field, expression, tagNames, equipmentNames, warnings, seen);
+                }
+            }
         }
 
         /// <summary>

@@ -281,7 +281,8 @@ namespace CitechMcp.Tests.Fakes
                 else
                 {
                     result.AnimationNumbers = new List<int> { NextAnimationNumber++ };
-                    result.ObjectType = operation;
+                    // Ticket #45: DrawSymbolSet places a "Set"-class object.
+                    result.ObjectType = operation == "place_symbol_set" ? "Set" : operation;
                 }
 
                 results.Add(result);

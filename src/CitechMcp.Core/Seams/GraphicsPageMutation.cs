@@ -88,6 +88,15 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Typed static text colour (legacy palette or TrueColor), when set via the service.</summary>
         public GraphicsColorValue TextColorValue { get; set; }
+
+        /// <summary>
+        /// Typed <b>Symbol Set</b> binding (ticket #45) for
+        /// <c>place_symbol_set</c> and <c>set_properties.symbol_set</c>;
+        /// null when the operation carries no Symbol Set (an explicit
+        /// <c>symbol_set: null</c> clear rides on
+        /// <see cref="ClearedProperties"/> instead).
+        /// </summary>
+        public SymbolSetBinding SymbolSet { get; set; }
     }
 
     /// <summary>Outcome of one applied operation in a mutation batch.</summary>

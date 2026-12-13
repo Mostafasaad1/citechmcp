@@ -171,6 +171,14 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberPropertiesButtonPut = "PropertiesButtonPut";
         private const string MemberPropertiesDisplayValuePut = "PropertiesDisplayValuePut";
         private const string MemberPropertiesInputTouchPut = "PropertiesInputTouchPut";
+        // Symbol Set lane (ticket #45, ADR-0020 §1/§3/§5): DrawSymbolSet
+        // places a "Set"-class object; PropertiesSymbolSetPut carries
+        // nType + expressions A-E; SymbolPut/SymbolGetEx carry frames.
+        private const string MemberDrawSymbolSet = "DrawSymbolSet";
+        private const string MemberPropertiesSymbolSetPut = "PropertiesSymbolSetPut";
+        private const string MemberPropertiesSymbolSetGet = "PropertiesSymbolSetGet";
+        private const string MemberPropertiesSymbolSetSymbolPut = "PropertiesSymbolSetSymbolPut";
+        private const string MemberPropertiesSymbolSetSymbolGetEx = "PropertiesSymbolSetSymbolGetEx";
 
         // Property-put members (TLB invkind 4; see ADR 0008).
         private const string MemberAttributeFillColour = "AttributeFillColour";
@@ -505,6 +513,12 @@ namespace CitechMcp.Server.GraphicsBuilder
             bool isButton = string.Equals(objectClass, "Button", StringComparison.OrdinalIgnoreCase);
             bool isSquareOrCircle = string.Equals(objectClass, "SquareV3", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(objectClass, "CircleV2", StringComparison.OrdinalIgnoreCase);
+            // Symbol Set gate (ticket #45): strictly Set-class objects —
+            // zero SymbolSet COM calls on every other class.
+            bool isSet = string.Equals(
+                GraphicsAnimationCompatibility.NormalizeClass(objectClass),
+                GraphicsAnimationCompatibility.ClassSet,
+                StringComparison.Ordinal);
 
             int? x = TryReadMethodIntOnSta(MemberAttributeX, obj);
             int? y = TryReadMethodIntOnSta(MemberAttributeY, obj);
@@ -563,6 +577,11 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 PopulateGenieIdentityOnSta(obj);
             }
+
+            if (isSet)
+            {
+                obj.SymbolSet = TryReadSymbolSetOnSta(obj);
+            }
         }
 
         private AlarmIndicatorProperties TryReadAlarmIndicatorOnSta(GraphicsPageObject obj)
@@ -614,6 +633,79 @@ namespace CitechMcp.Server.GraphicsBuilder
                     ToStringOrNull(result.Out(4)),
                     ToStringOrNull(result.Out(5))
                 }
+            };
+        }
+
+        /// <summary>
+        /// Symbol Set read-back (ticket #45, ADR-0020 §1/§3): called only
+        /// on <c>Set</c>-class objects. Reads mode + expressions A-E via
+        /// <c>PropertiesSymbolSetGet</c>, then probes
+        /// <c>PropertiesSymbolSetSymbolGetEx</c> across the mode's slot
+        /// range (on_off 0..1, multistate 0..31, array/animated 0..255);
+        /// a COM failure or empty element on a slot means "no frame",
+        /// never an error. RPC session loss aborts inspection like the
+        /// other rich reads.
+        /// </summary>
+        private SymbolSetProperties TryReadSymbolSetOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(
+                    MemberPropertiesSymbolSetGet,
+                    ComOut.Int16(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+
+            int? type = ToInt32OrNull(result.Out(0));
+            string mode = type.HasValue ? SymbolSetAnimation.ModeForTypeCode(type.Value) : null;
+            int maxIndex = type.HasValue ? SymbolSetAnimation.MaxStateIndexForTypeCode(type.Value) : -1;
+            if (maxIndex < 0) maxIndex = 31;
+
+            var frames = new List<SymbolSetFrame>();
+            for (int index = 0; index <= maxIndex; index++)
+            {
+                ComInvocationResult frameResult;
+                try
+                {
+                    frameResult = InvokeOnSta(
+                        MemberPropertiesSymbolSetSymbolGetEx,
+                        (short)index, ComOut.Str(), ComOut.Str(), ComOut.Str());
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                    continue; // unassigned slot: "no frame", not an error (ADR-0020 §3)
+                }
+
+                string element = ToStringOrNull(frameResult.Out(3));
+                if (string.IsNullOrWhiteSpace(element)) continue;
+                frames.Add(new SymbolSetFrame
+                {
+                    StateIndex = index,
+                    ProjectName = ToStringOrNull(frameResult.Out(1)),
+                    LibraryName = ToStringOrNull(frameResult.Out(2)),
+                    SymbolName = element
+                });
+            }
+
+            return new SymbolSetProperties
+            {
+                Type = type,
+                Mode = mode,
+                Expressions = new List<string>
+                {
+                    ToStringOrNull(result.Out(1)),
+                    ToStringOrNull(result.Out(2)),
+                    ToStringOrNull(result.Out(3)),
+                    ToStringOrNull(result.Out(4)),
+                    ToStringOrNull(result.Out(5))
+                },
+                Symbols = frames
             };
         }
 
@@ -1643,6 +1735,28 @@ namespace CitechMcp.Server.GraphicsBuilder
                         (short)(mutation.Y ?? 0));
                     return PlacementResult(operationIndex, operation, ReadAnimationNumberOnSta(), ReadClassOnSta());
 
+                case "place_symbol_set":
+                    // Ticket #45 (ADR-0020 §4/§5): DrawSymbolSet places
+                    // and selects a "Set" object; verify the class, then
+                    // Put mode/expressions and every frame (each frame
+                    // GetEx-verified — Put silently succeeds on invalid
+                    // elements, ADR-0020 §3).
+                    SymbolSetBinding placeBinding = ResolveSymbolSetBinding(mutation);
+                    if (placeBinding == null)
+                    {
+                        throw new ToolException(
+                            ToolErrorCode.ValidationFailed,
+                            "Operation 'place_symbol_set' at index " + operationIndex + " requires a Symbol Set binding (mode, expressions, symbols).",
+                            new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", operation } });
+                    }
+
+                    InvokeOnSta(MemberDrawSymbolSet, (short)(mutation.X ?? 0), (short)(mutation.Y ?? 0));
+                    int placedAn = ReadAnimationNumberOnSta();
+                    string placedClass = ReadClassOnSta();
+                    GraphicsAnimationCompatibility.ThrowIfIncompatible(placedAn, placedClass, GraphicsAnimationCompatibility.CategorySymbolSet);
+                    ApplySymbolSetBindingOnSta(placeBinding, placedAn);
+                    return PlacementResult(operationIndex, operation, placedAn, placedClass);
+
                 case "place_primitive":
                     ExecutePrimitiveOnSta(mutation);
                     return PlacementResult(operationIndex, operation, ReadAnimationNumberOnSta(), ReadClassOnSta());
@@ -1804,12 +1918,34 @@ namespace CitechMcp.Server.GraphicsBuilder
             ApplyStaticColorOnSta(mutation, "text_color", mutation.TextColorValue,
                 MemberAttributeTextColour, MemberAttributeTextOnColourEx, MemberAttributeTextOffColourEx, isFill: false);
 
-            // Explicit-null animation clears (ticket #44 foundation):
-            // mutation.ClearedProperties distinguishes "clear this
-            // animation" from "omitted, preserve". The per-category COM
-            // clear sequences land with the #45-#47 animation slices;
-            // until then cleared keys carry no bag value and no COM call
-            // is made for them here.
+            // Symbol Set authoring + explicit-null clear (ticket #45,
+            // ADR-0020 §4/§5): only exact class "Set" accepts symbol_set;
+            // incompatible targets fail validation_failed here so the
+            // mutation service rolls the .ctg Snapshot Backup back.
+            // ClearedProperties distinguishes "clear" from "omitted,
+            // preserve"; other animation categories' clears land with
+            // the #46/#47 slices and make no COM call until then.
+            SymbolSetBinding symbolSetBinding = ResolveSymbolSetBinding(mutation);
+            bool clearsSymbolSet = mutation.ClearedProperties != null
+                && mutation.ClearedProperties.Any(key => string.Equals(
+                    GraphicsAnimationCompatibility.NormalizeCategory(key),
+                    GraphicsAnimationCompatibility.CategorySymbolSet,
+                    StringComparison.Ordinal));
+            if (symbolSetBinding != null || clearsSymbolSet)
+            {
+                int targetAn = mutation.AnimationNumber ?? BagInt(properties, "an", 0);
+                string objectClass = ReadClassOnSta();
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(
+                    targetAn, objectClass, GraphicsAnimationCompatibility.CategorySymbolSet);
+                if (symbolSetBinding != null)
+                {
+                    ApplySymbolSetBindingOnSta(symbolSetBinding, targetAn);
+                }
+                else
+                {
+                    ClearSymbolSetOnSta();
+                }
+            }
 
             if (properties.TryGetValue("visibility", out value) && value != null)
             {
@@ -1862,6 +1998,190 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 PropertyPutOnSta(MemberAlarmIndicatorSetEnabled, Convert.ToBoolean(value, CultureInfo.InvariantCulture));
             }
+        }
+
+        /// <summary>
+        /// Resolve the Symbol Set binding for a mutation (ticket #45):
+        /// the typed DTO wins; a direct-bag <c>symbol_set</c> mirror
+        /// (tests/legacy DTO construction) is parsed through the same
+        /// Core parser. Returns null when the operation carries none.
+        /// </summary>
+        private static SymbolSetBinding ResolveSymbolSetBinding(GraphicsPageMutation mutation)
+        {
+            if (mutation == null) return null;
+            if (mutation.SymbolSet != null) return mutation.SymbolSet;
+            if (mutation.Properties == null) return null;
+            object bagValue;
+            if (!mutation.Properties.TryGetValue("symbol_set", out bagValue) || bagValue == null)
+            {
+                return null;
+            }
+
+            var typed = bagValue as SymbolSetBinding;
+            if (typed != null) return typed;
+
+            var issues = new List<SymbolSetValidationIssue>();
+            SymbolSetBinding parsed;
+            if (!SymbolSetAnimation.TryParseBlock(bagValue, "symbol_set", out parsed, issues))
+            {
+                string detail = issues.Count > 0 ? issues[0].Message : "invalid Symbol Set block.";
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Symbol Set binding failed validation: " + detail,
+                    new Dictionary<string, object> { { "property", "symbol_set" }, { "reason", "invalid_symbol_set" } });
+            }
+
+            return parsed;
+        }
+
+        /// <summary>
+        /// Apply a Symbol Set binding to the currently selected object
+        /// (ticket #45, ADR-0020 §1/§3): <c>PropertiesSymbolSetPut</c>
+        /// (type + expressions A-E), then per frame
+        /// <c>PropertiesSymbolSetSymbolPut</c> immediately followed by
+        /// <c>PropertiesSymbolSetSymbolGetEx</c> verification — Put
+        /// silently succeeds on an invalid element/index (and clears a
+        /// valid slot), so a failed/empty GetEx fails the batch and the
+        /// caller's Snapshot Backup rollback restores the page.
+        /// </summary>
+        private void ApplySymbolSetBindingOnSta(SymbolSetBinding binding, int animationNumber)
+        {
+            string[] padded = binding.PaddedExpressions();
+            InvokeOnSta(
+                MemberPropertiesSymbolSetPut,
+                (short)binding.TypeCode, padded[0], padded[1], padded[2], padded[3], padded[4]);
+
+            var frames = binding.Symbols != null
+                ? binding.Symbols.Where(f => f != null).OrderBy(f => f.StateIndex).ToList()
+                : new List<SymbolSetFrame>();
+            foreach (SymbolSetFrame frame in frames)
+            {
+                InvokeOnSta(
+                    MemberPropertiesSymbolSetSymbolPut,
+                    (short)frame.StateIndex,
+                    frame.LibraryName ?? string.Empty,
+                    frame.SymbolName ?? string.Empty);
+                VerifySymbolSetFrameOnSta(frame, animationNumber);
+            }
+        }
+
+        private void VerifySymbolSetFrameOnSta(SymbolSetFrame frame, int animationNumber)
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(
+                    MemberPropertiesSymbolSetSymbolGetEx,
+                    (short)frame.StateIndex, ComOut.Str(), ComOut.Str(), ComOut.Str());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                throw SymbolSetFrameVerificationFailure(frame, animationNumber,
+                    "PropertiesSymbolSetSymbolGetEx verification failed for state_index " + frame.StateIndex
+                    + " ({library '" + frame.LibraryName + "', symbol '" + frame.SymbolName
+                    + "'}): the Symbol Put did not take effect (ADR-0020 §3 — Put silently succeeds on invalid elements).",
+                    "0x" + ex.HResultCode.ToString("X8"));
+            }
+
+            string element = ToStringOrNull(result.Out(3));
+            string library = ToStringOrNull(result.Out(2));
+            if (string.IsNullOrWhiteSpace(element))
+            {
+                throw SymbolSetFrameVerificationFailure(frame, animationNumber,
+                    "PropertiesSymbolSetSymbolGetEx verification for state_index " + frame.StateIndex
+                    + " returned an empty element ({library '" + frame.LibraryName + "', symbol '" + frame.SymbolName
+                    + "'}): the Symbol Put did not take effect (ADR-0020 §3).",
+                    null);
+            }
+
+            if (!string.Equals(element.Trim(), (frame.SymbolName ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(library)
+                    && !string.Equals(
+                        SymbolSetAnimation.NormalizeLibraryStem(library),
+                        SymbolSetAnimation.NormalizeLibraryStem(frame.LibraryName),
+                        StringComparison.OrdinalIgnoreCase)))
+            {
+                throw SymbolSetFrameVerificationFailure(frame, animationNumber,
+                    "PropertiesSymbolSetSymbolGetEx verification for state_index " + frame.StateIndex
+                    + " returned {library '" + library + "', symbol '" + element
+                    + "'} instead of the requested {library '" + frame.LibraryName + "', symbol '" + frame.SymbolName + "'}.",
+                    null);
+            }
+        }
+
+        private static ToolException SymbolSetFrameVerificationFailure(
+            SymbolSetFrame frame, int animationNumber, string message, string hresult)
+        {
+            var details = new Dictionary<string, object>
+            {
+                { "an", animationNumber },
+                { "animation_number", animationNumber },
+                { "animation", GraphicsAnimationCompatibility.CategorySymbolSet },
+                { "state_index", frame.StateIndex },
+                { "library_name", frame.LibraryName },
+                { "symbol_name", frame.SymbolName },
+                { "reason", "symbol_set_frame_unverified" }
+            };
+            if (hresult != null) details["hresult"] = hresult;
+            return new ToolException(ToolErrorCode.ValidationFailed, message, details);
+        }
+
+        /// <summary>
+        /// Explicit-null Symbol Set clear (ticket #45, ADR-0020 §5):
+        /// probe the currently populated slots first (range follows the
+        /// current mode from <c>PropertiesSymbolSetGet</c>, so an on_off
+        /// set costs 2 probes, not 256), clear each assigned slot via
+        /// <c>PropertiesSymbolSetSymbolPut(idx, "", "")</c>, then reset
+        /// with <c>PropertiesSymbolSetPut(0, "", "", "", "", "")</c>.
+        /// Compatibility was already enforced by the caller.
+        /// </summary>
+        private void ClearSymbolSetOnSta()
+        {
+            int maxIndex = 31;
+            try
+            {
+                ComInvocationResult current = InvokeOnSta(
+                    MemberPropertiesSymbolSetGet,
+                    ComOut.Int16(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str());
+                int? currentType = ToInt32OrNull(current.Out(0));
+                int probedMax = currentType.HasValue
+                    ? SymbolSetAnimation.MaxStateIndexForTypeCode(currentType.Value)
+                    : -1;
+                if (probedMax >= 0) maxIndex = probedMax;
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                // Unreadable current binding: fall back to the multistate
+                // probe range; the final reset Put below still runs.
+            }
+
+            for (int index = 0; index <= maxIndex; index++)
+            {
+                bool assigned;
+                try
+                {
+                    ComInvocationResult probe = InvokeOnSta(
+                        MemberPropertiesSymbolSetSymbolGetEx,
+                        (short)index, ComOut.Str(), ComOut.Str(), ComOut.Str());
+                    assigned = !string.IsNullOrWhiteSpace(ToStringOrNull(probe.Out(3)));
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw;
+                    assigned = false;
+                }
+
+                if (assigned)
+                {
+                    InvokeOnSta(MemberPropertiesSymbolSetSymbolPut, (short)index, string.Empty, string.Empty);
+                }
+            }
+
+            InvokeOnSta(
+                MemberPropertiesSymbolSetPut,
+                (short)0, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
         }
 
         /// <summary>

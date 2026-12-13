@@ -500,19 +500,8 @@ namespace CitechMcp.Core.Graphics
             ChainResult chain = BuildChain(projectName);
             List<string> warnings = new List<string>(chain.Warnings);
 
-            string fingerprint = CatalogFingerprint(chain);
-            GraphicsLibraryCatalogCache cache = _context != null ? _context.GraphicsLibraryCatalogCache : null;
-            string cacheKey = GraphicsLibraryCatalogCache.KeyFor(chain.Own.Name, fingerprint);
-            GraphicsLibraryCatalog catalog = cache != null ? cache.TryGet(cacheKey) : null;
-            bool cached = catalog != null;
-            if (catalog == null)
-            {
-                catalog = BuildCatalog(chain, fingerprint);
-                if (cache != null && !catalog.HasReadFailures)
-                {
-                    cache.Put(cacheKey, catalog);
-                }
-            }
+            bool cached;
+            GraphicsLibraryCatalog catalog = GetOrBuildCatalog(chain, out cached);
 
             if (catalog.Warnings != null)
             {
@@ -572,6 +561,43 @@ namespace CitechMcp.Core.Graphics
                 { "chain_projects", chain.Projects.Select(p => (object)p.Name).ToList() }
             };
             return ToolResult.Success(data, warnings);
+        }
+
+        /// <summary>
+        /// The cached V3 graphics library catalog for a <b>Project</b>
+        /// (ticket #45): the same stat-validated
+        /// <see cref="GraphicsLibraryCatalogCache"/> snapshot
+        /// <c>search_graphics_library</c> uses, exposed so Symbol Set
+        /// authoring can pre-validate every
+        /// <c>{library_name, symbol_name}</c> frame offline against the
+        /// active <b>Include</b> chain before any Graphics Builder
+        /// contact. Never attaches Builder.
+        /// </summary>
+        public GraphicsLibraryCatalog GetLibraryCatalog(string projectName)
+        {
+            ValidateSingleSegmentProjectName(projectName);
+            ChainResult chain = BuildChain(projectName);
+            bool cached;
+            return GetOrBuildCatalog(chain, out cached);
+        }
+
+        private GraphicsLibraryCatalog GetOrBuildCatalog(ChainResult chain, out bool cached)
+        {
+            string fingerprint = CatalogFingerprint(chain);
+            GraphicsLibraryCatalogCache cache = _context != null ? _context.GraphicsLibraryCatalogCache : null;
+            string cacheKey = GraphicsLibraryCatalogCache.KeyFor(chain.Own.Name, fingerprint);
+            GraphicsLibraryCatalog catalog = cache != null ? cache.TryGet(cacheKey) : null;
+            cached = catalog != null;
+            if (catalog == null)
+            {
+                catalog = BuildCatalog(chain, fingerprint);
+                if (cache != null && !catalog.HasReadFailures)
+                {
+                    cache.Put(cacheKey, catalog);
+                }
+            }
+
+            return catalog;
         }
 
         private static bool MatchesQuery(GraphicsCatalogEntry entry, string[] tokens)
@@ -1051,6 +1077,14 @@ namespace CitechMcp.Core.Graphics
                 if (obj.GenieLibrary != null) entry["genie_library"] = obj.GenieLibrary;
                 if (obj.GenieName != null) entry["genie_name"] = obj.GenieName;
                 if (obj.GenieKind.HasValue) entry["genie_kind"] = obj.GenieKind.Value;
+                // Symbol Set read-back (ticket #45): additive and gated —
+                // emitted only when the Set carries at least one
+                // expression or assigned frame, so cleared sets and
+                // un-animated objects stay compact.
+                if (obj.SymbolSet != null && obj.SymbolSet.HasContent)
+                {
+                    entry["symbol_set"] = SymbolSetToDictionary(obj.SymbolSet);
+                }
 
                 objectList.Add(entry);
             }
@@ -1135,6 +1169,39 @@ namespace CitechMcp.Core.Graphics
             if (button.Library != null) entry["library"] = button.Library;
             if (button.SymbolName != null) entry["symbol_name"] = button.SymbolName;
             if (button.CustomFillColor.HasValue) entry["custom_fill_color"] = button.CustomFillColor.Value;
+            return entry;
+        }
+
+        private static Dictionary<string, object> SymbolSetToDictionary(SymbolSetProperties symbolSet)
+        {
+            var entry = new Dictionary<string, object>();
+            if (symbolSet.Type.HasValue) entry["type"] = symbolSet.Type.Value;
+            entry["type_code"] = symbolSet.Type.HasValue
+                ? (object)symbolSet.Type.Value
+                : (symbolSet.Mode != null ? (object)SymbolSetAnimation.TypeCodeForMode(symbolSet.Mode) : null);
+            if (symbolSet.Mode != null) entry["mode"] = symbolSet.Mode;
+            if (symbolSet.Expressions != null)
+            {
+                var expressions = new List<object>();
+                foreach (string expression in symbolSet.Expressions)
+                {
+                    expressions.Add(expression);
+                }
+
+                entry["expressions"] = expressions;
+            }
+
+            if (symbolSet.Symbols != null)
+            {
+                var symbols = new List<object>();
+                foreach (SymbolSetFrame frame in symbolSet.Symbols)
+                {
+                    if (frame != null) symbols.Add(frame.ToDictionary());
+                }
+
+                entry["symbols"] = symbols;
+            }
+
             return entry;
         }
 
