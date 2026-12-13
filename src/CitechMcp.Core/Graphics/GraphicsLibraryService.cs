@@ -8,6 +8,7 @@ using CitechMcp.Core.Backups;
 using CitechMcp.Core.Build;
 using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
+using CitechMcp.Core.Parameters;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Core.Topology;
@@ -29,11 +30,16 @@ namespace CitechMcp.Core.Graphics
     /// canonical (stored) casing returned.
     ///
     /// <c>create_graphics_page</c> deliberately does <b>not</b> take
-    /// <b>Studio Lockout</b>: it is a Graphics Builder session
+    /// <b>Studio Lockout</b> by default: it is a Graphics Builder session
     /// operation, not a configuration-table write (Studio Lockout
     /// guards DBF writes only). It still enforces the System Project
     /// block, the per-Project write lock, the no-overwrite identity
     /// rule, and a <b>Snapshot Backup</b> of <c>PAGES.DBF</c> first.
+    /// Ticket #59 (ADR-0022 scoped ADR-0018 amendment) adds the opt-in
+    /// <c>set_as_startup:true</c> lane, which alone takes
+    /// <b>Studio Lockout</b> + <b>Runtime Lockout</b> before Builder
+    /// contact and then upserts the startup parameters into
+    /// <c>param.dbf</c> under the same lock and operation id.
     ///
     /// Ticket #26 adds same-Project `copy_graphics_page` (COM-first
     /// `PageOpen`+`PageSaveAs`, ADR 0015 Lane B; Builder-mediated, so
@@ -1163,6 +1169,11 @@ namespace CitechMcp.Core.Graphics
                 data["page_appearance"] = pageAppearance;
             }
 
+            // Ticket #59 (ADR-0022): default deterministic layout
+            // diagnostics computed purely from the already-read geometry
+            // and appearance above (zero extra COM calls).
+            data["layout_diagnostics"] = LayoutDiagnosticsAnalyzer.Analyze(objects, appearanceInfo);
+
             return ToolResult.Success(data, warnings);
         }
 
@@ -1849,7 +1860,44 @@ namespace CitechMcp.Core.Graphics
             // Ticket #26: optional overwrite (default false = exact V1).
             bool overwrite = TopologyToolArguments.GetBool(arguments, "overwrite", false);
 
+            // Ticket #59 (ADR-0022 scoped ADR-0018 amendment): optional
+            // set_as_startup (default false = exact V1-V3.2 path). Strict
+            // boolean validation: any supplied non-boolean is rejected.
+            bool setAsStartup = false;
+            object setAsStartupValue;
+            if (arguments.TryGetValue("set_as_startup", out setAsStartupValue) && setAsStartupValue != null)
+            {
+                if (setAsStartupValue is bool)
+                {
+                    setAsStartup = (bool)setAsStartupValue;
+                }
+                else
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Argument 'set_as_startup' must be a boolean.",
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "page_name", pageName },
+                            {
+                                "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                    "Argument 'set_as_startup' must be a boolean.", "set_as_startup"))
+                            }
+                        }));
+                }
+            }
+
             ThrowIfSystemProject(projectName);
+
+            // Scoped ADR-0018 amendment: only the set_as_startup:true lane
+            // takes Studio/Runtime Lockout, and it fails fast BEFORE the
+            // write lock, any Snapshot Backup, any Graphics Builder call,
+            // and any param.dbf write. The default lane is unchanged.
+            if (setAsStartup)
+            {
+                ThrowIfStudioLockoutForStartup(projectName);
+                ThrowIfRuntimeLockoutForStartup(projectName);
+            }
 
             using (ProjectWriteLock writeLock = AcquireCreateLockOnlyOrThrow(projectName))
             {
@@ -1954,6 +2002,28 @@ namespace CitechMcp.Core.Graphics
                         });
                 }
 
+                // Ticket #59 scoped ADR-0018 amendment: with
+                // set_as_startup:true the page now exists and is verified,
+                // so atomically upsert the startup parameters into
+                // param.dbf under the SAME operation_id/timestamp and the
+                // already-held per-Project write lock (the ParameterService
+                // helper must not re-acquire the lock). The Snapshot Backup
+                // of param.dbf joins this operation's backups manifest.
+                List<object> startupParametersWritten = null;
+                if (setAsStartup)
+                {
+                    List<Dictionary<string, object>> written;
+                    string paramBackup = new ParameterService(_context)
+                        .UpsertStartupParametersUnderHeldLock(
+                            own.Name, pageName, operationId, operationTimestamp, out written);
+                    if (paramBackup != null)
+                    {
+                        backups.Add(paramBackup);
+                    }
+
+                    startupParametersWritten = written.Cast<object>().ToList();
+                }
+
                 Dictionary<string, object> templateData = template == null
                     ? null
                     : new Dictionary<string, object>
@@ -1979,6 +2049,11 @@ namespace CitechMcp.Core.Graphics
                     { "verified_via", verifiedVia },
                     { "overwritten", overwritten }
                 };
+                if (startupParametersWritten != null)
+                {
+                    data["startup_parameters_written"] = startupParametersWritten;
+                }
+
                 return ToolResult.Success(data, warnings);
             }
         }
@@ -3515,6 +3590,59 @@ namespace CitechMcp.Core.Graphics
                     {
                         { "project_name", projectName },
                         { "reason", "studio_running" }
+                    });
+            }
+        }
+
+        /// <summary>
+        /// Studio Lockout for the scoped <c>set_as_startup:true</c> lane
+        /// (ticket #59, ADR-0022): checked before any Builder contact so a
+        /// running Studio never leaves a half-created page without its
+        /// <c>param.dbf</c> startup wiring.
+        /// </summary>
+        private void ThrowIfStudioLockoutForStartup(string projectName)
+        {
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Graphics Page writes require a host environment, which is not configured.");
+            }
+
+            if (_context.HostEnvironment.IsCitectStudioRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.StudioLockout,
+                    "Citect Studio is running; creating a Graphics Page with set_as_startup:true is blocked (Studio Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "studio_running" },
+                        { "set_as_startup", true }
+                    });
+            }
+        }
+
+        /// <summary>Runtime Lockout companion to <see cref="ThrowIfStudioLockoutForStartup"/>.</summary>
+        private void ThrowIfRuntimeLockoutForStartup(string projectName)
+        {
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Graphics Page writes require a host environment, which is not configured.");
+            }
+
+            if (_context.HostEnvironment.IsCitectRuntimeRunning())
+            {
+                throw new ToolException(
+                    ToolErrorCode.RuntimeLockout,
+                    "Citect Runtime is running; creating a Graphics Page with set_as_startup:true is blocked (Runtime Lockout).",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "runtime_running" },
+                        { "set_as_startup", true }
                     });
             }
         }
