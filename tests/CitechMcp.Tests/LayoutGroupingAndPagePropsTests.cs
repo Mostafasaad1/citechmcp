@@ -1074,6 +1074,63 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void BridgeBatchVerifyExemptsGroupedChildrenAbsentAfterSave()
+        {
+            // Ticket #55 live evidence: grouping consumes the child
+            // objects into the new Group — after PageSave the
+            // re-enumeration lists the Group AN (103) but NOT the grouped
+            // child ANs (101/102). The post-save verify must exempt
+            // same-batch grouped children (the Group AN itself stays
+            // presence-checked); without the exemption this batch rolled
+            // back live at 'verify' with AN 101 missing.
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageSave", null);
+            _invoker.OnReturns("PageSelectObject", null);
+            _invoker.OnReturns("PageSelectObjectAdd", null);
+            _invoker.OnReturns("PageGroupSelectedObjects", null);
+            _invoker.OnReturns("DrawRectangle", null);
+            _invoker.OnReturns("PageSelectFirstObjectEx", null);
+            _invoker.OnReturns("AttributeClass", "SquareV3");
+            _invoker.OnThrows("PageSelectNextObjectEx", DispEException);
+            _invoker.On("AttributeAN", delegate(object[] args)
+            {
+                int draws = _invoker.CallCount("DrawRectangle");
+                int groups = _invoker.CallCount("PageGroupSelectedObjects");
+                short value = groups > 0 ? (short)103 : draws <= 1 ? (short)101 : (short)102;
+                return new ComInvocationResult((object)value, null);
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsMutationBatchResult result = bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "place_primitive", PrimitiveType = "rectangle", Ref = "a",
+                        X = 10, Y = 20, Width = 100, Height = 50
+                    },
+                    new GraphicsPageMutation
+                    {
+                        Operation = "place_primitive", PrimitiveType = "rectangle", Ref = "b",
+                        X = 200, Y = 20, Width = 100, Height = 50
+                    },
+                    new GraphicsPageMutation
+                    {
+                        Operation = "group_objects", Ref = "grp",
+                        TargetRefs = new List<object> { "a", "b" }
+                    }
+                });
+
+                Assert.Equal(3, result.Results.Count);
+                Assert.Equal(101, result.Results[0].AnimationNumber.Value);
+                Assert.Equal(102, result.Results[1].AnimationNumber.Value);
+                Assert.Equal(103, result.Results[2].AnimationNumber.Value);
+                Assert.Equal(103, result.ResolvedRefs["grp"]);
+            }
+        }
+
+        [Fact]
         public void BridgeInlineAffineAppliesAfterPlacement()
         {
             ScriptBase(88);

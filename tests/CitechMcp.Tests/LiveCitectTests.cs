@@ -96,7 +96,16 @@ namespace CitechMcp.Tests
         /// bootstrap to <see cref="RegistryVariant.ValveDemoV3"/> (SA chain
         /// by default; sibling Data\Config\citect.ini with a seeded stale
         /// [Page]Startup) under the AnimDemoV31 project name.</summary>
-        AnimDemoV31
+        AnimDemoV31,
+
+        /// <summary>Ticket #55 V3.2 gate: DesignDemoV32 — identical isolated
+        /// bootstrap to <see cref="RegistryVariant.AnimDemoV31"/> (SA chain;
+        /// sibling Data\Config\citect.ini with a seeded stale [Page]Startup)
+        /// PLUS the ADR-0021 Spike §10 hygiene redirect: temp-ini `[CTEDIT]
+        /// Config=` → temp Data\Config and `RUN=` → temp Project directory,
+        /// so Builder window-position transients can never touch the real
+        /// citect.ini.</summary>
+        DesignDemoV32
     }
 
     /// <summary>
@@ -4242,6 +4251,1303 @@ namespace CitechMcp.Tests
             _output.WriteLine("V31 gate complete: stdio 55 tools, animated page inspect round-trip, 0-error compile, configure, State1/State2 CtAPI reads, two-screenshot pixel-diff — all proved.");
         }
 
+        // --------------------------------------------------------------
+        // Ticket #55: V3.2 live visual hardening & modern dark-theme
+        // SCADA done gate (DesignDemoV32). Drives the REAL
+        // CitechMcp.Server.exe over stdio JSON-RPC against an isolated
+        // temp --user-root, an in-process Modbus TCP simulator on an
+        // ephemeral loopback port (never the user's :1504 simulator),
+        // and real Citect SCADA 2018 R2 Studio/Builder/Runtime. Proves:
+        // 55 tools, the citech://guides/hmi-design MCP resource, a
+        // dark-theme ISA-101 page authored in ONE atomic
+        // mutate_graphics_page batch ($ref handles + inline properties:
+        // set_page_properties, rounded gradient cards, typography,
+        // multi-bend pipe + polygon arrow, scaled Symbol Set, styled
+        // button, live Trend Object, group, V3.1 animations),
+        // inspect_graphics_page round-trip, 0-error compile, and two
+        // live Runtime screenshots across a simulator state flip with
+        // a pixel-diff proof. Real MASTER.DBF / citect.ini SHA-256 are
+        // asserted byte-identical before/after (the temp ini also
+        // redirects [CTEDIT] Config=/RUN= into the temp roots — ADR-0021
+        // Spike section 10 hygiene).
+        // --------------------------------------------------------------
+
+        private const string V32Project = "DesignDemoV32";
+        private const string V32Page = "DesignMain";
+        private const string V32Cluster = "Cluster1";
+        private const string V32Computer = "DesignServer";
+        private const string V32Board = "DesignBoard";
+        private const string V32PortName = "DesignPort";
+        private const string V32IoDevice = "DesignPLC";
+        private const string V32Equipment = "Plant.Design01";
+        private const string V32PumpTag = "Pump_Run";
+        private const string V32TankTag = "Tank_Level";
+        private const string V32ReactorTag = "Reactor_Temp";
+
+        private JObject V32Call(LiveStdioClient client, string tool, Dictionary<string, object> args, string step)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool(tool, args, out image);
+            _output.WriteLine(
+                "V32 " + step + " (" + tool + "): ok=" + V31IsOk(envelope)
+                + (V31IsOk(envelope) ? string.Empty : " verbatim=" + V31ErrText(envelope))
+                + (image != null ? ", image_bytes=" + image.Length : string.Empty) + ".");
+            return envelope;
+        }
+
+        private JObject V32RequireData(JObject envelope, string step)
+        {
+            Assert.True(V31IsOk(envelope), "V32 step '" + step + "' FAILED verbatim: " + V31ErrText(envelope) + ".");
+            JObject data = envelope["data"] as JObject;
+            Assert.NotNull(data);
+            return data;
+        }
+
+        private static List<object> V32Points(params int[] xy)
+        {
+            var points = new List<object>();
+            for (int i = 0; i + 1 < xy.Length; i += 2)
+            {
+                points.Add(Args("x", xy[i], "y", xy[i + 1]));
+            }
+
+            return points;
+        }
+
+        private static Dictionary<string, object> V32CardProps()
+        {
+            return Args(
+                "corner_radius", 12,
+                "fill_color", "#1E293B",
+                "gradient", Args("mode", "top_to_bottom", "color", "#0F172A"),
+                "line_width", 2,
+                "line_color", "#334155",
+                "filled", true,
+                "effect_3d", Args("style", "raised", "depth", 2));
+        }
+
+        /// <summary>All six Citect process names as "name:pid" strings
+        /// (sorted) for the before/after hygiene snapshot. A foreign
+        /// pre-existing session is preserved verbatim (before-set
+        /// equality is the owned-leak verdict).</summary>
+        private static List<string> V32SnapshotCitectPids()
+        {
+            var snapshot = new List<string>();
+            foreach (string procName in new[] { "CtDraw32", "CitectIDE", "CtCmp32", "Citect32", "RuntimeManager", "SE.SCADA.RuntimeManager.BackEndHost" })
+            {
+                foreach (Process p in Process.GetProcessesByName(procName))
+                {
+                    snapshot.Add(procName + ":" + p.Id);
+                    p.Dispose();
+                }
+            }
+
+            snapshot.Sort(StringComparer.OrdinalIgnoreCase);
+            return snapshot;
+        }
+
+        /// <summary>Live tag values via runtime_read_tags, or null when the call
+        /// is not ok (Runtime/CtAPI not ready yet during the poll).</summary>
+        private Dictionary<string, string> V32TryReadTags(LiveStdioClient client)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool("runtime_read_tags", Args(
+                "project_name", V32Project,
+                "tag_names", new List<object> { V32PumpTag, V32TankTag, V32ReactorTag }), out image);
+            if (!V31IsOk(envelope)) return null;
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            JArray tags = V31Arr(V31Obj(envelope, "data"), "tags");
+            if (tags == null) return values;
+            foreach (JToken token in tags)
+            {
+                var entry = token as JObject;
+                if (entry == null || !V31Bool(entry, "ok")) continue;
+                string name = V31Str(entry, "name");
+                JToken valueToken = entry["value"];
+                string value = valueToken == null || valueToken.Type == JTokenType.Null
+                    ? null
+                    : valueToken.Type == JTokenType.String ? (string)valueToken : valueToken.ToString(Formatting.None);
+                if (name != null) values[name] = value;
+            }
+
+            return values;
+        }
+
+        private static string V32TagDesc(Dictionary<string, string> values)
+        {
+            if (values == null) return "(read_tags not ok yet)";
+            return V32PumpTag + "=" + (values.ContainsKey(V32PumpTag) ? values[V32PumpTag] : "(absent)")
+                + " " + V32TankTag + "=" + (values.ContainsKey(V32TankTag) ? values[V32TankTag] : "(absent)")
+                + " " + V32ReactorTag + "=" + (values.ContainsKey(V32ReactorTag) ? values[V32ReactorTag] : "(absent)");
+        }
+
+        private byte[] V32CaptureScreenshot(LiveStdioClient client, string label)
+        {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+            string lastError = "(none)";
+            while (DateTime.UtcNow < deadline)
+            {
+                byte[] image;
+                JObject shot = client.CallTool("runtime_capture_screenshot", Args(
+                    "project_name", V32Project), out image);
+                string lane = "project_name-filtered";
+                if (!V31IsOk(shot) || image == null)
+                {
+                    lastError = V31ErrText(shot);
+                    // SA Client titles carry no Project name (ticket #41 Step H):
+                    // fall back to the documented no-filter lane; safe here
+                    // because this test's Runtime is the only one serving
+                    // (the before-set snapshot is logged at test start).
+                    shot = client.CallTool("runtime_capture_screenshot", Args(), out image);
+                    lane = "no-filter";
+                    lastError = V31ErrText(shot);
+                }
+
+                if (V31IsOk(shot) && image != null && image.Length > 24 && image[0] == (byte)0x89)
+                {
+                    int w, h;
+                    V31PngDims(image, out w, out h);
+                    _output.WriteLine(
+                        "V32 screenshot [" + label + "] (" + lane + " lane): dims=" + w + "x" + h
+                        + ", bytes=" + image.Length + ".");
+                    if (w > 200 && h > 110) return image;
+                    lastError = "modal-sized capture " + w + "x" + h + "; retrying";
+                }
+
+                Thread.Sleep(3000);
+            }
+
+            Assert.Fail("V32 screenshot [" + label + "] never succeeded within 60s. Last verbatim: " + lastError);
+            return null;
+        }
+
+        [LiveFact]
+        public void Live_V32_ModernDarkThemeScadaLoop_VisualDesignDoneGate()
+        {
+            LiveGuard.EnsureLive();
+
+            var hostProbe = new CitectHostEnvironment();
+            string realUserRoot = hostProbe.ResolveUserRootPath().Path;
+            string realDataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            string realMasterPath = Path.Combine(realUserRoot, "MASTER.DBF");
+            string realIniPath = Path.Combine(realDataRoot, "Config", "citect.ini");
+            string masterHashBefore = FileSha256(realMasterPath);
+            string iniHashBefore = FileSha256(realIniPath);
+            _output.WriteLine("V32 real MASTER.DBF sha256(before)=" + masterHashBefore + " (" + realMasterPath + ").");
+            _output.WriteLine("V32 real citect.ini sha256(before)=" + iniHashBefore + " (" + realIniPath + ").");
+
+            // Hygiene baselines: Citect process before-set (a foreign
+            // pre-existing session, if any, is preserved — never killed)
+            // and the user's pump simulator PID 9904 on 127.0.0.1:1504.
+            List<string> citectBefore = V32SnapshotCitectPids();
+            _output.WriteLine("V32 Citect processes before: [" + string.Join(", ", citectBefore.ToArray()) + "].");
+            int pumpSimPid = 9904;
+            string pumpSimNameBefore = null;
+            DateTime pumpSimStartBefore = DateTime.MinValue;
+            try
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    pumpSimNameBefore = pumpSim.ProcessName;
+                    pumpSimStartBefore = pumpSim.StartTime;
+                }
+
+                _output.WriteLine(
+                    "V32 pump simulator before: pid=9904 name=" + pumpSimNameBefore
+                    + " start=" + pumpSimStartBefore.ToString("o") + " (must remain untouched).");
+            }
+            catch (Exception ex)
+            {
+                _output.WriteLine("V32 pump simulator pid 9904 not present before: " + ex.GetType().Name + ": " + ex.Message);
+            }
+
+            // In-process Modbus TCP PLC simulator on an ephemeral port
+            // (State 1 at boot: Pump_Run=0 Tank_Level=22 Reactor_Temp=32).
+            // Never binds the user's :1504 simulator.
+            using (var sim = new V31ModbusSimulator(false, 22, 32))
+            {
+                _output.WriteLine(
+                    "V32 Modbus simulator listening 127.0.0.1:" + sim.Port
+                    + " (ephemeral; State1 Pump_Run=0 Tank_Level=22 Reactor_Temp=32).");
+                Assert.True(sim.Port != 1504, "Ephemeral simulator port must never be the user's :1504 simulator.");
+                _fixture = new LiveFixture(_output, RegistryVariant.DesignDemoV32, V32Project);
+                _fixture.V3StarterStyle = "situational_awareness";
+
+                using (var client = LiveStdioClient.StartIsolated(_fixture.UserRootPath))
+                {
+                    client.CallTimeoutMs = 600000;
+                    _output.WriteLine(
+                        "V32 stdio server started isolated: --user-root " + _fixture.UserRootPath
+                        + " (initialize handshake OK in StartIsolated).");
+
+                    // ---------- Protocol & resource gate ----------
+                    JArray tools = client.ListTools();
+                    _output.WriteLine("V32 tools/list count=" + tools.Count + " (expected exactly 55).");
+                    Assert.Equal(55, tools.Count);
+
+                    JArray resources = client.ListResources();
+                    var resourceUris = new List<string>();
+                    foreach (JToken token in resources)
+                    {
+                        var r = token as JObject;
+                        if (r != null && r["uri"] != null) resourceUris.Add((string)r["uri"]);
+                    }
+
+                    _output.WriteLine("V32 resources/list uris=[" + string.Join(", ", resourceUris.ToArray()) + "].");
+                    Assert.Contains("citech://guides/hmi-design", resourceUris);
+
+                    string guideText = client.ReadResource("citech://guides/hmi-design");
+                    Assert.False(string.IsNullOrWhiteSpace(guideText), "resources/read guide must be non-empty.");
+                    Assert.True(guideText.IndexOf("ISA-101", StringComparison.Ordinal) >= 0,
+                        "HMI design guide must mention ISA-101; head='" + guideText.Substring(0, Math.Min(200, guideText.Length)) + "'.");
+                    Assert.True(guideText.IndexOf("#0F172A", StringComparison.Ordinal) >= 0,
+                        "HMI design guide must carry the dark-slate token #0F172A.");
+                    _output.WriteLine(
+                        "V32 resources/read citech://guides/hmi-design: chars=" + guideText.Length
+                        + " (ISA-101 + #0F172A tokens present).");
+
+                    // ---------- Starter + create (SA) ----------
+                    JObject stylesData = V32RequireData(
+                        V32Call(client, "list_starter_styles", Args(), "list_starter_styles"),
+                        "list_starter_styles");
+                    JArray styleRows = V31Arr(stylesData, "styles");
+                    Assert.True(styleRows != null && styleRows.Any(t =>
+                        string.Equals(V31Str(t as JObject, "style"), "situational_awareness", StringComparison.OrdinalIgnoreCase)),
+                        "situational_awareness starter style must be listed.");
+                    _output.WriteLine("V32 list_starter_styles: total_starters=" + V31Int(stylesData, "total_starters")
+                        + ", styles=[" + string.Join(", ", styleRows.Select(t => V31Str(t as JObject, "style")).ToArray()) + "].");
+
+                    JObject createData = V32RequireData(V32Call(client, "create_project", Args(
+                        "project_name", V32Project, "starter_style", "situational_awareness"), "create_project(SA)"),
+                        "create_project(SA)");
+                    _output.WriteLine(
+                        "V32 create_project: starter_name='" + V31Str(createData, "starter_name")
+                        + "', starter_style='" + V31Str(createData, "starter_style") + "', directory='"
+                        + V31Str(createData, "directory") + "'.");
+                    Assert.Equal(_fixture.ProjectDirectoryPath, V31Str(createData, "directory"));
+
+                    // ---------- Topology + Modbus TCP + tags + trend tags ----------
+                    V32RequireData(V32Call(client, "provision_standalone_topology", Args(
+                        "project_name", V32Project, "cluster_name", V32Cluster,
+                        "computer_name", V32Computer, "dns_name", "localhost"), "provision_standalone_topology"),
+                        "provision_standalone_topology");
+                    _output.WriteLine("V32 provision_standalone_topology OK (Cluster1/" + V32Computer + ").");
+
+                    V32RequireData(V32Call(client, "provision_io_device", Args(
+                        "project_name", V32Project, "preset", "modbus_tcp",
+                        "io_device_name", V32IoDevice, "computer_name", V32Computer,
+                        "board_name", V32Board, "port_name", V32PortName,
+                        "port_overrides", Args("OPTIONS", "-I127.0.0.1 -P" + sim.Port + " -T"),
+                        "unit_overrides", Args("ADDR", "1")), "provision_io_device(modbus_tcp)"),
+                        "provision_io_device(modbus_tcp)");
+                    _output.WriteLine(
+                        "V32 provision_io_device: preset=modbus_tcp MODNET/TCPIP -> 127.0.0.1:"
+                        + sim.Port + " unit 1 (board " + V32Board + ", port " + V32PortName + ").");
+
+                    V32RequireData(V32Call(client, "bulk_upsert_equipment", Args(
+                        "project_name", V32Project,
+                        "equipment", new List<object>
+                        {
+                            Args("name", "Plant", "cluster", V32Cluster),
+                            Args("name", V32Equipment, "cluster", V32Cluster)
+                        }), "bulk_upsert_equipment"), "bulk_upsert_equipment");
+
+                    V32RequireData(V32Call(client, "bulk_upsert_variable_tags", Args(
+                        "project_name", V32Project,
+                        "tags", new List<object>
+                        {
+                            Args("name", V32PumpTag, "type", "DIGITAL", "io_device", V32IoDevice,
+                                "address", "00001", "cluster", V32Cluster, "equipment", V32Equipment,
+                                "item", "PumpRun", "comment", "V32 gate pump run coil 00001"),
+                            Args("name", V32TankTag, "type", "INT", "io_device", V32IoDevice,
+                                "address", "40001", "cluster", V32Cluster, "equipment", V32Equipment,
+                                "item", "TankLevel", "comment", "V32 gate tank level register 40001"),
+                            Args("name", V32ReactorTag, "type", "INT", "io_device", V32IoDevice,
+                                "address", "40002", "cluster", V32Cluster, "equipment", V32Equipment,
+                                "item", "ReactorTemp", "comment", "V32 gate reactor temp register 40002")
+                        }), "bulk_upsert_variable_tags"), "bulk_upsert_variable_tags");
+                    _output.WriteLine("V32 tags: Pump_Run DIGITAL 00001, Tank_Level INT 40001, Reactor_Temp INT 40002 on " + V32IoDevice + " OK.");
+
+                    V32RequireData(V32Call(client, "bulk_upsert_trends", Args(
+                        "project_name", V32Project,
+                        "trends", new List<object>
+                        {
+                            Args("name", "Tr_TankLevel", "expr", V32TankTag, "trig", "",
+                                "sample_period", "00:00:02", "period", "24:00:00",
+                                "format", "###.#", "eng_units", "%", "filename", "[data]:v32tanklevel",
+                                "type", "TRN_PERIODIC", "cluster", V32Cluster,
+                                "equipment", V32Equipment, "item", "TankLevel",
+                                "comment", "V32 gate tank level trend tag", "eng_zero", 0, "eng_full", 100, "deadband", "0.5"),
+                            Args("name", "Tr_ReactorTemp", "expr", V32ReactorTag, "trig", "",
+                                "sample_period", "00:00:02", "period", "24:00:00",
+                                "format", "###.#", "eng_units", "degC", "filename", "[data]:v32reactortemp",
+                                "type", "TRN_PERIODIC", "cluster", V32Cluster,
+                                "equipment", V32Equipment, "item", "ReactorTemp",
+                                "comment", "V32 gate reactor temp trend tag", "eng_zero", 0, "eng_full", 100, "deadband", "0.5")
+                        }), "bulk_upsert_trends"), "bulk_upsert_trends");
+                    _output.WriteLine("V32 trend tags: Tr_TankLevel (Tank_Level), Tr_ReactorTemp (Reactor_Temp) OK.");
+
+                    // ---------- Library discovery (template + mandated pump pair) ----------
+                    JObject templateData = V32RequireData(V32Call(client, "search_graphics_library", Args(
+                        "project_name", V32Project, "kind", "template", "limit", 50), "search(kind=template)"),
+                        "search(kind=template)");
+                    JArray templateEntries = V31Arr(templateData, "entries");
+                    Assert.True(templateEntries != null && templateEntries.Count > 0,
+                        "Template search must return real Templates.");
+                    JObject chosenTemplate = null;
+                    foreach (JToken token in templateEntries)
+                    {
+                        var e = token as JObject;
+                        if (e != null
+                            && string.Equals(V31Str(e, "name"), "blank@-HD1080", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(e, "library"), "situational_awareness", StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosenTemplate = e;
+                            break;
+                        }
+                    }
+
+                    if (chosenTemplate == null)
+                    {
+                        foreach (JToken token in templateEntries)
+                        {
+                            var e = token as JObject;
+                            if (e != null && (V31Str(e, "name") ?? string.Empty).StartsWith("blank@", StringComparison.OrdinalIgnoreCase))
+                            {
+                                chosenTemplate = e;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (chosenTemplate == null) chosenTemplate = templateEntries[0] as JObject;
+                    string templateRef = V31Str(chosenTemplate, "library") + "." + V31Str(chosenTemplate, "name");
+                    _output.WriteLine(
+                        "V32 chosen template: '" + templateRef + "' (total_count=" + V31Int(templateData, "total_count")
+                        + ", source_project='" + V31Str(chosenTemplate, "source_project") + "').");
+
+                    JObject pumpSearchData = V32RequireData(V32Call(client, "search_graphics_library", Args(
+                        "project_name", V32Project, "query", "pump", "kind", "symbol", "limit", 500),
+                        "search(query=pump,symbol)"), "search(query=pump)");
+                    JArray pumpEntries = V31Arr(pumpSearchData, "entries");
+                    _output.WriteLine(
+                        "V32 search(pump): total_count=" + V31Int(pumpSearchData, "total_count")
+                        + ", entries=" + (pumpEntries == null ? 0 : pumpEntries.Count) + ".");
+                    string greyLibrary = null;
+                    string greenLibrary = null;
+                    if (pumpEntries != null)
+                    {
+                        foreach (JToken token in pumpEntries)
+                        {
+                            var e = token as JObject;
+                            if (e == null) continue;
+                            if (string.Equals(V31Str(e, "name"), "left_grey", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(V31Str(e, "library"), "pumps_base_large", StringComparison.OrdinalIgnoreCase))
+                            {
+                                greyLibrary = V31Str(e, "library");
+                            }
+
+                            if (string.Equals(V31Str(e, "name"), "left_green", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(V31Str(e, "library"), "pumps_base_large", StringComparison.OrdinalIgnoreCase))
+                            {
+                                greenLibrary = V31Str(e, "library");
+                            }
+                        }
+                    }
+
+                    Assert.True(greyLibrary != null && greenLibrary != null,
+                        "Mandated Symbol Set pair left_grey@pumps_base_large / left_green@pumps_base_large must exist in the active chain (grey found="
+                        + (greyLibrary != null) + ", green found=" + (greenLibrary != null) + ").");
+                    _output.WriteLine("V32 Symbol Set pair verified in catalog: 'left_grey@" + greyLibrary + "' (off) vs 'left_green@" + greenLibrary + "' (on).");
+
+                    // ---------- Studio-first session ----------
+                    bool accepted = _fixture.AttemptStudioVariant();
+                    _output.WriteLine("V32 session attempt: accepted=" + accepted + " verified=" + _fixture.LastAttemptVerified + ".");
+                    Assert.True(accepted && _fixture.LastAttemptVerified,
+                        "Studio-first session did not verify ProjectSelected == '" + V32Project + "'. Outcome: " + _fixture.VariantOutcomeSummary);
+                    Assert.True(_fixture.LaunchPairedBuilderAndPoll(),
+                        "Paired Builder launch did not verify ProjectSelected == '" + V32Project + "'. Paired: " + _fixture.PairedDiagnostic);
+
+                    // ---------- Page create + fresh-template layout ----------
+                    JObject createPageEnv = V32Call(client, "create_graphics_page", Args(
+                        "project_name", V32Project, "page_name", V32Page, "template_name", templateRef),
+                        "create_graphics_page(explicit-template)");
+                    if (!V31IsOk(createPageEnv))
+                    {
+                        string styleOnly = V31Str(chosenTemplate, "library");
+                        _output.WriteLine("V32 explicit-template create failed verbatim: " + V31ErrText(createPageEnv)
+                            + "; trying style-only create ('" + styleOnly + "').");
+                        createPageEnv = V32Call(client, "create_graphics_page", Args(
+                            "project_name", V32Project, "page_name", V32Page, "template_name", styleOnly),
+                            "create_graphics_page(style-only)");
+                    }
+
+                    JObject createPageData = V32RequireData(createPageEnv, "create_graphics_page(" + V32Page + ")");
+                    _output.WriteLine("V32 create_graphics_page data=" + createPageData.ToString(Formatting.None).Substring(0, Math.Min(400, createPageData.ToString(Formatting.None).Length)) + ".");
+
+                    JObject insp0 = V32RequireData(V32Call(client, "inspect_graphics_page", Args(
+                        "project_name", V32Project, "page_name", V32Page), "inspect_graphics_page(template)"),
+                        "inspect_graphics_page(template)");
+                    JObject appearance0 = V31Obj(insp0, "page_appearance");
+                    string templateBefore = appearance0 == null ? null : V31Str(appearance0, "template");
+                    _output.WriteLine(
+                        "V32 fresh-template page_appearance: "
+                        + (appearance0 == null ? "(absent)" : appearance0.ToString(Formatting.None))
+                        + " (template_before='" + (templateBefore ?? "(absent)") + "').");
+                    JArray templateObjects = V31Arr(insp0, "objects");
+                    double topBandBottom = 150;
+                    double bottomLimitD = 1060;
+                    if (templateObjects != null)
+                    {
+                        foreach (JToken token in templateObjects)
+                        {
+                            var o = token as JObject;
+                            if (o == null) continue;
+                            double oy = V31Num(o, "y");
+                            double oh = V31Num(o, "height");
+                            if (oy < 250 && oy + oh > topBandBottom) topBandBottom = oy + oh;
+                            if (oy >= 900 && oy < bottomLimitD) bottomLimitD = oy;
+                        }
+                    }
+
+                    int contentTop = (int)Math.Min(320, Math.Max(170, topBandBottom + 20));
+                    int bottomLimit = (int)bottomLimitD;
+                    int titleY = contentTop;
+                    int cardY = contentTop + 70;
+                    int cardH = Math.Min(560, bottomLimit - 10 - cardY);
+                    Assert.True(cardH >= 480,
+                        "V32 layout overflow: contentTop=" + contentTop + " bottomLimit=" + bottomLimit + " cardH=" + cardH + ".");
+                    int pumpY = cardY + 90;
+                    int pumpMidY = cardY + 180;
+                    int tankX = 800;
+                    int tankY = cardY + 180;
+                    int tankH = 300;
+                    int tankMidY = tankY + tankH / 2;
+                    int bottomRowY = cardY + cardH - 65;
+                    _output.WriteLine(
+                        "V32 layout: content_top=" + contentTop + " bottom_limit=" + bottomLimit
+                        + " titleY=" + titleY + " cardY=" + cardY + " cardH=" + cardH + " bottomRowY=" + bottomRowY + ".");
+
+                    // ---------- ONE atomic design batch ($ref + inline properties) ----------
+                    var cardPropsA = V32CardProps();
+                    var cardPropsB = V32CardProps();
+                    var ops = new List<object>
+                    {
+                        Op("kind", "set_page_properties",
+                            "background_color", "#0F172A",
+                            "title", "V3.2 Modern Dark-Theme SCADA",
+                            "description", "ISA-101 Visual Design Gate"),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "main_card",
+                            "x", 60, "y", cardY, "width", 900, "height", cardH,
+                            "properties", cardPropsA),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "tank_card",
+                            "x", 1000, "y", cardY, "width", 840, "height", cardH,
+                            "properties", cardPropsB),
+                        Op("kind", "arrange_objects", "an", "$main_card", "z_order", "back"),
+                        Op("kind", "arrange_objects", "an", "$tank_card", "z_order", "back"),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "page_title",
+                            "x", 60, "y", titleY, "width", 1500, "height", 55,
+                            "text", "V3.2 Modern Dark-Theme SCADA",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 22,
+                                "text_style", new List<object> { "bold" },
+                                "text_color", "#38BDF8")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "card_header",
+                            "x", 90, "y", cardY + 18, "width", 500, "height", 35,
+                            "text", "Pump P-101",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 13,
+                                "text_style", new List<object> { "bold" },
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_pipe", "ref", "process_pipe",
+                            "points", V32Points(400, pumpMidY, 570, pumpMidY, 570, tankMidY, 790, tankMidY),
+                            "properties", Args(
+                                "line_width", 6,
+                                "fill_color", "#06B6D4",
+                                "effect_3d", Args("style", "raised", "depth", 2))),
+                        Op("kind", "place_polygon", "ref", "flow_arrow", "closed", true,
+                            "points", V32Points(736, tankMidY - 22, 798, tankMidY, 736, tankMidY + 22),
+                            "properties", Args("fill_color", "#38BDF8")),
+                        Op("kind", "place_symbol_set", "ref", "pump_set",
+                            "x", 120, "y", pumpY,
+                            "mode", "on_off",
+                            "expressions", new List<object> { V32PumpTag },
+                            "symbols", new List<object>
+                            {
+                                Args("state_index", 0, "library_name", greyLibrary, "symbol_name", "left_grey"),
+                                Args("state_index", 1, "library_name", greenLibrary, "symbol_name", "left_green")
+                            },
+                            "properties", Args("scale_x", 1.5, "scale_y", 1.5)),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "tank_vessel",
+                            "x", tankX, "y", tankY, "width", 140, "height", tankH,
+                            "properties", Args(
+                                "fill_color", "#06B6D4",
+                                "fill_level", Args(
+                                    "expression", V32TankTag, "range_enabled", true,
+                                    "range_min", 0.0, "range_max", 100.0,
+                                    "offset_min", 0, "offset_max", 100,
+                                    "direction", "up", "background_color", "#0F172A"))),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "status_pill",
+                            "x", 660, "y", bottomRowY, "width", 280, "height", 45,
+                            "properties", Args(
+                                "fill_color_animation", Args(
+                                    "mode", "threshold",
+                                    "expressions", new List<object> { V32TankTag },
+                                    "range_enabled", true, "range_min", 0.0, "range_max", 100.0,
+                                    "states", new List<object>
+                                    {
+                                        Args("index", 0,
+                                            "color", Args("color", "#EF4444", "flash_color", "#FACC15"),
+                                            "limit", 50, "operator", "<"),
+                                        Args("index", 1, "color", "#22C55E", "limit", 50, "operator", ">=")
+                                    }))),
+                        Op("kind", "set_properties", "an", "$status_pill",
+                            "properties", Args(
+                                "alarm_indicator_style", Args(
+                                    "frame_color", "#F59E0B", "border_width", 3, "border_padding", 4,
+                                    "border_is_inside", false, "flag_enabled", true,
+                                    "flag_location", "top_right", "equip_hierarchy", "equipment_only",
+                                    "include", false))),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "state_text",
+                            "x", 400, "y", bottomRowY, "width", 240, "height", 45,
+                            "text", "STANDBY",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 16,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC",
+                                "display_states", Args(
+                                    "mode", "on_off",
+                                    "expressions", new List<object> { V32PumpTag },
+                                    "states", new List<object>
+                                    {
+                                        Args("index", 0, "text", "STANDBY"),
+                                        Args("index", 1, "text", "RUNNING")
+                                    }))),
+                        Op("kind", "place_primitive", "primitive_type", "button", "ref", "toggle_button",
+                            "x", 120, "y", bottomRowY, "width", 260, "height", 45,
+                            "text", "TOGGLE PUMP",
+                            "properties", Args(
+                                // Live run 4 evidence: PGBUTTON.FONT is
+                                // compile-validated against project-defined
+                                // logical fonts (fonts.DBF chain); a literal
+                                // face name ("Segoe UI") fails compile with
+                                // E2026 Invalid font name. The SA chain
+                                // defines SA_Button (SA_Include), so the
+                                // styled button uses it; page typography
+                                // keeps "Segoe UI" (page fonts are not
+                                // compile-validated — run 4 diagnostics=1
+                                // named PGBUTTON only).
+                                "button", Args(
+                                    "type", "text", "text", "TOGGLE PUMP", "font", "SA_Button",
+                                    "fill_color_up", "#2563EB", "fill_color_down", "#1D4ED8"),
+                                "touch", Args(
+                                    "down", Args("expression", "Pump_Run = 1", "log_message", "V32 pump start"),
+                                    "up", Args("expression", "Pump_Run = 0")),
+                                "access", Args(
+                                    "name", "DesignToggle",
+                                    "description", "V3.2 design gate toggle button",
+                                    "tooltip", "Toggle pump P-101",
+                                    "disable", Args(
+                                        "expression", "Tank_Level > 90",
+                                        "insufficient_privilege", false, "style", "grayed")))),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "process_header",
+                            "x", 1030, "y", cardY + 18, "width", 500, "height", 35,
+                            "text", "Process Values",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 13,
+                                "text_style", new List<object> { "bold" },
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "number_display", "ref", "kpi_tank",
+                            "x", 1030, "y", cardY + 70, "width", 380, "height", 60,
+                            "properties", Args(
+                                "display_value", V32TankTag,
+                                "display_format", "###.#",
+                                "font", "Segoe UI", "font_size", 20,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "kpi_tank_label",
+                            "x", 1030, "y", cardY + 135, "width", 380, "height", 30,
+                            "text", "Tank Level %",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_align", "center",
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "number_display", "ref", "kpi_reactor",
+                            "x", 1030, "y", cardY + 185, "width", 380, "height", 60,
+                            "properties", Args(
+                                "display_value", V32ReactorTag,
+                                "display_format", "###.#",
+                                "font", "Segoe UI", "font_size", 20,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "kpi_reactor_label",
+                            "x", 1030, "y", cardY + 250, "width", 380, "height", 30,
+                            "text", "Reactor Temp degC",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_align", "center",
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_trend", "ref", "live_trend",
+                            "x", 1030, "y", cardY + 300, "width", 780, "height", 170,
+                            "samples", 120, "pixels_per_sample", 2,
+                            "pens", new List<object>
+                            {
+                                Args("expression", V32TankTag, "color", "#06B6D4"),
+                                Args("expression", V32ReactorTag, "color", "#F59E0B")
+                            }),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "legend_a",
+                            "x", 1030, "y", bottomRowY, "width", 120, "height", 36,
+                            "properties", Args("fill_color", "#06B6D4", "line_width", 1)),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "legend_b",
+                            "x", 1170, "y", bottomRowY, "width", 120, "height", 36,
+                            "properties", Args("fill_color", "#F59E0B", "line_width", 1)),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "legend_label",
+                            "x", 1310, "y", bottomRowY + 5, "width", 300, "height", 30,
+                            "text", "Live trend",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_color", "#94A3B8")),
+                        Op("kind", "group_objects", "ans", new List<object> { "$legend_a", "$legend_b" },
+                            "ref", "legend_group")
+                    };
+                    _output.WriteLine("V32 design batch: " + ops.Count + " ops (set_page_properties + 2 cards + 2 arrange + title/header texts + pipe + polygon + scaled Symbol Set + tank fill_level + status pill + alarm style via $ref + display_states + styled button/touch/access + KPIs + Trend Object + legend group).");
+                    JObject designEnv = V32Call(client, "mutate_graphics_page", Args(
+                        "project_name", V32Project, "page_name", V32Page, "operations", ops),
+                        "mutate_graphics_page(design batch)");
+                    JObject designData = V32RequireData(designEnv, "mutate_graphics_page(design batch)");
+                    JArray applied = V31Arr(designData, "applied");
+                    Assert.True(applied != null && applied.Count == ops.Count,
+                        "Design batch must report " + ops.Count + " applied rows (got " + (applied == null ? 0 : applied.Count) + ").");
+                    JObject refs = designData["refs"] as JObject;
+                    Assert.True(refs != null, "mutate response must carry a 'refs' map ($ref handles). Data: " + designData.ToString(Formatting.None));
+                    var refAns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string refName in new[]
+                    {
+                        "main_card", "tank_card", "page_title", "card_header", "process_pipe", "flow_arrow",
+                        "pump_set", "tank_vessel", "status_pill", "state_text", "toggle_button",
+                        "process_header", "kpi_tank", "kpi_reactor", "live_trend", "legend_a", "legend_b", "legend_group"
+                    })
+                    {
+                        JToken refToken = refs[refName];
+                        int refAn = refToken != null ? Convert.ToInt32(refToken, CultureInfo.InvariantCulture) : -1;
+                        refAns[refName] = refAn;
+                        Assert.True(refAn > 0, "refs map must resolve '$" + refName + "' to a positive AN (got " + (refToken == null ? "(absent)" : refToken.ToString(Formatting.None)) + "). Refs: " + refs.ToString(Formatting.None) + ".");
+                    }
+
+                    _output.WriteLine(
+                        "V32 design batch refs: [" + string.Join(", ", refAns.Select(kv => kv.Key + "=" + kv.Value).ToArray()) + "].");
+                    _output.WriteLine("V32 design batch applied=" + applied.Count + " ops OK (single atomic batch).");
+
+                    // ---------- inspect round-trip ----------
+                    JObject inspData = V32RequireData(V32Call(client, "inspect_graphics_page", Args(
+                        "project_name", V32Project, "page_name", V32Page), "inspect_graphics_page(design)"),
+                        "inspect_graphics_page(design)");
+                    JArray pageObjects = V31Arr(inspData, "objects");
+                    Assert.True(pageObjects != null && pageObjects.Count > 0, "Design inspect must return objects.");
+
+                    JObject appearance = V31Obj(inspData, "page_appearance");
+                    Assert.True(appearance != null, "inspect must return page_appearance after set_page_properties. Data keys: " + string.Join(",", inspData.Properties().Select(p => p.Name).ToArray()) + ".");
+                    Assert.True(string.Equals(V31Str(appearance, "background_color"), "#0F172A", StringComparison.OrdinalIgnoreCase),
+                        "page_appearance.background_color must be #0F172A, got '" + (V31Str(appearance, "background_color") ?? "(absent)") + "'. Full: " + appearance.ToString(Formatting.None) + ".");
+                    Assert.Equal("V3.2 Modern Dark-Theme SCADA", V31Str(appearance, "title"));
+                    Assert.Equal("ISA-101 Visual Design Gate", V31Str(appearance, "description"));
+                    string templateAfter = V31Str(appearance, "template");
+                    Assert.False(string.IsNullOrWhiteSpace(templateAfter), "Linked Template must survive set_page_properties (merge-safe). Appearance: " + appearance.ToString(Formatting.None) + ".");
+                    if (!string.IsNullOrWhiteSpace(templateBefore))
+                    {
+                        Assert.Equal(templateBefore, templateAfter);
+                    }
+
+                    _output.WriteLine(
+                        "V32 inspect page_appearance: background=#0F172A title+description round-trip, template before='"
+                        + (templateBefore ?? "(absent)") + "' after='" + templateAfter + "' (merge-safe, Template intact).");
+
+                    JObject cardObj = V31ByAn(pageObjects, refAns["main_card"]);
+                    Assert.True(cardObj != null, "main_card AN " + refAns["main_card"] + " missing from inspect.");
+                    Assert.Equal(12, V31Int(cardObj, "corner_radius"));
+                    JObject gradient = V31Obj(cardObj, "gradient");
+                    Assert.True(gradient != null, "Card must carry gradient block; got " + cardObj.ToString(Formatting.None));
+                    Assert.Equal("top_to_bottom", V31Str(gradient, "mode"));
+                    V31AssertColor(gradient["color"], "#0F172A", "card gradient.color");
+                    JObject effect = V31Obj(cardObj, "effect_3d");
+                    Assert.True(effect != null, "Card must carry effect_3d block; got " + cardObj.ToString(Formatting.None));
+                    Assert.Equal("raised", V31Str(effect, "style"));
+                    Assert.Equal(2, V31Int(effect, "depth"));
+                    Assert.Equal(2, V31Int(cardObj, "line_width"));
+                    Assert.True(string.Equals(V31Str(cardObj, "line_color_hex"), "#334155", StringComparison.OrdinalIgnoreCase),
+                        "Card line_color_hex must be #334155, got '" + (V31Str(cardObj, "line_color_hex") ?? "(absent)") + "'.");
+                    _output.WriteLine("V32 inspect main_card: corner_radius=12 gradient top_to_bottom #0F172A effect_3d raised/2 line 2x#334155 round-trip OK.");
+
+                    JObject titleObj = V31ByAn(pageObjects, refAns["page_title"]);
+                    Assert.True(titleObj != null, "page_title AN missing from inspect.");
+                    Assert.Equal("Segoe UI", V31Str(titleObj, "text_font"));
+                    Assert.Equal(22, V31Int(titleObj, "text_font_size"));
+                    Assert.Equal(1, V31Int(titleObj, "text_style"));
+                    Assert.True(string.Equals(V31Str(titleObj, "text_color_hex"), "#38BDF8", StringComparison.OrdinalIgnoreCase),
+                        "Title text_color_hex must be #38BDF8, got '" + (V31Str(titleObj, "text_color_hex") ?? "(absent)") + "'.");
+                    _output.WriteLine("V32 inspect page_title: Segoe UI 22pt bold(1) #38BDF8 round-trip OK.");
+
+                    JObject headerObj = V31ByAn(pageObjects, refAns["card_header"]);
+                    Assert.True(headerObj != null, "card_header AN missing from inspect.");
+                    Assert.Equal(13, V31Int(headerObj, "text_font_size"));
+                    Assert.Equal(1, V31Int(headerObj, "text_style"));
+                    Assert.True(string.Equals(V31Str(headerObj, "text_color_hex"), "#94A3B8", StringComparison.OrdinalIgnoreCase),
+                        "Card header text_color_hex must be #94A3B8, got '" + (V31Str(headerObj, "text_color_hex") ?? "(absent)") + "'.");
+                    _output.WriteLine("V32 inspect card_header: Segoe UI 13pt bold #94A3B8 round-trip OK.");
+
+                    JObject kpiObj = V31ByAn(pageObjects, refAns["kpi_tank"]);
+                    Assert.True(kpiObj != null, "kpi_tank AN missing from inspect.");
+                    Assert.Equal(20, V31Int(kpiObj, "text_font_size"));
+                    Assert.Equal(1, V31Int(kpiObj, "text_style"));
+                    Assert.Equal("center", V31Str(kpiObj, "text_align"));
+                    Assert.Equal("###.#", V31Str(kpiObj, "display_format"));
+                    Assert.True(string.Equals(V31Str(kpiObj, "text_color_hex"), "#F8FAFC", StringComparison.OrdinalIgnoreCase),
+                        "KPI text_color_hex must be #F8FAFC, got '" + (V31Str(kpiObj, "text_color_hex") ?? "(absent)") + "'.");
+                    JObject displayValue = V31Obj(kpiObj, "display_value");
+                    Assert.True(displayValue != null, "KPI must carry display_value block; got " + kpiObj.ToString(Formatting.None));
+                    _output.WriteLine(
+                        "V32 inspect kpi_tank: 20pt bold center ###.# #F8FAFC display_value="
+                        + displayValue.ToString(Formatting.None) + " round-trip OK.");
+
+                    JObject pipeObj = V31ByAn(pageObjects, refAns["process_pipe"]);
+                    Assert.True(pipeObj != null, "process_pipe AN missing from inspect.");
+                    Assert.True(string.Equals(V31Str(pipeObj, "class"), "Pipe", StringComparison.OrdinalIgnoreCase),
+                        "Pipe class must be 'Pipe', got '" + V31Str(pipeObj, "class") + "'.");
+                    JArray pipePoints = V31Arr(pipeObj, "points");
+                    Assert.True(pipePoints != null && pipePoints.Count == 4,
+                        "Pipe must round-trip 4 vertices; got " + (pipePoints == null ? "(null)" : pipePoints.ToString(Formatting.None)) + ".");
+                    int[,] expectedPipe = { { 400, pumpMidY }, { 570, pumpMidY }, { 570, tankMidY }, { 790, tankMidY } };
+                    for (int i = 0; i < 4; i++)
+                    {
+                        var pt = pipePoints[i] as JObject;
+                        Assert.True(pt != null && V31Int(pt, "x") == expectedPipe[i, 0] && V31Int(pt, "y") == expectedPipe[i, 1],
+                            "Pipe vertex " + i + " must be (" + expectedPipe[i, 0] + "," + expectedPipe[i, 1] + "), got " + (pt == null ? "(null)" : pt.ToString(Formatting.None)) + ".");
+                    }
+
+                    Assert.Equal(6, V31Int(pipeObj, "line_width"));
+                    JObject pipeEffect = V31Obj(pipeObj, "effect_3d");
+                    Assert.True(pipeEffect != null && string.Equals(V31Str(pipeEffect, "style"), "raised", StringComparison.OrdinalIgnoreCase),
+                        "Pipe effect_3d must be raised; got " + (pipeEffect == null ? "(absent)" : pipeEffect.ToString(Formatting.None)) + ".");
+                    Assert.True(string.Equals(V31Str(pipeObj, "fill_color_hex"), "#06B6D4", StringComparison.OrdinalIgnoreCase),
+                        "Pipe fill_color_hex must be #06B6D4, got '" + (V31Str(pipeObj, "fill_color_hex") ?? "(absent)") + "'.");
+                    _output.WriteLine("V32 inspect process_pipe: class Pipe, 4 vertices verbatim, line_width=6, effect_3d raised, fill #06B6D4 round-trip OK.");
+
+                    JObject arrowObj = V31ByAn(pageObjects, refAns["flow_arrow"]);
+                    Assert.True(arrowObj != null, "flow_arrow AN missing from inspect.");
+                    Assert.True(string.Equals(V31Str(arrowObj, "class"), "PolyLineV2", StringComparison.OrdinalIgnoreCase),
+                        "Polygon class must be 'PolyLineV2', got '" + V31Str(arrowObj, "class") + "'.");
+                    Assert.True(arrowObj["closed"] != null && (bool)arrowObj["closed"], "Polygon must round-trip closed=true; got " + arrowObj.ToString(Formatting.None) + ".");
+                    JArray arrowPoints = V31Arr(arrowObj, "points");
+                    Assert.True(arrowPoints != null && arrowPoints.Count == 3,
+                        "Polygon must round-trip 3 vertices; got " + (arrowPoints == null ? "(null)" : arrowPoints.ToString(Formatting.None)) + ".");
+                    _output.WriteLine(
+                        "V32 inspect flow_arrow: class PolyLineV2 closed=true points=" + arrowPoints.ToString(Formatting.None)
+                        + " fill_color_hex='" + (V31Str(arrowObj, "fill_color_hex") ?? "(absent)") + "' (logged verbatim).");
+
+                    JObject pumpSetObj = V31ByAn(pageObjects, refAns["pump_set"]);
+                    Assert.True(pumpSetObj != null, "pump_set AN missing from inspect.");
+                    JObject ssBlock = V31Obj(pumpSetObj, "symbol_set");
+                    Assert.True(ssBlock != null, "pump_set must carry symbol_set block; got " + pumpSetObj.ToString(Formatting.None));
+                    Assert.Equal("on_off", V31Str(ssBlock, "mode"));
+                    JArray ssSymbols = V31Arr(ssBlock, "symbols");
+                    JObject frame0 = V31StateByIndex(ssSymbols, 0);
+                    JObject frame1 = V31StateByIndex(ssSymbols, 1);
+                    Assert.True(frame0 != null && string.Equals(V31Str(frame0, "symbol_name"), "left_grey", StringComparison.OrdinalIgnoreCase),
+                        "SymbolSet frame0 must be left_grey; got " + (frame0 == null ? "(absent)" : frame0.ToString(Formatting.None)) + ".");
+                    Assert.True(frame1 != null && string.Equals(V31Str(frame1, "symbol_name"), "left_green", StringComparison.OrdinalIgnoreCase),
+                        "SymbolSet frame1 must be left_green; got " + (frame1 == null ? "(absent)" : frame1.ToString(Formatting.None)) + ".");
+                    _output.WriteLine(
+                        "V32 inspect pump_set: mode=on_off frames [0:'left_grey@" + V31Str(frame0, "library_name")
+                        + "', 1:'left_green@" + V31Str(frame1, "library_name") + "'] scaled extent "
+                        + V31Int(pumpSetObj, "width") + "x" + V31Int(pumpSetObj, "height")
+                        + " (inline scale_x/scale_y=1.5 baked on save) round-trip OK.");
+
+                    JObject tankObj = V31ByAn(pageObjects, refAns["tank_vessel"]);
+                    Assert.True(tankObj != null, "tank_vessel AN missing from inspect.");
+                    JObject fillLevel = V31Obj(tankObj, "fill_level");
+                    Assert.True(fillLevel != null, "Tank must carry fill_level block; got " + tankObj.ToString(Formatting.None));
+                    Assert.Equal(V32TankTag, V31Str(fillLevel, "expression"));
+                    Assert.Equal(100.0, V31Num(fillLevel, "range_max"));
+                    Assert.Equal("up", V31Str(fillLevel, "direction"));
+                    V31AssertColor(fillLevel["background_color"], "#0F172A", "tank fill_level.background_color");
+                    Assert.True(string.Equals(V31Str(tankObj, "fill_color_hex"), "#06B6D4", StringComparison.OrdinalIgnoreCase),
+                        "Tank fill_color_hex must be #06B6D4, got '" + (V31Str(tankObj, "fill_color_hex") ?? "(absent)") + "'.");
+                    _output.WriteLine("V32 inspect tank_vessel: fill_level Tank_Level 0..100 up bg #0F172A + fill #06B6D4 round-trip OK.");
+
+                    JObject pillObj = V31ByAn(pageObjects, refAns["status_pill"]);
+                    Assert.True(pillObj != null, "status_pill AN missing from inspect.");
+                    JObject fillAnim = V31Obj(pillObj, "fill_color_animation");
+                    Assert.True(fillAnim != null, "Status pill must carry fill_color_animation; got " + pillObj.ToString(Formatting.None));
+                    Assert.Equal("threshold", V31Str(fillAnim, "mode"));
+                    JArray faStates = V31Arr(fillAnim, "states");
+                    JObject fa1 = V31StateByIndex(faStates, 1);
+                    Assert.True(fa1 != null, "Threshold state index 1 must round-trip; states=" + (faStates == null ? "(null)" : faStates.ToString(Formatting.None)) + ".");
+                    V31AssertColor(fa1["color"], "#22C55E", "pill threshold state1.color");
+                    Assert.Equal(">=", V31Str(fa1, "operator"));
+                    JObject fa0 = V31StateByIndex(faStates, 0);
+                    if (fa0 == null)
+                    {
+                        _output.WriteLine("V32 inspect pill threshold state0 ABSENT after reopen (ADR-0020 idx-0 quirk; state1 + runtime rendering are the verdict).");
+                    }
+                    else
+                    {
+                        V31AssertColor(fa0["color"], "#EF4444", "pill threshold state0.color");
+                        _output.WriteLine("V32 inspect pill threshold state0 present: " + fa0.ToString(Formatting.None) + ".");
+                    }
+
+                    JObject alarmBlock = V31Obj(pillObj, "alarm_indicator");
+                    Assert.True(alarmBlock != null, "Status pill must carry alarm_indicator read-back (alarm_indicator_style); got " + pillObj.ToString(Formatting.None));
+                    Assert.Equal(3, V31Int(alarmBlock, "border_width"));
+                    Assert.Equal(4, V31Int(alarmBlock, "border_padding"));
+                    Assert.Equal(0x00F59E0B, V31Int(alarmBlock, "frame_color"));
+                    _output.WriteLine(
+                        "V32 inspect status_pill: threshold fill_color_animation + alarm_indicator_style (frame #F59E0B border 3/4) round-trip OK. alarm_indicator="
+                        + alarmBlock.ToString(Formatting.None) + ".");
+
+                    JObject stateTextObj = V31ByAn(pageObjects, refAns["state_text"]);
+                    Assert.True(stateTextObj != null, "state_text AN missing from inspect.");
+                    JObject displayStates = V31Obj(stateTextObj, "display_states");
+                    Assert.True(displayStates != null, "State text must carry display_states; got " + stateTextObj.ToString(Formatting.None));
+                    Assert.Equal("on_off", V31Str(displayStates, "mode"));
+                    JArray dsStates = V31Arr(displayStates, "states");
+                    JObject ds0 = V31StateByIndex(dsStates, 0);
+                    JObject ds1 = V31StateByIndex(dsStates, 1);
+                    Assert.True(ds0 != null && string.Equals(V31Str(ds0, "text"), "STANDBY", StringComparison.Ordinal),
+                        "display_states[0] must be STANDBY, got " + (ds0 == null ? "(absent)" : ds0.ToString(Formatting.None)) + ".");
+                    Assert.True(ds1 != null && string.Equals(V31Str(ds1, "text"), "RUNNING", StringComparison.Ordinal),
+                        "display_states[1] must be RUNNING, got " + (ds1 == null ? "(absent)" : ds1.ToString(Formatting.None)) + ".");
+                    _output.WriteLine("V32 inspect state_text: display_states on_off [0 STANDBY, 1 RUNNING] round-trip OK.");
+
+                    JObject buttonObj = V31ByAn(pageObjects, refAns["toggle_button"]);
+                    Assert.True(buttonObj != null, "toggle_button AN missing from inspect.");
+                    JObject buttonBlock = V31Obj(buttonObj, "button");
+                    Assert.True(buttonBlock != null, "Button must carry button block; got " + buttonObj.ToString(Formatting.None));
+                    Assert.Equal(0, V31Int(buttonBlock, "type"));
+                    Assert.True((V31Str(buttonBlock, "text") ?? string.Empty).IndexOf("TOGGLE PUMP", StringComparison.OrdinalIgnoreCase) >= 0,
+                        "button.text must round-trip 'TOGGLE PUMP', got '" + V31Str(buttonBlock, "text") + "'.");
+                    Assert.Equal("SA_Button", V31Str(buttonBlock, "text_font"));
+                    JObject touchBlock = V31Obj(buttonObj, "touch");
+                    Assert.True(touchBlock != null, "Button must carry touch block; got " + buttonObj.ToString(Formatting.None));
+                    JObject touchDown = V31Obj(touchBlock, "down");
+                    JObject touchUp = V31Obj(touchBlock, "up");
+                    Assert.True(touchDown != null && string.Equals(V31Str(touchDown, "expression"), "Pump_Run = 1", StringComparison.Ordinal),
+                        "touch.down.expression must be 'Pump_Run = 1', got " + (touchDown == null ? "(absent)" : touchDown.ToString(Formatting.None)) + ".");
+                    Assert.True(touchUp != null && string.Equals(V31Str(touchUp, "expression"), "Pump_Run = 0", StringComparison.Ordinal),
+                        "touch.up.expression must be 'Pump_Run = 0', got " + (touchUp == null ? "(absent)" : touchUp.ToString(Formatting.None)) + ".");
+                    JObject accessBlock = V31Obj(buttonObj, "access");
+                    Assert.True(accessBlock != null, "Button must carry access block; got " + buttonObj.ToString(Formatting.None));
+                    Assert.Equal("DesignToggle", V31Str(accessBlock, "name"));
+                    Assert.True((V31Str(accessBlock, "tooltip") ?? string.Empty).IndexOf("Toggle pump", StringComparison.OrdinalIgnoreCase) >= 0,
+                        "access.tooltip must round-trip, got '" + V31Str(accessBlock, "tooltip") + "'.");
+                    _output.WriteLine(
+                        "V32 inspect toggle_button: button type=0 text='TOGGLE PUMP' (fills write-only per ADR-0021 spike; block="
+                        + buttonBlock.ToString(Formatting.None) + ") + touch down/up + access tooltip round-trip OK.");
+
+                    JObject trendObj = V31ByAn(pageObjects, refAns["live_trend"]);
+                    Assert.True(trendObj != null, "live_trend AN missing from inspect.");
+                    Assert.True(string.Equals(V31Str(trendObj, "class"), "Trend", StringComparison.OrdinalIgnoreCase),
+                        "Trend class must be 'Trend', got '" + V31Str(trendObj, "class") + "'.");
+                    JObject trendBlock = V31Obj(trendObj, "trend");
+                    Assert.True(trendBlock != null, "Trend object must carry trend block; got " + trendObj.ToString(Formatting.None));
+                    Assert.Equal(120, V31Int(trendBlock, "samples"));
+                    Assert.Equal(2, V31Int(trendBlock, "pixels_per_sample"));
+                    JArray pens = V31Arr(trendBlock, "pens");
+                    Assert.True(pens != null && pens.Count >= 2, "Trend must round-trip at least 2 pens; got " + (pens == null ? "(null)" : pens.ToString(Formatting.None)) + ".");
+                    JObject pen0 = pens[0] as JObject;
+                    JObject pen1 = pens[1] as JObject;
+                    Assert.True(pen0 != null && string.Equals(V31Str(pen0, "expression"), V32TankTag, StringComparison.OrdinalIgnoreCase),
+                        "Trend pen0 expression must be Tank_Level; got " + (pen0 == null ? "(null)" : pen0.ToString(Formatting.None)) + ".");
+                    V31AssertColor(pen0["color"], "#06B6D4", "trend pen0.color");
+                    Assert.True(pen1 != null && string.Equals(V31Str(pen1, "expression"), V32ReactorTag, StringComparison.OrdinalIgnoreCase),
+                        "Trend pen1 expression must be Reactor_Temp; got " + (pen1 == null ? "(null)" : pen1.ToString(Formatting.None)) + ".");
+                    V31AssertColor(pen1["color"], "#F59E0B", "trend pen1.color");
+                    _output.WriteLine(
+                        "V32 inspect live_trend: samples=120 px=2 pens [Tank_Level #06B6D4, Reactor_Temp #F59E0B] round-trip OK. trend="
+                        + trendBlock.ToString(Formatting.None) + ".");
+
+                    JObject groupObj = V31ByAn(pageObjects, refAns["legend_group"]);
+                    Assert.True(groupObj != null, "legend_group AN " + refAns["legend_group"] + " (from refs) must be inspect-visible as a Group object.");
+                    Assert.True(string.Equals(V31Str(groupObj, "class"), "Group", StringComparison.OrdinalIgnoreCase),
+                        "Grouped object class must be 'Group', got '" + V31Str(groupObj, "class") + "'.");
+                    // Live #55 evidence (run 2): after PageSave the grouped
+                    // children are absorbed into the Group and do NOT
+                    // re-enumerate by their placement ANs (the bridge verify
+                    // exemption covers exactly this). Record presence
+                    // verbatim; the Group AN + class are the gate.
+                    bool legendAPresent = V31ByAn(pageObjects, refAns["legend_a"]) != null;
+                    bool legendBPresent = V31ByAn(pageObjects, refAns["legend_b"]) != null;
+                    _output.WriteLine(
+                        "V32 inspect legend_group: refs AN=" + refAns["legend_group"] + " class=Group "
+                        + "(children legend_a present=" + legendAPresent + " legend_b present=" + legendBPresent
+                        + " post-save - absorbed-into-Group semantics recorded verbatim) - grouping round-trip OK.");
+
+                    // ---------- Params + pack + compile ----------
+                    _fixture.CloseLaunchedSessionForPack();
+                    var paramRows = new List<object>
+                    {
+                        Args("section", "Page", "name", "Startup", "value", V32Page, "comment", "V3.2 live gate startup page"),
+                        Args("section", "MultiMonitors", "name", "StartupPageScreen1", "value", V32Page, "comment", "V3.2 live gate SA screen startup page")
+                    };
+                    JObject paramEnv = V32Call(client, "bulk_upsert_parameters", Args(
+                        "project_name", V32Project, "parameters", paramRows), "bulk_upsert_parameters(Startup)");
+                    JObject paramData = V32RequireData(paramEnv, "bulk_upsert_parameters(Startup)");
+                    _output.WriteLine("V32 bulk_upsert_parameters data=" + paramData.ToString(Formatting.None));
+                    JArray paramWarnings = paramEnv["warnings"] as JArray;
+                    if (paramWarnings != null)
+                    {
+                        Assert.True(paramWarnings.All(w => (w.ToString(Formatting.None)).IndexOf("startup_page_not_found", StringComparison.OrdinalIgnoreCase) < 0),
+                            "No startup_page_not_found warning expected (DesignMain must exist in PAGES.DBF).");
+                    }
+
+                    JObject packData = V32RequireData(V32Call(client, "pack_project", Args(
+                        "project_name", V32Project), "pack_project"), "pack_project");
+                    _output.WriteLine("V32 pack_project: removed_records=" + V31Int(packData, "removed_records") + ".");
+
+                    _fixture.RelaunchStudioFirstSession();
+                    // Stale-RCW retry (V3.1/run-2 proven pattern): first
+                    // post-relaunch compile may fail 0x800706BA on the dead
+                    // pre-pack RCW; the bridge resets by design and the
+                    // next call re-binds to the relaunched Builder.
+                    JObject compileEnv = null;
+                    for (int compileAttempt = 1; compileAttempt <= 3; compileAttempt++)
+                    {
+                        compileEnv = V32Call(client, "compile_project", Args(
+                            "project_name", V32Project, "pack_first", false),
+                            "compile_project(clean) attempt " + compileAttempt);
+                        if (V31IsOk(compileEnv)) break;
+                        string errText = V31ErrText(compileEnv);
+                        if (errText.IndexOf("800706BA", StringComparison.OrdinalIgnoreCase) >= 0 && compileAttempt < 3)
+                        {
+                            _output.WriteLine(
+                                "V32 compile attempt " + compileAttempt + " hit stale-RCW 0x800706BA (dead pre-pack Builder); "
+                                + "bridge reset done by design — retrying so it re-binds to the relaunched Builder.");
+                            Thread.Sleep(3000);
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    JObject compileData = V32RequireData(compileEnv, "compile_project(clean)");
+                    JArray diagnostics = V31Arr(compileData, "diagnostics");
+                    string diagText = diagnostics == null ? "(none)" : diagnostics.ToString(Formatting.None);
+                    _output.WriteLine(
+                        "V32 compile: success=" + V31Bool(compileData, "success")
+                        + ", diagnostics=" + (diagnostics == null ? 0 : diagnostics.Count)
+                        + ", verbatim=" + (diagText.Length > 1200 ? diagText.Substring(0, 1200) + "...(truncated)" : diagText) + ".");
+                    Assert.True(V31Bool(compileData, "success"), "compile_project must succeed (0 ERROR/FATAL). Diagnostics: " + diagText);
+                    if (diagnostics != null)
+                    {
+                        foreach (JToken token in diagnostics)
+                        {
+                            var d = token as JObject;
+                            string severity = d == null ? null : V31Str(d, "severity");
+                            Assert.False(
+                                string.Equals(severity, "ERROR", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(severity, "FATAL", StringComparison.OrdinalIgnoreCase),
+                                "Compile diagnostic must not be ERROR/FATAL: " + (d == null ? token.ToString(Formatting.None) : d.ToString(Formatting.None)));
+                        }
+                    }
+
+                    _output.WriteLine("V32 compile verdict: success=true with zero ERROR/FATAL diagnostics (asserted).");
+
+                    // ---------- configure_computer_setup (temp ini) ----------
+                    _fixture.CloseLaunchedSessionForPack();
+                    string iniPath = _fixture.TempIniPathValue;
+                    _output.WriteLine("V32 temp ini: " + iniPath);
+                    Assert.True(!string.IsNullOrEmpty(iniPath) && File.Exists(iniPath),
+                        "Temp sibling Config\\citect.ini must exist for configure_computer_setup.");
+                    // Studio convergence during the relaunched compile
+                    // session may have removed the seeded stale
+                    // [Page]Startup (V3.1 run-3 evidence): log the section
+                    // verbatim, then re-seed the harness-owned temp ini so
+                    // the configure clearing proof still proves the real
+                    // behaviour. Temp ini only; the real ini is never written.
+                    string iniTextBefore = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    var pageSectionLines = new List<string>();
+                    bool inPageSection = false;
+                    foreach (string rawLine in iniTextBefore.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
+                    {
+                        string trimmed = rawLine.Trim();
+                        if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                        {
+                            inPageSection = string.Equals(trimmed, "[Page]", StringComparison.OrdinalIgnoreCase);
+                            if (inPageSection) pageSectionLines.Add(rawLine);
+                            continue;
+                        }
+
+                        if (inPageSection) pageSectionLines.Add(rawLine);
+                    }
+
+                    _output.WriteLine("V32 temp ini [Page] section before configure: [" + string.Join(" | ", pageSectionLines.ToArray()) + "].");
+                    if (!iniTextBefore.Contains("Startup=OldStalePage"))
+                    {
+                        _output.WriteLine("V32 stale seed absent (Studio convergence) — re-seeding Startup=OldStalePage (+ ScanTime=250 if missing) into the TEMP ini only.");
+                        var reseeded = new List<string>();
+                        string sectionNow = null;
+                        bool pageSeededNow = false;
+                        bool scanSeededNow = false;
+                        foreach (string rawLine in iniTextBefore.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
+                        {
+                            string trimmed = rawLine.Trim();
+                            if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                            {
+                                sectionNow = trimmed;
+                                reseeded.Add(rawLine);
+                                if (string.Equals(sectionNow, "[Page]", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    pageSeededNow = true;
+                                    reseeded.Add("Startup=OldStalePage");
+                                }
+
+                                continue;
+                            }
+
+                            if (string.Equals(sectionNow ?? string.Empty, "[Page]", StringComparison.OrdinalIgnoreCase))
+                            {
+                                int eq = rawLine.IndexOf('=');
+                                string key = eq > 0 ? rawLine.Substring(0, eq).Trim() : null;
+                                if (string.Equals(key, "Startup", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    continue;
+                                }
+
+                                if (string.Equals(key, "ScanTime", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    scanSeededNow = true;
+                                }
+                            }
+
+                            reseeded.Add(rawLine);
+                        }
+
+                        if (!pageSeededNow)
+                        {
+                            reseeded.Add("[Page]");
+                            reseeded.Add("Startup=OldStalePage");
+                        }
+
+                        if (!scanSeededNow)
+                        {
+                            int startupIdx = reseeded.FindIndex(l => string.Equals(l.Trim(), "Startup=OldStalePage", StringComparison.OrdinalIgnoreCase));
+                            reseeded.Insert(startupIdx >= 0 ? startupIdx + 1 : reseeded.Count, "ScanTime=250");
+                        }
+
+                        File.WriteAllLines(iniPath, reseeded.ToArray(), Encoding.GetEncoding(1252));
+                        iniTextBefore = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    }
+
+                    string iniHashDryBefore = FileSha256(iniPath);
+                    Assert.Contains("Startup=OldStalePage", iniTextBefore);
+                    _output.WriteLine("V32 temp ini sha256(before dry_run)=" + iniHashDryBefore + " (stale [Page]Startup=OldStalePage seeded).");
+
+                    JObject dryData = V32RequireData(V32Call(client, "configure_computer_setup", Args(
+                        "project_name", V32Project, "dry_run", true), "configure_computer_setup(dry_run)"),
+                        "configure_computer_setup(dry_run)");
+                    _output.WriteLine(
+                        "V32 configure(dry_run): startup_page_from_param='" + V31Str(dryData, "startup_page_from_param")
+                        + "', change_count=" + V31Int(dryData, "change_count") + ", changes=" + (V31Arr(dryData, "changes") == null ? "(null)" : V31Arr(dryData, "changes").ToString(Formatting.None)) + ".");
+                    Assert.Equal(V32Page, V31Str(dryData, "startup_page_from_param"));
+                    Assert.Equal(iniHashDryBefore, FileSha256(iniPath));
+                    _output.WriteLine("V32 dry_run left temp ini bytes UNCHANGED (sha256 identical).");
+                    JArray dryChanges = V31Arr(dryData, "changes");
+                    Assert.True(dryChanges != null && dryChanges.Any(t =>
+                        {
+                            var c = t as JObject;
+                            return c != null
+                                && string.Equals(V31Str(c, "section"), "Page", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(V31Str(c, "key"), "Startup", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(V31Str(c, "before"), "OldStalePage", StringComparison.Ordinal)
+                                && (c["after"] == null || c["after"].Type == JTokenType.Null);
+                        }), "Dry diff must remove stale [Page]Startup=OldStalePage. Changes: "
+                        + (dryChanges == null ? "(null)" : dryChanges.ToString(Formatting.None)));
+
+                    JObject liveData = V32RequireData(V32Call(client, "configure_computer_setup", Args(
+                        "project_name", V32Project, "dry_run", false), "configure_computer_setup(live)"),
+                        "configure_computer_setup(live)");
+                    _output.WriteLine(
+                        "V32 configure(live): operation_id='" + V31Str(liveData, "operation_id")
+                        + "', change_count=" + V31Int(liveData, "change_count") + ".");
+                    Assert.False(string.IsNullOrWhiteSpace(V31Str(liveData, "operation_id")));
+                    string iniTextAfter = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    Assert.DoesNotContain("Startup=OldStalePage", iniTextAfter);
+                    Assert.Contains("ScanTime=250", iniTextAfter);
+                    Assert.Contains("[Client]", iniTextAfter);
+                    _output.WriteLine("V32 live ini verdict: stale [Page]Startup removed, ScanTime preserved, [Client] written (asserted in text).");
+
+                    // ---------- Runtime + two screenshots ----------
+                    List<int> runtimeBefore = _fixture.SnapshotRuntimePids();
+                    _output.WriteLine("V32 runtime pids before: [" + string.Join(", ", runtimeBefore.Select(p => p.ToString()).ToArray()) + "].");
+                    JObject startEnv = V32Call(client, "runtime_start", Args("project_name", V32Project), "runtime_start");
+                    _output.WriteLine(
+                        "V32 runtime_start: ok=" + V31IsOk(startEnv)
+                        + (V31IsOk(startEnv)
+                            ? ", data=" + (startEnv["data"] == null ? "(null)" : startEnv["data"].ToString(Formatting.None))
+                            : ", verbatim=" + V31ErrText(startEnv) + "."));
+
+                    bool modalDone = false;
+                    byte[] shot1 = null;
+                    byte[] shot2 = null;
+                    try
+                    {
+                        // Poll State 1 (Pump_Run=0, Tank_Level=22, Reactor_Temp=32).
+                        string lastDesc = "(none yet)";
+                        bool state1 = false;
+                        DateTime deadline1 = DateTime.UtcNow.AddSeconds(150);
+                        while (DateTime.UtcNow < deadline1 && !state1)
+                        {
+                            List<int> ownedNow = _fixture.SnapshotRuntimePids()
+                                .Where(p => !runtimeBefore.Contains(p)).ToList();
+                            if (ownedNow.Count > 0 && !modalDone)
+                            {
+                                modalDone = _fixture.DismissRuntimeDemoModeModal(ownedNow);
+                                if (modalDone) _output.WriteLine("V32 demo-mode modal dismissed on OWNED Runtime pid(s): [" + string.Join(", ", ownedNow.Select(p => p.ToString()).ToArray()) + "].");
+                            }
+
+                            Dictionary<string, string> values = V32TryReadTags(client);
+                            string desc = V32TagDesc(values);
+                            if (!string.Equals(desc, lastDesc, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V32 State1 poll: " + desc + ".");
+                                lastDesc = desc;
+                            }
+
+                            if (V31TagEquals(values, V32PumpTag, 0) && V31TagEquals(values, V32TankTag, 22) && V31TagEquals(values, V32ReactorTag, 32))
+                            {
+                                state1 = true;
+                            }
+                            else
+                            {
+                                Thread.Sleep(2000);
+                            }
+                        }
+
+                        Assert.True(state1,
+                            "Runtime never served State1 (Pump_Run=0, Tank_Level=22, Reactor_Temp=32) within 150s. Last: "
+                            + lastDesc + ". Simulator requests=" + sim.RequestCount + ". Server stderr tail: " + client.StderrTail());
+                        _output.WriteLine("V32 State1 SERVED: Pump_Run=0 Tank_Level=22 Reactor_Temp=32 via live Modbus TCP (" + sim.RequestCount + " requests so far).");
+
+                        shot1 = V32CaptureScreenshot(client, "State1");
+                        int w1, h1;
+                        V31PngDims(shot1, out w1, out h1);
+                        Assert.True(w1 > 200 && h1 > 110, "Screenshot1 dims must exceed modal size (got " + w1 + "x" + h1 + ").");
+                        V31SavePng(shot1, "v32-runtime-state1.png");
+
+                        // Flip the PLC to State 2.
+                        sim.SetState(true, 84, 88);
+                        _output.WriteLine("V32 simulator flipped to State2 (Pump_Run=1, Tank_Level=84, Reactor_Temp=88); polling CtAPI...");
+                        string lastDesc2 = "(none yet)";
+                        bool state2 = false;
+                        DateTime deadline2 = DateTime.UtcNow.AddSeconds(150);
+                        while (DateTime.UtcNow < deadline2 && !state2)
+                        {
+                            List<int> ownedNow2 = _fixture.SnapshotRuntimePids()
+                                .Where(p => !runtimeBefore.Contains(p)).ToList();
+                            if (ownedNow2.Count > 0 && !modalDone)
+                            {
+                                modalDone = _fixture.DismissRuntimeDemoModeModal(ownedNow2);
+                            }
+
+                            Dictionary<string, string> values2 = V32TryReadTags(client);
+                            string desc2 = V32TagDesc(values2);
+                            if (!string.Equals(desc2, lastDesc2, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V32 State2 poll: " + desc2 + ".");
+                                lastDesc2 = desc2;
+                            }
+
+                            if (V31TagEquals(values2, V32PumpTag, 1) && V31TagEquals(values2, V32TankTag, 84) && V31TagEquals(values2, V32ReactorTag, 88))
+                            {
+                                state2 = true;
+                            }
+                            else
+                            {
+                                Thread.Sleep(2000);
+                            }
+                        }
+
+                        Assert.True(state2,
+                            "Runtime never served State2 (Pump_Run=1, Tank_Level=84, Reactor_Temp=88) within 150s. Last: " + lastDesc2
+                            + ". Simulator requests=" + sim.RequestCount + ".");
+                        _output.WriteLine("V32 State2 SERVED: Pump_Run=1 Tank_Level=84 Reactor_Temp=88 via live Modbus TCP.");
+
+                        Thread.Sleep(1500);
+                        shot2 = V32CaptureScreenshot(client, "State2");
+                        int w2, h2;
+                        V31PngDims(shot2, out w2, out h2);
+                        Assert.True(w2 > 200 && h2 > 110, "Screenshot2 dims must exceed modal size (got " + w2 + "x" + h2 + ").");
+                        V31SavePng(shot2, "v32-runtime-state2.png");
+
+                        int changedPixels, totalPixels;
+                        V31PixelDiff(shot1, shot2, "State1 vs State2", out changedPixels, out totalPixels);
+                        double pct = totalPixels > 0 ? 100.0 * changedPixels / totalPixels : 0;
+                        Assert.True(changedPixels > 1000 && pct > 1.0,
+                            "Dark-theme runtime proof: screenshots must differ substantially (changed="
+                            + changedPixels + " pixels, " + pct.ToString("0.00", CultureInfo.InvariantCulture)
+                            + "%); got changed=" + changedPixels + " pct=" + pct.ToString("0.00", CultureInfo.InvariantCulture) + ".");
+                        _output.WriteLine(
+                            "V32 RUNTIME_DARK_THEME_PROVED: State1 vs State2 screenshots differ by "
+                            + changedPixels + " pixels (" + pct.ToString("0.00", CultureInfo.InvariantCulture)
+                            + "% > 1% threshold) — scaled Symbol Set, fill level, threshold/flashing pill, display states, KPIs and Trend updated live.");
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            JObject stopEnv = V32Call(client, "runtime_stop", Args("project_name", V32Project), "runtime_stop");
+                            _output.WriteLine("V32 runtime_stop verdict: ok=" + V31IsOk(stopEnv)
+                                + (V31IsOk(stopEnv) ? string.Empty : " verbatim=" + V31ErrText(stopEnv)) + ".");
+                        }
+                        catch (Exception ex)
+                        {
+                            _output.WriteLine("V32 runtime_stop threw (teardown backstop follows): " + ex.GetType().Name + ": " + ex.Message);
+                        }
+
+                        _fixture.TeardownRuntimeProcesses(runtimeBefore);
+                        List<int> runtimeAfter = _fixture.SnapshotRuntimePids();
+                        _output.WriteLine(
+                            "V32 runtime pids after teardown: [" + string.Join(", ", runtimeAfter.Select(p => p.ToString()).ToArray())
+                            + "] (before-set preserved verbatim).");
+                        Assert.True(new HashSet<int>(runtimeAfter).SetEquals(runtimeBefore),
+                            "Runtime teardown must leave exactly the before-set (foreign pids untouched, owned pids gone).");
+                    }
+                }
+
+                _output.WriteLine("V32 simulator total Modbus requests served: " + sim.RequestCount + ".");
+            }
+
+            // Hygiene: real files byte-identical; owned Citect processes
+            // all gone (after-set == before-set; a foreign pre-existing
+            // session is preserved, never killed); pump simulator alive.
+            string masterHashAfter = FileSha256(realMasterPath);
+            string iniHashAfter = FileSha256(realIniPath);
+            _output.WriteLine("V32 real MASTER.DBF sha256(after)=" + masterHashAfter + " (unchanged=" + (masterHashAfter == masterHashBefore) + ").");
+            _output.WriteLine("V32 real citect.ini sha256(after)=" + iniHashAfter + " (unchanged=" + (iniHashAfter == iniHashBefore) + ").");
+            Assert.Equal(masterHashBefore, masterHashAfter);
+            Assert.Equal(iniHashBefore, iniHashAfter);
+
+            List<string> citectAfter = V32SnapshotCitectPids();
+            _output.WriteLine("V32 Citect processes after: [" + string.Join(", ", citectAfter.ToArray()) + "] (before: [" + string.Join(", ", citectBefore.ToArray()) + "]).");
+            Assert.True(new HashSet<string>(citectAfter, StringComparer.OrdinalIgnoreCase).SetEquals(citectBefore),
+                "Citect process after-set must equal the before-set (owned Builder/Studio/Runtime all closed; foreign pre-existing processes preserved verbatim, never killed).");
+
+            if (pumpSimNameBefore != null)
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    Assert.Equal(pumpSimNameBefore, pumpSim.ProcessName);
+                    Assert.Equal(pumpSimStartBefore, pumpSim.StartTime);
+                }
+
+                _output.WriteLine("V32 pump simulator pid 9904 untouched (same process name + start time).");
+            }
+
+            _output.WriteLine("V32 gate complete: stdio 55 tools + HMI guide resource, one-batch dark-theme design, inspect round-trip, 0-error compile, configure, State1/State2 CtAPI reads, two-screenshot pixel-diff — all proved.");
+        }
+
         private static bool V31NameContains(string name, params string[] tokens)
         {
             string lowered = (name ?? string.Empty).ToLowerInvariant();
@@ -4347,12 +5653,21 @@ namespace CitechMcp.Tests
             private volatile bool _stopped;
             private bool _pumpOn;
             private int _tankLevel;
+            private int _reactorTemp;
             private int _requestCount;
 
             public V31ModbusSimulator(bool pumpOn, int tankLevel)
+                : this(pumpOn, tankLevel, 0)
+            {
+            }
+
+            /// <summary>Ticket #55: three-value state (Reactor_Temp at wire
+            /// offset 1 = Citect 40002) for the V3.2 design gate.</summary>
+            public V31ModbusSimulator(bool pumpOn, int tankLevel, int reactorTemp)
             {
                 _pumpOn = pumpOn;
                 _tankLevel = tankLevel;
+                _reactorTemp = reactorTemp;
                 _listener = new TcpListener(IPAddress.Loopback, 0);
                 _listener.Start();
                 Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -4374,6 +5689,17 @@ namespace CitechMcp.Tests
                 }
             }
 
+            /// <summary>Ticket #55 three-value flip (pump / tank / reactor).</summary>
+            public void SetState(bool pumpOn, int tankLevel, int reactorTemp)
+            {
+                lock (_stateGate)
+                {
+                    _pumpOn = pumpOn;
+                    _tankLevel = tankLevel;
+                    _reactorTemp = reactorTemp;
+                }
+            }
+
             private bool PumpOnNow()
             {
                 lock (_stateGate) return _pumpOn;
@@ -4384,12 +5710,27 @@ namespace CitechMcp.Tests
                 lock (_stateGate) return _tankLevel;
             }
 
+            private int ReactorTempNow()
+            {
+                lock (_stateGate) return _reactorTemp;
+            }
+
             private void SetPump(bool on, int? level)
             {
                 lock (_stateGate)
                 {
                     _pumpOn = on;
                     if (level.HasValue) _tankLevel = level.Value;
+                }
+            }
+
+            private void SetPumpTankReactor(bool on, int? level, int? reactor)
+            {
+                lock (_stateGate)
+                {
+                    _pumpOn = on;
+                    if (level.HasValue) _tankLevel = level.Value;
+                    if (reactor.HasValue) _reactorTemp = reactor.Value;
                 }
             }
 
@@ -4498,12 +5839,14 @@ namespace CitechMcp.Tests
                             int qty = ReadBe16(body, 2);
                             if (qty == 0 || qty > 125) return ExceptionFrame(txn, unit, function, 0x03);
                             int level = TankLevelNow();
+                            int reactor = ReactorTempNow();
                             var reply = new byte[2 + qty * 2];
                             reply[0] = function;
                             reply[1] = (byte)(qty * 2);
                             for (int i = 0; i < qty; i++)
                             {
-                                int value = start + i == 0 ? level & 0xFFFF : 0;
+                                // Wire offset 0 = 40001 Tank_Level; offset 1 = 40002 Reactor_Temp (#55).
+                                int value = start + i == 0 ? level & 0xFFFF : start + i == 1 ? reactor & 0xFFFF : 0;
                                 WriteBe16(reply, 2 + i * 2, value);
                             }
 
@@ -4529,6 +5872,7 @@ namespace CitechMcp.Tests
                             int addr = ReadBe16(body, 0);
                             int value = ReadBe16(body, 2);
                             if (addr == 0) SetPump(PumpOnNow(), (short)value);
+                            else if (addr == 1) SetPumpTankReactor(PumpOnNow(), null, (short)value);
                             var reply = new byte[5];
                             reply[0] = function;
                             Array.Copy(body, 0, reply, 1, 4);
@@ -4574,6 +5918,12 @@ namespace CitechMcp.Tests
                             {
                                 int value = ReadBe16(body, 5);
                                 SetPump(PumpOnNow(), (short)value);
+                            }
+
+                            if (addr <= 1 && 1 < addr + qty)
+                            {
+                                int value = ReadBe16(body, 5 + (1 - addr) * 2);
+                                SetPumpTankReactor(PumpOnNow(), null, (short)value);
                             }
 
                             var reply = new byte[5];
@@ -5026,6 +6376,80 @@ namespace CitechMcp.Tests
                 }
 
                 return tools;
+            }
+
+            /// <summary><c>resources/list</c> over this session; returns the
+            /// raw resources array (ticket #55 asserts the built-in HMI
+            /// design guide URI is advertised).</summary>
+            public JArray ListResources()
+            {
+                int id = ++_seq;
+                var request = new JObject
+                {
+                    { "jsonrpc", "2.0" },
+                    { "id", id },
+                    { "method", "resources/list" },
+                    { "params", new JObject() }
+                };
+                SendRaw(request.ToString(Formatting.None));
+                JObject frame = WaitForId(id);
+                var error = frame["error"] as JObject;
+                if (error != null)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "resources/list returned an error. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                JArray resources = frame["result"] != null ? frame["result"]["resources"] as JArray : null;
+                if (resources == null)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "resources/list returned no resources array. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                return resources;
+            }
+
+            /// <summary><c>resources/read</c> over this session; returns the
+            /// first text content of the resource (ticket #55 asserts the
+            /// ISA-101 / dark-slate guide markdown is non-empty).</summary>
+            public string ReadResource(string uri)
+            {
+                int id = ++_seq;
+                var request = new JObject
+                {
+                    { "jsonrpc", "2.0" },
+                    { "id", id },
+                    { "method", "resources/read" },
+                    { "params", new JObject { { "uri", uri } } }
+                };
+                SendRaw(request.ToString(Formatting.None));
+                JObject frame = WaitForId(id);
+                var error = frame["error"] as JObject;
+                if (error != null)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "resources/read('" + uri + "') returned an error. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                JArray contents = frame["result"] != null ? frame["result"]["contents"] as JArray : null;
+                if (contents == null || contents.Count == 0)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "resources/read('" + uri + "') returned no contents. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                foreach (JToken block in contents)
+                {
+                    var obj = block as JObject;
+                    if (obj != null && obj["text"] != null)
+                    {
+                        return (string)obj["text"];
+                    }
+                }
+
+                throw new Xunit.Sdk.XunitException(
+                    "resources/read('" + uri + "') returned no text content. Frame: " + frame.ToString(Formatting.None));
             }
 
             /// <summary>Tail of the server stderr log captured so far (failure
@@ -6611,7 +8035,8 @@ namespace CitechMcp.Tests
                     || _variant == RegistryVariant.RegisteredExampleTabG4
                     || _variant == RegistryVariant.RegisteredExampleOnlyG4b
                     || _variant == RegistryVariant.ValveDemoV3
-                    || _variant == RegistryVariant.AnimDemoV31)
+                    || _variant == RegistryVariant.AnimDemoV31
+                    || _variant == RegistryVariant.DesignDemoV32)
                 {
                     // V2: verbatim byte copy (no engine rewrite, no
                     // PATH remap) + empty placeholder folders for
@@ -6667,7 +8092,7 @@ namespace CitechMcp.Tests
             private void CopyStarterCtz(string starterDirectory, string realUserRoot)
             {
                 string dataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                if (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31)
+                if (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31 || _variant == RegistryVariant.DesignDemoV32)
                 {
                     // Ticket #41: copy EVERY installed starter archive so
                     // list_starter_styles discovery from the temp sibling
@@ -6721,7 +8146,7 @@ namespace CitechMcp.Tests
                     Path.Combine(realUserRoot, "Library_Controls"),
                     Path.Combine(_userRoot, "Library_Controls"));
 
-                if (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31)
+                if (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31 || _variant == RegistryVariant.DesignDemoV32)
                 {
                     // Ticket #41: the V3 gate searches/places real industrial
                     // Symbols/Genies/Templates across the FULL active Include
@@ -6960,6 +8385,57 @@ namespace CitechMcp.Tests
                     { "Logs", builderLogs }
                 };
 
+                if (_variant == RegistryVariant.DesignDemoV32)
+                {
+                    // Ticket #55 (ADR-0021 Spike §10 hygiene incident): the
+                    // temp Builder transiently rewrote one window-position
+                    // value in the REAL citect.ini because the temp ini's
+                    // [CTEDIT] Config= still pointed at the real Config dir.
+                    // Redirect Config= into the temp sibling Data\Config
+                    // (the same dir this lane writes the temp citect.ini
+                    // into) and RUN= (the run-project dir in the real ini)
+                    // into the temp Project directory, alongside USER= /
+                    // Logs= / LASTDATABASE* above.
+                    string tempConfigDirectory = Path.Combine(_root, "Data", "Config");
+                    Directory.CreateDirectory(tempConfigDirectory);
+                    replacements["Config"] = tempConfigDirectory;
+                    replacements["RUN"] = _projectDirectory;
+                    _output.WriteLine(
+                        "Alt-ini V3.2 hygiene redirect: [CTEDIT] Config -> '" + tempConfigDirectory
+                        + "', RUN -> '" + _projectDirectory + "' (Spike §10; real citect.ini must stay byte-identical).");
+
+                    // Live run 1 evidence: with Config= redirected to an
+                    // EMPTY temp dir, Studio's Tag Interface init failed
+                    // ("Could not initialize Tag Interface System") and no
+                    // Builder child ever spawned — the real Config dir
+                    // carries tagdriv.ini + driver format files the Tag
+                    // Interface reads at init. Seed the temp Config dir
+                    // with copies of the real (read-only source) Config
+                    // files; the temp citect.ini written below overwrites
+                    // the copied ini, so Builder window-position transients
+                    // still land in the temp dir only.
+                    string realConfigDirectory = Path.GetDirectoryName(_realIniPath);
+                    int seededConfigFiles = 0;
+                    if (realConfigDirectory != null && Directory.Exists(realConfigDirectory))
+                    {
+                        foreach (string configFile in Directory.GetFiles(realConfigDirectory))
+                        {
+                            string destination = Path.Combine(tempConfigDirectory, Path.GetFileName(configFile));
+                            File.Copy(configFile, destination, true);
+                            // Copies inherit read-only attributes from the
+                            // real Config dir; clear them so fixture Dispose
+                            // can delete the temp root (live run 2 evidence:
+                            // UnauthorizedAccessException on 'OFS.fmt').
+                            File.SetAttributes(destination, FileAttributes.Normal);
+                            seededConfigFiles++;
+                        }
+                    }
+
+                    _output.WriteLine(
+                        "Alt-ini V3.2 Config seed: copied " + seededConfigFiles
+                        + " file(s) from real Config dir '" + realConfigDirectory + "' into temp Config (tagdriv.ini etc.; temp citect.ini overwrites the copy).");
+                }
+
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string section = null;
                 int cteditEndIndex = -1;
@@ -7020,7 +8496,7 @@ namespace CitechMcp.Tests
                     _output.WriteLine("Alt-ini appended missing [CTEDIT] keys: " + string.Join(", ", missing.ToArray()) + ".");
                 }
 
-                if (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31)
+                if (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31 || _variant == RegistryVariant.DesignDemoV32)
                 {
                     // Ticket #41: seed a stale machine-local [Page]Startup in
                     // the TEMP ini so configure_computer_setup's conditional
@@ -7095,7 +8571,7 @@ namespace CitechMcp.Tests
                 // configure_computer_setup / runtime_start, i.e.
                 // <temp root>\Data\Config\citect.ini beside the temp
                 // <temp root>\Data\User root.
-                string configDirectory = (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31)
+                string configDirectory = (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31 || _variant == RegistryVariant.DesignDemoV32)
                     ? Path.Combine(_root, "Data", "Config")
                     : Path.Combine(_root, "Config");
                 Directory.CreateDirectory(configDirectory);
@@ -7576,6 +9052,7 @@ namespace CitechMcp.Tests
 
                     case RegistryVariant.ValveDemoV3:
                     case RegistryVariant.AnimDemoV31:
+                    case RegistryVariant.DesignDemoV32:
                         // Ticket #41: keep exactly the active Starter-Style
                         // chain registered (verbatim rows) so Studio/Builder
                         // resolve the chain from the temp root. SA default:

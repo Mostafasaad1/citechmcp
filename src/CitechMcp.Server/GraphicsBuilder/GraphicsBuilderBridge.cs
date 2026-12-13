@@ -2402,6 +2402,27 @@ namespace CitechMcp.Server.GraphicsBuilder
                 {
                     var present = new HashSet<int>(
                         EnumerateOnSta(projectName, pageName, false).Select(o => o.AnimationNumber));
+                    // Ticket #55 live evidence: grouping consumes the
+                    // child objects into the new Group — after PageSave
+                    // the re-enumeration lists the Group AN but NOT the
+                    // grouped child ANs (they are nested/absorbed on
+                    // save), so a same-batch placed child's AN legitimately
+                    // disappears. The group result AN itself is presence-
+                    // checked below, so child ANs consumed by a
+                    // group_objects op in this batch are exempt (same
+                    // precedent as the lock exemption).
+                    var groupedChildAns = new HashSet<int>();
+                    for (int mutationIndex = 0; mutationIndex < mutations.Count; mutationIndex++)
+                    {
+                        if (string.Equals(mutations[mutationIndex].Operation, "group_objects", StringComparison.Ordinal))
+                        {
+                            foreach (int groupedAn in ResolveDeleteTargetsOnSta(mutations[mutationIndex], mutationIndex, resolvedRefs))
+                            {
+                                groupedChildAns.Add(groupedAn);
+                            }
+                        }
+                    }
+
                     foreach (GraphicsMutationResult result in results)
                     {
                         bool isDelete = string.Equals(result.Operation, "delete_objects", StringComparison.Ordinal)
@@ -2417,6 +2438,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                         foreach (int an in result.AnimationNumbers)
                         {
                             bool expectedPresent = !isDelete;
+                            if (expectedPresent && groupedChildAns.Contains(an)) continue;
                             if (expectedPresent && !present.Contains(an))
                             {
                                 throw VerificationFailure(projectName, pageName, result, an, expectedPresent);
@@ -5731,6 +5753,20 @@ namespace CitechMcp.Server.GraphicsBuilder
                     case "string": return 4;
                     default: break;
                 }
+            }
+
+            // Ticket #55 live evidence: a display_format is only coherent
+            // under the Numeric type (3) — ADR-0021 §1 slot 0 holds the
+            // format string under numeric type, and inspect reads it back
+            // gated on type 3. Text-class number displays (e.g. a
+            // number_display KPI with display_value + display_format and
+            // no explicit type) previously took the String branch below,
+            // so the format round-tripped as null. An explicit
+            // display_value_type above still wins.
+            object formatValue;
+            if (properties.TryGetValue("display_format", out formatValue) && formatValue != null)
+            {
+                return 3;
             }
 
             // ADR 0008 heuristic: Text objects take String (4); every

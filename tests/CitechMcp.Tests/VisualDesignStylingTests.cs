@@ -805,6 +805,54 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void BridgeDisplayValueWithFormatOnTextClassUsesNumericType()
+        {
+            // Ticket #55 live evidence: a Text-class number display with
+            // display_value + display_format (no explicit type) took the
+            // ADR-0008 String branch (type 4), so inspect (gated on
+            // numeric type 3) read display_format back as null. Presence
+            // of display_format must select Numeric (3).
+            ScriptComSetPropertiesBase("Text");
+            object[] displayPutArgs = null;
+            _com.On("PropertiesDisplayValuePut", delegate(object[] args)
+            {
+                displayPutArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+            object[] textPutArgs = null;
+            _com.On("PropertiesDisplayValueTextPut", delegate(object[] args)
+            {
+                textPutArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateComBridge())
+            {
+                bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "set_properties",
+                        AnimationNumber = 11,
+                        DisplayFormat = "###.#",
+                        Properties = new Dictionary<string, object>
+                        {
+                            { "display_value", "Tank_Level" },
+                            { "display_format", "###.#" }
+                        }
+                    }
+                });
+
+                Assert.NotNull(displayPutArgs);
+                Assert.Equal((short)3, displayPutArgs[0]);
+                Assert.Equal("Tank_Level", displayPutArgs[1]);
+                Assert.NotNull(textPutArgs);
+                Assert.Equal((short)0, textPutArgs[0]);
+                Assert.Equal("###.#", textPutArgs[1]);
+            }
+        }
+
+        [Fact]
         public void BridgeWritesTypographyDisplayFormatAndGatesNonText()
         {
             ScriptComSetPropertiesBase("Text");
