@@ -1110,6 +1110,27 @@ namespace CitechMcp.Core.Graphics
                     entry["symbol_set"] = SymbolSetToDictionary(obj.SymbolSet);
                 }
 
+                // Ticket #53 (ADR-0021 §6) gated geometry/trend read-back:
+                // points only on Pipe/PolyLineV2, closed only on
+                // PolyLineV2, trend only on Trend-class objects.
+                string normalizedClass = GraphicsAnimationCompatibility.NormalizeClass(obj.ObjectType);
+                bool isPipeClass = string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassPipe, StringComparison.Ordinal);
+                bool isPolyLineV2Class = string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassPolyLineV2, StringComparison.Ordinal);
+                if (obj.Points != null && obj.Points.Count > 0 && (isPipeClass || isPolyLineV2Class))
+                {
+                    entry["points"] = PidGeometryAndTrendWire.PointsToObjects(obj.Points);
+                }
+
+                if (obj.Closed.HasValue && isPolyLineV2Class)
+                {
+                    entry["closed"] = obj.Closed.Value;
+                }
+
+                if (obj.Trend != null && GraphicsAnimationCompatibility.IsTrendClass(obj.ObjectType))
+                {
+                    entry["trend"] = PidGeometryAndTrendWire.TrendToDictionary(obj.Trend);
+                }
+
                 objectList.Add(entry);
             }
 

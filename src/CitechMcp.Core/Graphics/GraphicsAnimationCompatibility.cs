@@ -36,6 +36,21 @@ namespace CitechMcp.Core.Graphics
         public const string ClassText = "Text";
         public const string ClassButton = "Button";
         public const string ClassGenie = "Genie";
+        /// <summary>Exact <c>AttributeClass()</c> for polygon/polyline objects (ticket #53, ADR-0021 §6).</summary>
+        public const string ClassPolyLineV2 = "PolyLineV2";
+        /// <summary>Exact <c>AttributeClass()</c> for live embedded Trend Objects (ticket #53, ADR-0021 §6).</summary>
+        public const string ClassTrend = "Trend";
+        /// <summary>Exact <c>AttributeClass()</c> for imported images (ticket #53, ADR-0021 §6).</summary>
+        public const string ClassBitmap = "Bitmap";
+        /// <summary>Exact <c>AttributeClass()</c> for grouped objects (ADR-0021 §7).</summary>
+        public const string ClassGroup = "Group";
+
+        /// <summary>
+        /// The <c>trend</c> property block (ticket #53). Not one of the
+        /// ten V3.1 animation categories: it is gated strictly to
+        /// <c>Trend</c>-class objects through <see cref="ValidateCore"/>.
+        /// </summary>
+        public const string CategoryTrend = "trend";
 
         public const string CategorySymbolSet = "symbol_set";
         public const string CategoryFillColorAnimation = "fill_color_animation";
@@ -110,6 +125,16 @@ namespace CitechMcp.Core.Graphics
                     return ClassButton;
                 case "genie":
                     return ClassGenie;
+                case "polylinev2":
+                case "polygon":
+                case "polyline":
+                    return ClassPolyLineV2;
+                case "trend":
+                    return ClassTrend;
+                case "bitmap":
+                    return ClassBitmap;
+                case "group":
+                    return ClassGroup;
                 default:
                     return trimmed;
             }
@@ -166,10 +191,16 @@ namespace CitechMcp.Core.Graphics
             return ValidateCore(animationNumber, objectClass, category);
         }
 
+        /// <summary>True when the class is exactly the live <c>Trend</c> object class (ticket #53).</summary>
+        public static bool IsTrendClass(string objectClass)
+        {
+            return string.Equals(NormalizeClass(objectClass), ClassTrend, StringComparison.Ordinal);
+        }
+
         private static string ValidateCore(int? animationNumber, string objectClass, string category)
         {
             string normalizedCategory = NormalizeCategory(category);
-            if (normalizedCategory == null || !IsAnimationCategory(normalizedCategory))
+            if (normalizedCategory == null)
             {
                 return null;
             }
@@ -179,6 +210,22 @@ namespace CitechMcp.Core.Graphics
             string anText = animationNumber.HasValue
                 ? "AN " + animationNumber.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) + " "
                 : string.Empty;
+
+            // Ticket #53 (ADR-0021 §6): the trend block is not an
+            // animation category, but it is gated strictly to
+            // Trend-class objects exactly like symbol_set/display_states.
+            if (string.Equals(normalizedCategory, CategoryTrend, StringComparison.Ordinal)
+                && !string.Equals(normalizedClass, ClassTrend, StringComparison.Ordinal))
+            {
+                return "Object " + anText + "(class '" + suppliedClass + "') does not accept property '"
+                    + CategoryTrend + "': trend applies only to Trend objects "
+                    + "(AttributeClass 'Trend' from DrawTrend, ADR-0021 §6).";
+            }
+
+            if (!IsAnimationCategory(normalizedCategory))
+            {
+                return null;
+            }
 
             if (string.Equals(normalizedCategory, CategorySymbolSet, StringComparison.Ordinal)
                 && !string.Equals(normalizedClass, ClassSet, StringComparison.Ordinal))
@@ -203,7 +250,7 @@ namespace CitechMcp.Core.Graphics
             {
                 return "Object " + anText + "(class '" + suppliedClass + "') does not accept animation '"
                     + CategoryFillLevel + "': fill_level is rejected on Text/Button/Line objects and is "
-                    + "allowed on fillable shapes (SquareV3/CircleV2/Pipe/Symbol/Set) and Genie (ticket #44).";
+                    + "allowed on fillable shapes (SquareV3/CircleV2/Pipe/PolyLineV2/Symbol/Set) and Genie (tickets #44/#53).";
             }
 
             return null;

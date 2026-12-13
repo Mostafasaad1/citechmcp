@@ -152,6 +152,28 @@ namespace CitechMcp.Core.Seams
         /// Null on every other class and when the read failed.
         /// </summary>
         public SymbolSetProperties SymbolSet { get; set; }
+
+        /// <summary>
+        /// Multi-vertex geometry read-back (ticket #53, ADR-0021 §6):
+        /// populated only on <c>Pipe</c> / <c>PolyLineV2</c> objects via
+        /// <c>AttributeNodeCoordinatesFirst</c>/<c>Next</c>; null elsewhere.
+        /// </summary>
+        public IReadOnlyList<PidPoint> Points { get; set; }
+
+        /// <summary>
+        /// Polygon closure read-back (ticket #53): populated only on
+        /// <c>PolyLineV2</c> objects from <c>AttributePolygonOpen</c>
+        /// (0 = closed/true, non-zero = open/false); null elsewhere or
+        /// when the read failed.
+        /// </summary>
+        public bool? Closed { get; set; }
+
+        /// <summary>
+        /// Live <b>Trend Object</b> read-back (ticket #53): populated
+        /// only on <c>Trend</c>-class objects via the 26-out
+        /// <c>PropertiesTrendGetEx</c>; null elsewhere.
+        /// </summary>
+        public TrendProperties Trend { get; set; }
     }
 
     /// <summary>Alarm indicator read-back (<c>AlarmIndicatorGet*</c> property-gets, ADR 0015 Lane C).</summary>

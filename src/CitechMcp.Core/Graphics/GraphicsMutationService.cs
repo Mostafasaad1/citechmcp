@@ -43,7 +43,9 @@ namespace CitechMcp.Core.Graphics
         private static readonly HashSet<string> OperationKinds =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                "place_genie", "place_symbol", "place_symbol_set", "place_primitive", "set_properties", "delete_objects"
+                "place_genie", "place_symbol", "place_symbol_set", "place_primitive",
+                "place_pipe", "place_polygon", "place_trend", "import_image",
+                "set_properties", "delete_objects"
             };
 
         private static readonly Dictionary<string, PrimitiveDefaults> PrimitiveKinds =
@@ -153,6 +155,10 @@ namespace CitechMcp.Core.Graphics
             public SliderAnimationSpec Slider;
             public MultiTouchSpec Touch;
             public AccessSpec Access;
+            public List<PidPoint> Points;
+            public bool Closed;
+            public TrendProperties Trend;
+            public string FilePath;
 
             public GraphicsPageMutation ToDto()
             {
@@ -205,7 +211,13 @@ namespace CitechMcp.Core.Graphics
                     Rotation = Rotation,
                     Slider = Slider,
                     Touch = Touch,
-                    Access = Access
+                    Access = Access,
+                    Points = Points != null
+                        ? (IReadOnlyList<PidPoint>)new List<PidPoint>(Points)
+                        : new List<PidPoint>(),
+                    Closed = Closed,
+                    Trend = Trend,
+                    FilePath = FilePath
                 };
                 return dto;
             }
@@ -475,7 +487,7 @@ namespace CitechMcp.Core.Graphics
                 if (!OperationKinds.Contains(kind))
                 {
                     issues.Add(OpIssue(i, "kind",
-                        "Unknown operation kind '" + kind + "'; allowed kinds are: place_genie, place_symbol, place_symbol_set, place_primitive, set_properties, delete_objects."));
+                        "Unknown operation kind '" + kind + "'; allowed kinds are: place_genie, place_symbol, place_symbol_set, place_primitive, place_pipe, place_polygon, place_trend, import_image, set_properties, delete_objects."));
                     continue;
                 }
 
@@ -489,7 +501,9 @@ namespace CitechMcp.Core.Graphics
                     InlineProperties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase),
                     InlineClearedProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
                     Properties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase),
-                    ClearedProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    ClearedProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                    Points = new List<PidPoint>(),
+                    Closed = true
                 };
                 operations.Add(parsed);
 
@@ -506,6 +520,18 @@ namespace CitechMcp.Core.Graphics
                         break;
                     case "place_primitive":
                         ParsePrimitive(parsed, raw, issues);
+                        break;
+                    case "place_pipe":
+                        ParsePlacePipe(parsed, raw, issues);
+                        break;
+                    case "place_polygon":
+                        ParsePlacePolygon(parsed, raw, issues);
+                        break;
+                    case "place_trend":
+                        ParsePlaceTrend(parsed, raw, issues);
+                        break;
+                    case "import_image":
+                        ParseImportImage(parsed, raw, issues);
                         break;
                     case "set_properties":
                         ParseSetProperties(parsed, raw, issues);
@@ -525,7 +551,11 @@ namespace CitechMcp.Core.Graphics
             return string.Equals(kind, "place_genie", StringComparison.Ordinal)
                 || string.Equals(kind, "place_symbol", StringComparison.Ordinal)
                 || string.Equals(kind, "place_symbol_set", StringComparison.Ordinal)
-                || string.Equals(kind, "place_primitive", StringComparison.Ordinal);
+                || string.Equals(kind, "place_primitive", StringComparison.Ordinal)
+                || string.Equals(kind, "place_pipe", StringComparison.Ordinal)
+                || string.Equals(kind, "place_polygon", StringComparison.Ordinal)
+                || string.Equals(kind, "place_trend", StringComparison.Ordinal)
+                || string.Equals(kind, "import_image", StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -887,6 +917,206 @@ namespace CitechMcp.Core.Graphics
             ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
         }
 
+        // ------------------------------------------------------------------
+        // Ticket #53 placements (ADR-0021 §6): place_pipe / place_polygon /
+        // place_trend / import_image. All guards run offline with zero
+        // Builder calls; ref + inline properties reuse the #51 lanes.
+        // ------------------------------------------------------------------
+
+        private static void ParsePlacePipe(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "points", "ref", "properties" });
+            parsed.Points = RequiredPoints(parsed, raw, issues, minimumCount: 2);
+            if (parsed.Points != null)
+            {
+                parsed.Properties["points"] = PidGeometryAndTrendWire.PointsToObjects(parsed.Points);
+            }
+
+            ParseRefField(parsed, raw, issues);
+            ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
+        }
+
+        private static void ParsePlacePolygon(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            int i = parsed.Index;
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "points", "closed", "ref", "properties" });
+
+            object closedValue;
+            bool closed = true;
+            if (TryGetCaseInsensitiveValue(raw, "closed", out closedValue) && closedValue != null)
+            {
+                bool parsedClosed;
+                if (!TryToBoolValue(closedValue, out parsedClosed))
+                {
+                    issues.Add(OpIssue(i, "closed",
+                        "operations[" + i + "].closed must be a boolean (true = closed polygon, false = open polyline)."));
+                }
+                else
+                {
+                    closed = parsedClosed;
+                }
+            }
+
+            parsed.Closed = closed;
+            parsed.Points = RequiredPoints(parsed, raw, issues, minimumCount: closed ? 3 : 2);
+            if (parsed.Points != null)
+            {
+                parsed.Properties["points"] = PidGeometryAndTrendWire.PointsToObjects(parsed.Points);
+                parsed.Properties["closed"] = closed;
+            }
+
+            ParseRefField(parsed, raw, issues);
+            ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
+        }
+
+        private static void ParsePlaceTrend(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            int i = parsed.Index;
+            RejectUnknownKeys(parsed, raw, issues,
+                new[] { "kind", "x", "y", "width", "height", "samples", "pixels_per_sample", "pens", "ref", "properties" });
+            parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
+            parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
+            parsed.Width = OptionalCoordinate(parsed, raw, issues, "width", 300, allowZero: false);
+            parsed.Height = OptionalCoordinate(parsed, raw, issues, "height", 150, allowZero: false);
+            ValidateExtent(parsed, raw, issues);
+
+            var trend = new TrendProperties();
+
+            object value;
+            if (TryGetCaseInsensitiveValue(raw, "samples", out value) && value != null)
+            {
+                int samples;
+                string samplesError;
+                if (!PidGeometryAndTrendParser.TryParseSamples(value, out samples, out samplesError))
+                {
+                    issues.Add(OpIssue(i, "samples", "operations[" + i + "] " + samplesError));
+                }
+                else
+                {
+                    trend.Samples = samples;
+                }
+            }
+
+            if (!trend.Samples.HasValue)
+            {
+                // ADR-0021 §6 fresh-trend default: samples = object width
+                // in px, clamped to the validated 1..32767 range.
+                trend.Samples = PidGeometryAndTrendParser.ResolveDefaultSamples(parsed.Width ?? 300);
+            }
+
+            if (TryGetCaseInsensitiveValue(raw, "pixels_per_sample", out value) && value != null)
+            {
+                int px;
+                string pxError;
+                if (!PidGeometryAndTrendParser.TryParsePixelsPerSample(value, out px, out pxError))
+                {
+                    issues.Add(OpIssue(i, "pixels_per_sample", "operations[" + i + "] " + pxError));
+                }
+                else
+                {
+                    trend.PixelsPerSample = px;
+                }
+            }
+
+            if (!trend.PixelsPerSample.HasValue)
+            {
+                trend.PixelsPerSample = 1;
+            }
+
+            if (TryGetCaseInsensitiveValue(raw, "pens", out value) && value != null)
+            {
+                List<TrendPen> pens;
+                string pensError;
+                if (!PidGeometryAndTrendParser.TryParseTrendPens(value, "pens", out pens, out pensError))
+                {
+                    issues.Add(OpIssue(i, "pens", "operations[" + i + "] " + pensError));
+                }
+                else
+                {
+                    trend.Pens = pens;
+                }
+            }
+
+            parsed.Trend = trend;
+            MirrorCommonProperties(parsed);
+            parsed.Properties["trend"] = PidGeometryAndTrendWire.TrendToDictionary(trend);
+            ParseRefField(parsed, raw, issues);
+            ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
+        }
+
+        private static void ParseImportImage(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            int i = parsed.Index;
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "file_path", "x", "y", "ref", "properties" });
+
+            string filePath = RequiredWireString(parsed, raw, issues, "file_path");
+            if (filePath != null)
+            {
+                string pathError;
+                if (!PidGeometryAndTrendParser.ValidateImportImagePath(filePath, out pathError))
+                {
+                    issues.Add(OpIssue(i, "file_path", "operations[" + i + "] " + pathError));
+                }
+                else
+                {
+                    parsed.FilePath = filePath;
+                    parsed.Properties["file_path"] = filePath;
+                }
+            }
+
+            parsed.X = OptionalInt16Coordinate(parsed, raw, issues, "x");
+            parsed.Y = OptionalInt16Coordinate(parsed, raw, issues, "y");
+            if (parsed.X.HasValue) parsed.Properties["x"] = parsed.X.Value;
+            if (parsed.Y.HasValue) parsed.Properties["y"] = parsed.Y.Value;
+
+            ParseRefField(parsed, raw, issues);
+            ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
+        }
+
+        private static List<PidPoint> RequiredPoints(
+            ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, int minimumCount)
+        {
+            int i = parsed.Index;
+            object value;
+            if (!TryGetCaseInsensitiveValue(raw, "points", out value) || value == null)
+            {
+                issues.Add(OpIssue(i, "points",
+                    "operations[" + i + "] requires a 'points' array of {x, y} vertices (at least " + minimumCount + ")."));
+                return null;
+            }
+
+            List<PidPoint> points;
+            string error;
+            if (!PidGeometryAndTrendParser.TryParsePoints(value, "points", minimumCount, out points, out error))
+            {
+                issues.Add(OpIssue(i, "points", "operations[" + i + "] " + error));
+                return null;
+            }
+
+            return points;
+        }
+
+        private static int? OptionalInt16Coordinate(
+            ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, string field)
+        {
+            object value;
+            if (!TryGetCaseInsensitiveValue(raw, field, out value) || value == null)
+            {
+                return null;
+            }
+
+            int parsedInt;
+            if (!TopologyToolArguments.TryToInt(value, out parsedInt)
+                || parsedInt < short.MinValue || parsedInt > short.MaxValue)
+            {
+                issues.Add(OpIssue(parsed.Index, field,
+                    "operations[" + parsed.Index + "]." + field + " must be an integer between -32768 and 32767 (Int16)."));
+                return null;
+            }
+
+            return parsedInt;
+        }
+
         private static void ParseSetProperties(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
         {
             int i = parsed.Index;
@@ -964,6 +1194,50 @@ namespace CitechMcp.Core.Graphics
             foreach (KeyValuePair<string, object> pair in props)
             {
                 string supplied = (pair.Key ?? string.Empty).Trim();
+
+                // Ticket #53 (ADR-0021 §6): the live Trend Object block.
+                // Not an animation category — gated to Trend-class objects
+                // by GraphicsAnimationCompatibility at apply time. Explicit
+                // null clears the pens; on place_trend the trend block is
+                // already the top-level placement fields, so inline
+                // 'trend' is rejected (mirrors the symbol_set precedent).
+                if (string.Equals(supplied, GraphicsAnimationCompatibility.CategoryTrend, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!seen.Add(GraphicsAnimationCompatibility.CategoryTrend))
+                    {
+                        issues.Add(OpIssue(i, "properties.trend",
+                            "operations[" + i + "].properties supplies 'trend' more than once (case-insensitively)."));
+                        continue;
+                    }
+
+                    if (pair.Value == null)
+                    {
+                        targetCleared.Add(GraphicsAnimationCompatibility.CategoryTrend);
+                        continue;
+                    }
+
+                    if (isInline && string.Equals(parsed.Kind, "place_trend", StringComparison.Ordinal))
+                    {
+                        issues.Add(OpIssue(i, "properties.trend",
+                            "operations[" + i + "].properties must not contain 'trend' on a place_trend operation; "
+                            + "the Trend configuration is already supplied by the top-level samples/pixels_per_sample/pens fields."));
+                        continue;
+                    }
+
+                    TrendProperties trendDto;
+                    string trendError;
+                    if (!PidGeometryAndTrendParser.TryParseTrendBlock(pair.Value, out trendDto, out trendError))
+                    {
+                        issues.Add(OpIssue(i, "properties.trend",
+                            "operations[" + i + "].properties['trend'] " + trendError));
+                        continue;
+                    }
+
+                    parsed.Trend = trendDto;
+                    targetProperties[GraphicsAnimationCompatibility.CategoryTrend] =
+                        PidGeometryAndTrendWire.TrendToDictionary(trendDto);
+                    continue;
+                }
 
                 // Tickets #44–#47: all 10 structured V3.1 animation keys
                 // track explicit-null clearing (ClearedProperties) and
@@ -1838,6 +2112,17 @@ namespace CitechMcp.Core.Graphics
                         ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
                     }
                 }
+                else if (string.Equals(parsed.Kind, "place_trend", StringComparison.Ordinal))
+                {
+                    // Ticket #53: every pen expression runs the ADR-0004
+                    // scan; inline animations (if any) scan as usual.
+                    // The seen-set dedupes the shared trend scan.
+                    ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                    if (parsed.HasInlineProperties)
+                    {
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                    }
+                }
                 else if (IsPlacementKind(parsed.Kind))
                 {
                     if (parsed.HasInlineProperties)
@@ -1964,6 +2249,20 @@ namespace CitechMcp.Core.Graphics
             if (parsed.Access != null && parsed.Access.Disable != null)
             {
                 ScanExpression(parsed.Index, "access.disable", parsed.Access.Disable.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+            }
+
+            // Ticket #53: every trend pen expression runs the same
+            // ADR-0004 PlainTokenReference scan (place_trend pens,
+            // set_properties.trend pens, and inline trend blocks).
+            if (parsed.Trend != null && parsed.Trend.Pens != null)
+            {
+                foreach (TrendPen pen in parsed.Trend.Pens)
+                {
+                    if (pen != null && !string.IsNullOrEmpty(pen.Expression))
+                    {
+                        ScanExpression(parsed.Index, "trend.pens", pen.Expression, tagNames, equipmentNames, warnings, seen);
+                    }
+                }
             }
         }
 

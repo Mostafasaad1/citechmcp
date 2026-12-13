@@ -282,7 +282,14 @@ namespace CitechMcp.Tests.Fakes
                     int placedAn = NextAnimationNumber++;
                     result.AnimationNumbers = new List<int> { placedAn };
                     // Ticket #45: DrawSymbolSet places a "Set"-class object.
-                    result.ObjectType = operation == "place_symbol_set" ? "Set" : operation;
+                    // Ticket #53 (ADR-0021 §6): Pipe / PolyLineV2 / Trend /
+                    // Bitmap are the exact AttributeClass strings.
+                    result.ObjectType = operation == "place_symbol_set" ? "Set"
+                        : operation == "place_pipe" ? "Pipe"
+                        : operation == "place_polygon" ? "PolyLineV2"
+                        : operation == "place_trend" ? "Trend"
+                        : operation == "import_image" ? "Bitmap"
+                        : operation;
                     if (mutation != null && !string.IsNullOrEmpty(mutation.Ref))
                     {
                         resolvedRefs[mutation.Ref.Trim()] = placedAn;

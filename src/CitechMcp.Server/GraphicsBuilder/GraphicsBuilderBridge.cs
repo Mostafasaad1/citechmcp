@@ -123,6 +123,17 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberDrawPipeStart = "DrawPipeStart";
         private const string MemberDrawPipeSection = "DrawPipeSection";
         private const string MemberDrawPipeEnd = "DrawPipeEnd";
+        // Ticket #53 lane (ADR-0021 §6 Spike-locked contracts).
+        private const string MemberDrawPolygonStart = "DrawPolygonStart";
+        private const string MemberDrawPolygonLine = "DrawPolygonLine";
+        private const string MemberDrawPolygonEnd = "DrawPolygonEnd";
+        private const string MemberDrawTrend = "DrawTrend";
+        private const string MemberPropertiesTrendPutEx = "PropertiesTrendPutEx";
+        private const string MemberPropertiesTrendGetEx = "PropertiesTrendGetEx";
+        private const string MemberPageImport = "PageImport";
+        private const string MemberAttributeNodeCoordinatesFirst = "AttributeNodeCoordinatesFirst";
+        private const string MemberAttributeNodeCoordinatesNext = "AttributeNodeCoordinatesNext";
+        private const string MemberAttributePolygonOpen = "AttributePolygonOpen";
         private const string MemberPageSelectObject = "PageSelectObject";
         private const string MemberPageDeleteObject = "PageDeleteObject";
         private const string MemberPageSave = "PageSave";
@@ -538,6 +549,13 @@ namespace CitechMcp.Server.GraphicsBuilder
                 GraphicsAnimationCompatibility.NormalizeClass(objectClass),
                 GraphicsAnimationCompatibility.ClassSet,
                 StringComparison.Ordinal);
+            // Ticket #53 gates (ADR-0021 §6): node-coordinate reads only
+            // on Pipe/PolyLineV2; trend read-back only on Trend.
+            string normalizedObjectClass = GraphicsAnimationCompatibility.NormalizeClass(objectClass);
+            bool isPipeOrPolyLine = string.Equals(normalizedObjectClass, GraphicsAnimationCompatibility.ClassPipe, StringComparison.Ordinal)
+                || string.Equals(normalizedObjectClass, GraphicsAnimationCompatibility.ClassPolyLineV2, StringComparison.Ordinal);
+            bool isPolyLine = string.Equals(normalizedObjectClass, GraphicsAnimationCompatibility.ClassPolyLineV2, StringComparison.Ordinal);
+            bool isTrend = string.Equals(normalizedObjectClass, GraphicsAnimationCompatibility.ClassTrend, StringComparison.Ordinal);
 
             int? x = TryReadMethodIntOnSta(MemberAttributeX, obj);
             int? y = TryReadMethodIntOnSta(MemberAttributeY, obj);
@@ -615,6 +633,168 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 obj.SymbolSet = TryReadSymbolSetOnSta(obj);
             }
+
+            if (isPipeOrPolyLine)
+            {
+                obj.Points = TryReadPointsOnSta(obj);
+            }
+
+            if (isPolyLine)
+            {
+                int? polygonOpen = TryReadPropertyIntOnSta(MemberAttributePolygonOpen, obj);
+                if (polygonOpen.HasValue)
+                {
+                    obj.Closed = polygonOpen.Value == 0;
+                }
+            }
+
+            if (isTrend)
+            {
+                obj.Trend = TryReadTrendOnSta(obj);
+            }
+        }
+
+        /// <summary>
+        /// Node-coordinate read-back (ticket #53, ADR-0021 §6): called
+        /// only on <c>Pipe</c>/<c>PolyLineV2</c> objects. The first vertex
+        /// comes from <c>AttributeNodeCoordinatesFirst</c> (2×I2 outs);
+        /// <c>AttributeNodeCoordinatesNext</c> repeats until a non-RPC
+        /// COM failure ends the node list (<c>Next</c> past the last node
+        /// fails 0x80020009 live). RPC session loss aborts inspection.
+        /// A hard cap guards against a misbehaving server looping forever.
+        /// </summary>
+        private List<PidPoint> TryReadPointsOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult first;
+            try
+            {
+                first = InvokeOnSta(
+                    MemberAttributeNodeCoordinatesFirst,
+                    ComOut.Int16(), ComOut.Int16());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+
+            var points = new List<PidPoint>();
+            int? firstX = first != null ? first.OutInt16(0) : null;
+            int? firstY = first != null ? first.OutInt16(1) : null;
+            if (!firstX.HasValue || !firstY.HasValue) return null;
+            points.Add(new PidPoint(firstX.Value, firstY.Value));
+
+            const int maxNodes = 10000;
+            while (points.Count < maxNodes)
+            {
+                ComInvocationResult next;
+                try
+                {
+                    next = InvokeOnSta(
+                        MemberAttributeNodeCoordinatesNext,
+                        ComOut.Int16(), ComOut.Int16());
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                    break; // past the last node: end of the vertex list (ADR-0021 §6)
+                }
+
+                int? nextX = next != null ? next.OutInt16(0) : null;
+                int? nextY = next != null ? next.OutInt16(1) : null;
+                if (!nextX.HasValue || !nextY.HasValue) break;
+                points.Add(new PidPoint(nextX.Value, nextY.Value));
+            }
+
+            return points.Count > 0 ? points : null;
+        }
+
+        /// <summary>
+        /// Trend read-back (ticket #53, ADR-0021 §6): called only on
+        /// <c>Trend</c>-class objects. Reads the 26-out
+        /// <c>PropertiesTrendGetEx</c> (samples, pixels-per-sample, then
+        /// (expression, on, off) x 8), decoding pen colours via
+        /// <see cref="GraphicsColorValue.DecodeOnOff"/> and keeping only
+        /// pens with non-empty expressions. RPC loss aborts inspection.
+        /// </summary>
+        private TrendProperties TryReadTrendOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(MemberPropertiesTrendGetEx, TrendGetExArgs());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+
+            return DecodeTrendResult(result);
+        }
+
+        /// <summary>
+        /// Fail-safe trend read for <c>set_properties.trend</c> partial
+        /// updates / clears (ticket #53): preserves existing
+        /// samples/pixels/pens. Non-RPC failures degrade to null (the
+        /// caller falls back to defaults); RPC session loss rethrows so
+        /// the dead session is reset by the STA lane, never swallowed.
+        /// </summary>
+        private TrendProperties TryReadTrendRawOnSta()
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(MemberPropertiesTrendGetEx, TrendGetExArgs());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                return null;
+            }
+
+            return DecodeTrendResult(result);
+        }
+
+        private static object[] TrendGetExArgs()
+        {
+            var args = new List<object> { ComOut.Int16(), ComOut.Int16() };
+            for (int i = 0; i < 8; i++)
+            {
+                args.Add(ComOut.Str());
+                args.Add(ComOut.Int32());
+                args.Add(ComOut.Int32());
+            }
+
+            return args.ToArray();
+        }
+
+        private static TrendProperties DecodeTrendResult(ComInvocationResult result)
+        {
+            if (result == null) return null;
+            int? samples = ToInt32OrNull(result.Out(0));
+            int? pixelsPerSample = ToInt32OrNull(result.Out(1));
+
+            var pens = new List<TrendPen>();
+            for (int i = 0; i < 8; i++)
+            {
+                string expression = ToStringOrNull(result.Out(2 + i * 3));
+                if (string.IsNullOrEmpty(expression)) continue;
+                pens.Add(new TrendPen
+                {
+                    Index = i,
+                    Expression = expression,
+                    Color = GraphicsColorValue.DecodeOnOff(result.OutInt32(3 + i * 3), result.OutInt32(4 + i * 3))
+                });
+            }
+
+            if (!samples.HasValue && !pixelsPerSample.HasValue && pens.Count == 0) return null;
+            return new TrendProperties
+            {
+                Samples = samples,
+                PixelsPerSample = pixelsPerSample,
+                Pens = pens
+            };
         }
 
         private AlarmIndicatorProperties TryReadAlarmIndicatorOnSta(GraphicsPageObject obj)
@@ -2196,6 +2376,37 @@ namespace CitechMcp.Server.GraphicsBuilder
                     RegisterResolvedRef(resolvedRefs, mutation, primitiveAn);
                     return PlacementResult(operationIndex, operation, primitiveAn, primitiveClass);
 
+                case "place_pipe":
+                    ExecutePlacePipeOnSta(mutation, operationIndex);
+                    int pipeAn = ReadAnimationNumberOnSta();
+                    string pipeClass = ReadClassOnSta();
+                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, pipeAn);
+                    RegisterResolvedRef(resolvedRefs, mutation, pipeAn);
+                    return PlacementResult(operationIndex, operation, pipeAn, pipeClass);
+
+                case "place_polygon":
+                    ExecutePlacePolygonOnSta(mutation, operationIndex);
+                    int polygonAn = ReadAnimationNumberOnSta();
+                    string polygonClass = ReadClassOnSta();
+                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, polygonAn);
+                    RegisterResolvedRef(resolvedRefs, mutation, polygonAn);
+                    return PlacementResult(operationIndex, operation, polygonAn, polygonClass);
+
+                case "place_trend":
+                    ExecutePlaceTrendOnSta(mutation, operationIndex);
+                    int trendAn = ReadAnimationNumberOnSta();
+                    string trendClass = ReadClassOnSta();
+                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, trendAn);
+                    RegisterResolvedRef(resolvedRefs, mutation, trendAn);
+                    return PlacementResult(operationIndex, operation, trendAn, trendClass);
+
+                case "import_image":
+                    int importedAn = ExecuteImportImageOnSta(mutation, operationIndex);
+                    string importedClass = ReadClassOnSta();
+                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, importedAn);
+                    RegisterResolvedRef(resolvedRefs, mutation, importedAn);
+                    return PlacementResult(operationIndex, operation, importedAn, importedClass);
+
                 case "set_properties":
                     int targetAn = ResolveSetPropertiesTargetOnSta(mutation, operationIndex, resolvedRefs);
                     InvokeOnSta(MemberPageSelectObject, (short)targetAn);
@@ -2251,6 +2462,421 @@ namespace CitechMcp.Server.GraphicsBuilder
                 AnimationNumbers = new List<int> { an },
                 ObjectType = objectClass
             };
+        }
+
+        // ------------------------------------------------------------------
+        // Ticket #53 placement execution (ADR-0021 §6)
+        // ------------------------------------------------------------------
+
+        private void ExecutePlacePipeOnSta(GraphicsPageMutation mutation, int operationIndex)
+        {
+            IReadOnlyList<PidPoint> points = ResolvePointsOrThrow(mutation, operationIndex, minimumCount: 2);
+            InvokeOnSta(MemberDrawPipeStart, (short)points[0].X, (short)points[0].Y);
+            for (int i = 1; i < points.Count; i++)
+            {
+                InvokeOnSta(MemberDrawPipeSection, (short)points[i].X, (short)points[i].Y);
+            }
+
+            InvokeOnSta(MemberDrawPipeEnd);
+        }
+
+        private void ExecutePlacePolygonOnSta(GraphicsPageMutation mutation, int operationIndex)
+        {
+            bool closed = mutation.Closed;
+            IReadOnlyList<PidPoint> points = ResolvePointsOrThrow(mutation, operationIndex, minimumCount: closed ? 3 : 2);
+            InvokeOnSta(MemberDrawPolygonStart, (short)points[0].X, (short)points[0].Y);
+            for (int i = 1; i < points.Count; i++)
+            {
+                InvokeOnSta(MemberDrawPolygonLine, (short)points[i].X, (short)points[i].Y);
+            }
+
+            InvokeOnSta(MemberDrawPolygonEnd);
+            // ADR-0021 §6: AttributePolygonOpen is I2, 0=closed, 1=open.
+            PropertyPutOnSta(MemberAttributePolygonOpen, (short)(closed ? 0 : 1));
+        }
+
+        private void ExecutePlaceTrendOnSta(GraphicsPageMutation mutation, int operationIndex)
+        {
+            int x = mutation.X ?? 0;
+            int y = mutation.Y ?? 0;
+            int width = mutation.Width ?? 300;
+            int height = mutation.Height ?? 150;
+            if (x + width < short.MinValue || x + width > short.MaxValue
+                || y + height < short.MinValue || y + height > short.MaxValue)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'place_trend' at index " + operationIndex + " places the trend object outside the Int16 coordinate range.",
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "place_trend" } });
+            }
+
+            // Validate the trend block BEFORE any COM draw: the
+            // pixels-per-sample guard must never reach the wire
+            // (0 crashes Graphics Builder, ADR-0021 §6).
+            TrendProperties trend = ResolveTrend(mutation);
+            if (trend != null)
+            {
+                ValidateTrendForCom(trend);
+            }
+
+            InvokeOnSta(
+                MemberDrawTrend,
+                (short)x, (short)y, (short)(x + width), (short)(y + height));
+
+            if (trend != null)
+            {
+                // Placement lane: no class gate (the Trend object was
+                // just created by DrawTrend); omitted samples/pixels
+                // default to width/1 exactly as the service parser does.
+                ApplyTrendPutExOnSta(trend, defaultWidth: width);
+            }
+        }
+
+        /// <summary>
+        /// Safe image import (ticket #53, ADR-0021 §6): snapshot the
+        /// currently selected AN fail-safe, <c>PageImport</c>, then verify
+        /// the AN changed AND the class is <c>Bitmap</c> — a failed import
+        /// leaves the previous object selected and must never be mistaken
+        /// for success (the validation failure rolls back via the
+        /// caller's Snapshot Backup). Returns the imported AN.
+        /// Path/extension/size guards live in the Core service parser;
+        /// the bridge deliberately does not re-check the filesystem.
+        /// </summary>
+        private int ExecuteImportImageOnSta(GraphicsPageMutation mutation, int operationIndex)
+        {
+            string filePath = ResolveImportFilePath(mutation);
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'import_image' at index " + operationIndex + " requires a 'file_path'.",
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "import_image" } });
+            }
+
+            int? snapshotAn = null;
+            try
+            {
+                snapshotAn = ReadAnimationNumberOnSta();
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                // Fail-safe: no readable prior selection; the Bitmap
+                // class check below still guards success.
+            }
+
+            InvokeOnSta(MemberPageImport, filePath);
+
+            int importedAn = ReadAnimationNumberOnSta();
+            string importedClass = ReadClassOnSta();
+            bool staleSelection = snapshotAn.HasValue && importedAn == snapshotAn.Value;
+            bool isBitmap = string.Equals(importedClass, GraphicsAnimationCompatibility.ClassBitmap, StringComparison.Ordinal);
+            if (staleSelection || !isBitmap)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Image import failed for '" + filePath + "': PageImport left AN "
+                    + importedAn + " selected with class '" + (importedClass ?? "(unknown)")
+                    + "' (expected a new Bitmap object; ADR-0021 §6 — a failed import leaves the "
+                    + "previously selected object selected and must not be mistaken for success).",
+                    new Dictionary<string, object>
+                    {
+                        { "operation_index", operationIndex },
+                        { "operation", "import_image" },
+                        { "file_path", filePath },
+                        { "an", importedAn },
+                        { "object_class", importedClass },
+                        { "previous_an", snapshotAn.HasValue ? (object)snapshotAn.Value : null },
+                        { "reason", "image_import_failed" }
+                    });
+            }
+
+            if (mutation.X.HasValue || mutation.Y.HasValue)
+            {
+                int newX = mutation.X ?? ReadCoordinateOrDefaultOnSta(MemberAttributeX);
+                int newY = mutation.Y ?? ReadCoordinateOrDefaultOnSta(MemberAttributeY);
+                InvokeOnSta(MemberPositionAt, (short)newX, (short)newY);
+            }
+
+            return importedAn;
+        }
+
+        private int ReadCoordinateOrDefaultOnSta(string member)
+        {
+            try
+            {
+                return Convert.ToInt32(InvokeOnSta(member).ReturnValue, CultureInfo.InvariantCulture);
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                return 0;
+            }
+        }
+
+        private static string ResolveImportFilePath(GraphicsPageMutation mutation)
+        {
+            if (mutation == null) return null;
+            if (!string.IsNullOrWhiteSpace(mutation.FilePath)) return mutation.FilePath;
+            if (mutation.Properties != null)
+            {
+                object value;
+                if (mutation.Properties.TryGetValue("file_path", out value) && value != null)
+                {
+                    return Convert.ToString(value, CultureInfo.InvariantCulture);
+                }
+            }
+
+            return null;
+        }
+
+        private static IReadOnlyList<PidPoint> ResolvePointsOrThrow(
+            GraphicsPageMutation mutation, int operationIndex, int minimumCount)
+        {
+            IReadOnlyList<PidPoint> points = null;
+            if (mutation != null && mutation.Points != null && mutation.Points.Count > 0)
+            {
+                points = mutation.Points;
+            }
+            else if (mutation != null && mutation.Properties != null)
+            {
+                object bagValue;
+                if (mutation.Properties.TryGetValue("points", out bagValue) && bagValue != null)
+                {
+                    List<PidPoint> parsed;
+                    string error;
+                    if (!PidGeometryAndTrendParser.TryParsePoints(bagValue, "points", minimumCount, out parsed, out error))
+                    {
+                        throw new ToolException(
+                            ToolErrorCode.ValidationFailed,
+                            "Operation '" + mutation.Operation + "' at index " + operationIndex + " failed points validation: " + error,
+                            new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", mutation.Operation }, { "property", "points" } });
+                    }
+
+                    points = parsed;
+                }
+            }
+
+            string validateError = "'points' is required.";
+            if (points == null || !PidGeometryAndTrendParser.ValidatePoints(points, minimumCount, "points", out validateError))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation '" + (mutation != null ? mutation.Operation : "?") + "' at index " + operationIndex
+                    + " requires valid points: " + validateError,
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", mutation != null ? mutation.Operation : null }, { "property", "points" } });
+            }
+
+            return points;
+        }
+
+        /// <summary>
+        /// Resolve the trend block for a mutation: typed DTO field wins,
+        /// then a <c>trend</c> bag mirror, then loose
+        /// samples/pixels_per_sample/pens bag keys (direct-DTO callers).
+        /// Returns null when the operation carries no trend block.
+        /// </summary>
+        private static TrendProperties ResolveTrend(GraphicsPageMutation mutation)
+        {
+            if (mutation == null) return null;
+            if (mutation.Trend != null) return mutation.Trend;
+            if (mutation.Properties == null) return null;
+
+            object bagValue;
+            if (mutation.Properties.TryGetValue("trend", out bagValue) && bagValue != null)
+            {
+                var typed = bagValue as TrendProperties;
+                if (typed != null) return typed;
+                TrendProperties parsed;
+                string error;
+                if (!PidGeometryAndTrendParser.TryParseTrendBlock(bagValue, out parsed, out error))
+                {
+                    throw AnimationValidationFailed(GraphicsAnimationCompatibility.CategoryTrend, error);
+                }
+
+                return parsed;
+            }
+
+            object samplesValue;
+            object pxValue;
+            object pensValue;
+            bool hasSamples = mutation.Properties.TryGetValue("samples", out samplesValue) && samplesValue != null;
+            bool hasPx = mutation.Properties.TryGetValue("pixels_per_sample", out pxValue) && pxValue != null;
+            bool hasPens = mutation.Properties.TryGetValue("pens", out pensValue) && pensValue != null;
+            if (!hasSamples && !hasPx && !hasPens) return null;
+
+            var block = new Dictionary<string, object>();
+            if (hasSamples) block["samples"] = samplesValue;
+            if (hasPx) block["pixels_per_sample"] = pxValue;
+            if (hasPens) block["pens"] = pensValue;
+            TrendProperties loose;
+            string looseError;
+            if (!PidGeometryAndTrendParser.TryParseTrendBlock(block, out loose, out looseError))
+            {
+                throw AnimationValidationFailed(GraphicsAnimationCompatibility.CategoryTrend, looseError);
+            }
+
+            return loose;
+        }
+
+        private static void ValidateTrendForCom(TrendProperties trend)
+        {
+            TrendProperties validated;
+            string error;
+            if (!PidGeometryAndTrendParser.ValidateTrend(trend, out validated, out error))
+            {
+                throw AnimationValidationFailed(GraphicsAnimationCompatibility.CategoryTrend, error);
+            }
+        }
+
+        /// <summary>
+        /// The 26-arg <c>PropertiesTrendPutEx</c> write (ticket #53,
+        /// ADR-0021 §6): samples + pixels-per-sample, then
+        /// (expression, onColour, offColour) x 8 with unused pens padded
+        /// as <c>"", 0, 0</c>. Omitted samples/pixels default via
+        /// <paramref name="defaultWidth"/> (placement) clamped to the
+        /// guarded ranges; omitted pen colours use the default vivid
+        /// palette. Caller validates supplied values first (samples
+        /// 1..32767, pixels 1..32 — 0 crashes Builder and never reaches
+        /// this method).
+        /// </summary>
+        private void ApplyTrendPutExOnSta(TrendProperties trend, int? defaultWidth)
+        {
+            int samples = trend.Samples.HasValue
+                ? trend.Samples.Value
+                : PidGeometryAndTrendParser.ResolveDefaultSamples(defaultWidth ?? 300);
+            int pixelsPerSample = trend.PixelsPerSample.HasValue ? trend.PixelsPerSample.Value : 1;
+            // Defensive clamps for values derived from preserve-reads or
+            // defaults (caller-supplied values were validated already and
+            // are never clamped into validity).
+            if (!trend.Samples.HasValue)
+            {
+                samples = Math.Max(1, Math.Min(PidGeometryAndTrendParser.MaxTrendSamples, samples));
+            }
+
+            if (!trend.PixelsPerSample.HasValue)
+            {
+                pixelsPerSample = Math.Max(1, Math.Min(PidGeometryAndTrendParser.MaxPixelsPerSample, pixelsPerSample));
+            }
+
+            // Last-line offline guards (ADR-0021 §6): never send samples
+            // 0/-1 (silent COM remap) or pixels-per-sample 0 (Builder crash).
+            if (samples < 1 || samples > PidGeometryAndTrendParser.MaxTrendSamples)
+            {
+                throw AnimationValidationFailed(
+                    GraphicsAnimationCompatibility.CategoryTrend,
+                    "'trend.samples' must be between 1 and 32767; got " + samples + ".");
+            }
+
+            if (pixelsPerSample < 1 || pixelsPerSample > PidGeometryAndTrendParser.MaxPixelsPerSample)
+            {
+                throw AnimationValidationFailed(
+                    GraphicsAnimationCompatibility.CategoryTrend,
+                    "'trend.pixels_per_sample' must be between 1 and 32; got " + pixelsPerSample + ".");
+            }
+
+            var args = new List<object> { (short)samples, (short)pixelsPerSample };
+            for (int i = 0; i < 8; i++)
+            {
+                TrendPen pen = trend.Pens != null && i < trend.Pens.Count ? trend.Pens[i] : null;
+                string expression = pen != null ? (pen.Expression ?? string.Empty) : string.Empty;
+                int onRgb = 0;
+                int offRgb = 0;
+                if (pen != null)
+                {
+                    GraphicsColorValue color = pen.Color ?? PidGeometryAndTrendParser.DefaultPenColor(i);
+                    if (color.IsPalette)
+                    {
+                        throw AnimationValidationFailed(
+                            GraphicsAnimationCompatibility.CategoryTrend,
+                            "'trend.pens[" + i + "].color' must be a TrueColor \"#RRGGBB\" value; "
+                            + "legacy palette integers are not supported for trend pens.");
+                    }
+
+                    onRgb = color.OnRgb;
+                    offRgb = color.OffRgb;
+                }
+
+                args.Add(expression);
+                args.Add(onRgb);
+                args.Add(offRgb);
+            }
+
+            InvokeOnSta(MemberPropertiesTrendPutEx, args.ToArray());
+        }
+
+        /// <summary>
+        /// <c>set_properties.trend</c> / inline trend apply (ticket #53):
+        /// strictly gated to <c>Trend</c>-class objects. Partial blocks
+        /// (omitted samples/pixels/pens) preserve the existing values via
+        /// a fail-safe <c>PropertiesTrendGetEx</c> read; explicit clears
+        /// write empty pen expressions while preserving samples/pixels.
+        /// </summary>
+        private void ApplyTrendOnSta(GraphicsPageMutation mutation)
+        {
+            bool clearsTrend = mutation.ClearedProperties != null
+                && ContainsClear(mutation.ClearedProperties, GraphicsAnimationCompatibility.CategoryTrend);
+            TrendProperties trend = ResolveTrend(mutation);
+            if (!clearsTrend && trend == null) return;
+
+            int an = TargetAnimationNumber(mutation);
+            string objectClass = SafeReadClassOnSta();
+            GraphicsAnimationCompatibility.ThrowIfIncompatible(
+                an, objectClass, GraphicsAnimationCompatibility.CategoryTrend);
+
+            if (trend != null)
+            {
+                ValidateTrendForCom(trend);
+            }
+
+            TrendProperties current = null;
+            bool needsPreserveRead = clearsTrend
+                || trend == null
+                || !trend.Samples.HasValue
+                || !trend.PixelsPerSample.HasValue
+                || trend.Pens == null;
+            if (needsPreserveRead)
+            {
+                current = TryReadTrendRawOnSta();
+            }
+
+            // Sanitise preserve-read values: anything outside the
+            // guarded ranges falls back to the PutEx defaults instead of
+            // ever reaching COM (samples 0 remaps, pixels 0 crashes).
+            if (current != null)
+            {
+                if (current.Samples.HasValue
+                    && (current.Samples.Value < 1 || current.Samples.Value > PidGeometryAndTrendParser.MaxTrendSamples))
+                {
+                    current.Samples = null;
+                }
+
+                if (current.PixelsPerSample.HasValue
+                    && (current.PixelsPerSample.Value < 1 || current.PixelsPerSample.Value > PidGeometryAndTrendParser.MaxPixelsPerSample))
+                {
+                    current.PixelsPerSample = null;
+                }
+            }
+
+            if (clearsTrend)
+            {
+                var clearTrend = new TrendProperties
+                {
+                    Samples = current != null ? current.Samples : (int?)null,
+                    PixelsPerSample = current != null ? current.PixelsPerSample : (int?)null,
+                    Pens = new List<TrendPen>()
+                };
+                ApplyTrendPutExOnSta(clearTrend, defaultWidth: null);
+                return;
+            }
+
+            var effective = new TrendProperties
+            {
+                Samples = trend.Samples ?? (current != null ? current.Samples : (int?)null),
+                PixelsPerSample = trend.PixelsPerSample ?? (current != null ? current.PixelsPerSample : (int?)null),
+                Pens = trend.Pens ?? (current != null ? current.Pens : new List<TrendPen>())
+            };
+            ApplyTrendPutExOnSta(effective, defaultWidth: null);
         }
 
         // ------------------------------------------------------------------
@@ -2366,7 +2992,7 @@ namespace CitechMcp.Server.GraphicsBuilder
             "display_value", "display_value_type", "touch_cicode",
             "alarm_indicator", "alarm_indicator_enabled",
             "symbol_set", "fill_color_animation", "fill_level", "display_states",
-            "movement", "scaling", "rotation", "slider", "touch", "access"
+            "movement", "scaling", "rotation", "slider", "touch", "access", "trend"
         };
 
         private static bool MutationHasInlineProperties(GraphicsPageMutation mutation)
@@ -2381,6 +3007,10 @@ namespace CitechMcp.Server.GraphicsBuilder
             // typed/bag state or clears is requesting inline application.
             bool isSymbolSetPlacement = string.Equals(
                 mutation.Operation, "place_symbol_set", StringComparison.Ordinal);
+            // Ticket #53: Trend is the place_trend PLACEMENT block, so it
+            // only counts as inline state on other placement kinds.
+            bool isTrendPlacement = string.Equals(
+                mutation.Operation, "place_trend", StringComparison.Ordinal);
             if (mutation.ClearedProperties != null && mutation.ClearedProperties.Count > 0) return true;
             if (mutation.FillColorValue != null || mutation.LineColorValue != null
                 || mutation.TextColorValue != null || mutation.FillColorAnimation != null
@@ -2388,12 +3018,14 @@ namespace CitechMcp.Server.GraphicsBuilder
                 || mutation.Movement != null || mutation.Scaling != null
                 || mutation.Rotation != null || mutation.Slider != null
                 || mutation.Touch != null || mutation.Access != null) return true;
+            if (!isTrendPlacement && mutation.Trend != null) return true;
             if (!isSymbolSetPlacement && mutation.SymbolSet != null) return true;
             if (mutation.Properties != null)
             {
                 foreach (string key in InlinePropertyBagKeys)
                 {
                     if (isSymbolSetPlacement && string.Equals(key, "symbol_set", StringComparison.Ordinal)) continue;
+                    if (isTrendPlacement && string.Equals(key, "trend", StringComparison.Ordinal)) continue;
                     object value;
                     if (mutation.Properties.TryGetValue(key, out value) && value != null) return true;
                 }
@@ -2431,9 +3063,11 @@ namespace CitechMcp.Server.GraphicsBuilder
             else if (mutation.Properties != null)
             {
                 bool isSymbolSetPlacement = string.Equals(mutation.Operation, "place_symbol_set", StringComparison.Ordinal);
+                bool isTrendPlacementBag = string.Equals(mutation.Operation, "place_trend", StringComparison.Ordinal);
                 foreach (string key in InlinePropertyBagKeys)
                 {
                     if (isSymbolSetPlacement && string.Equals(key, "symbol_set", StringComparison.Ordinal)) continue;
+                    if (isTrendPlacementBag && string.Equals(key, "trend", StringComparison.Ordinal)) continue;
                     object value;
                     if (mutation.Properties.TryGetValue(key, out value) && value != null)
                     {
@@ -2447,6 +3081,13 @@ namespace CitechMcp.Server.GraphicsBuilder
                 : (mutation.ClearedProperties ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase));
             bool isPlaceSymbolSet = string.Equals(mutation.Operation, "place_symbol_set", StringComparison.Ordinal);
             bool inlineHasSymbolSet = inlineProperties.ContainsKey("symbol_set");
+            // Ticket #53: on place_trend the Trend block is the placement
+            // payload (already written by PropertiesTrendPutEx during
+            // placement), so the synthetic inline mutation must not
+            // re-apply it unless inline properties explicitly carried a
+            // trend block (bag key present).
+            bool isPlaceTrendInline = string.Equals(mutation.Operation, "place_trend", StringComparison.Ordinal);
+            bool inlineHasTrend = inlineProperties.ContainsKey("trend");
             var synthetic = new GraphicsPageMutation
             {
                 Operation = "set_properties",
@@ -2465,7 +3106,8 @@ namespace CitechMcp.Server.GraphicsBuilder
                 Rotation = mutation.Rotation,
                 Slider = mutation.Slider,
                 Touch = mutation.Touch,
-                Access = mutation.Access
+                Access = mutation.Access,
+                Trend = isPlaceTrendInline && !inlineHasTrend ? null : mutation.Trend
             };
 
             mutation.AnimationNumber = placedAn;
@@ -2601,6 +3243,11 @@ namespace CitechMcp.Server.GraphicsBuilder
             ApplyFillColorAnimationOnSta(mutation);
             ApplyFillLevelOnSta(mutation);
             ApplyDisplayStatesOnSta(mutation);
+
+            // Ticket #53 (ADR-0021 §6): live Trend Object block, gated
+            // strictly to Trend-class objects inside ApplyTrendOnSta
+            // (including the explicit trend:null pen clear).
+            ApplyTrendOnSta(mutation);
 
             // Ticket #47 transformations/slider/touch/access lane
             // (including its explicit-null clears). Returns true when a

@@ -23,6 +23,10 @@ namespace CitechMcp.Core.Seams
             Substitutions = new Dictionary<string, string>();
             TargetAnimationNumbers = new List<int>();
             TargetRefs = new List<object>();
+            Points = new List<PidPoint>();
+            // Polygon default (ticket #53, ADR-0021 §6): closed unless
+            // the caller explicitly sets Closed = false (open polyline).
+            Closed = true;
             InlineProperties = new Dictionary<string, object>(System.StringComparer.OrdinalIgnoreCase);
             InlineClearedProperties = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
             ClearedProperties = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
@@ -181,6 +185,34 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Typed <c>access</c> block (ticket #47): general metadata plus conditional disable.</summary>
         public AccessSpec Access { get; set; }
+
+        /// <summary>
+        /// Multi-vertex geometry for <c>place_pipe</c> / <c>place_polygon</c>
+        /// (ticket #53, ADR-0021 §6): ordered Int16 vertices. Empty for
+        /// every other operation kind.
+        /// </summary>
+        public IReadOnlyList<PidPoint> Points { get; set; }
+
+        /// <summary>
+        /// Polygon closure for <c>place_polygon</c> (ticket #53): true
+        /// (the default) writes <c>AttributePolygonOpen</c> 0 (closed);
+        /// false writes 1 (open polyline).
+        /// </summary>
+        public bool Closed { get; set; }
+
+        /// <summary>
+        /// Typed live <b>Trend Object</b> configuration (ticket #53) for
+        /// <c>place_trend</c> placements and <c>set_properties.trend</c>;
+        /// null when the operation carries no trend block (an explicit
+        /// <c>trend: null</c> clear rides on <see cref="ClearedProperties"/>).
+        /// </summary>
+        public TrendProperties Trend { get; set; }
+
+        /// <summary>
+        /// Rooted absolute image path for <c>import_image</c> (ticket #53,
+        /// ADR-0021 §6); null for every other operation kind.
+        /// </summary>
+        public string FilePath { get; set; }
     }
 
     /// <summary>Outcome of one applied operation in a mutation batch.</summary>
