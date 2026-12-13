@@ -313,6 +313,183 @@ namespace CitechMcp.Core.Parameters
             return false;
         }
 
+        /// <summary>
+        /// Startup-page parameter upsert for
+        /// <c>create_graphics_page(set_as_startup: true)</c> (ticket #59,
+        /// ADR-0022 scoped ADR-0018 amendment). The caller MUST already
+        /// hold the per-Project write lock and MUST already have passed
+        /// Studio/Runtime Lockout, so this helper deliberately does NOT
+        /// re-acquire the lock and does NOT re-check lockout (re-acquiring
+        /// the same file lock in-process would deadlock/fail). It reuses
+        /// the exact guarded DBF write pipeline of
+        /// <see cref="BulkUpsertParameters"/> (live-header widths,
+        /// external <b>Snapshot Backup</b> under the caller's
+        /// <paramref name="operationId"/>/<paramref name="operationTimestamp"/>,
+        /// atomic same-directory swap, stale <c>.ndx</c> removal) for the
+        /// two startup keys: always <c>(Page, Startup)</c>, plus
+        /// <c>(MultiMonitors, StartupPageScreen1)</c> when
+        /// <c>SA_Include</c> is in the <b>Include</b> chain
+        /// (case-insensitive) or the own <c>param.dbf</c> already carries
+        /// a <c>[MultiMonitors]</c> row. Returns the Snapshot Backup path.
+        /// </summary>
+        public string UpsertStartupParametersUnderHeldLock(
+            string projectName,
+            string pageName,
+            string operationId,
+            string operationTimestamp,
+            out List<Dictionary<string, object>> written)
+        {
+            written = new List<Dictionary<string, object>>();
+            ChainResult chain = BuildChain(projectName);
+            LoadedTable own = LoadOwnParamTable(chain.Own);
+
+            bool includeMultiMonitors = false;
+            foreach (ChainProject project in chain.Projects)
+            {
+                if (string.Equals(project.Name, "SA_Include", StringComparison.OrdinalIgnoreCase))
+                {
+                    includeMultiMonitors = true;
+                    break;
+                }
+            }
+
+            if (!includeMultiMonitors)
+            {
+                foreach (DbfRecord record in own.Table.Records)
+                {
+                    if (!record.IsDeleted
+                        && ValuesEqual(FieldString(record.Values, "SECTION"), "MultiMonitors"))
+                    {
+                        includeMultiMonitors = true;
+                        break;
+                    }
+                }
+            }
+
+            string backup = BackupTable(chain.Own.Name, own, operationId, operationTimestamp);
+
+            var plans = new List<ParameterKey>
+            {
+                new ParameterKey { Section = "Page", Name = "Startup" }
+            };
+            if (includeMultiMonitors)
+            {
+                plans.Add(new ParameterKey { Section = "MultiMonitors", Name = "StartupPageScreen1" });
+            }
+
+            foreach (ParameterKey plan in plans)
+            {
+                UpsertStartupKey(own, plan, pageName);
+                written.Add(new Dictionary<string, object>
+                {
+                    { "section", plan.Section },
+                    { "name", plan.Name },
+                    { "value", pageName }
+                });
+            }
+
+            WriteTableAtomically(own, chain.Own.Directory);
+            DeleteStaleIndex(chain.Own.Directory, own.ActualFileName);
+            return backup;
+        }
+
+        private static void UpsertStartupKey(LoadedTable own, ParameterKey plan, string pageName)
+        {
+            var matches = new List<DbfRecord>();
+            foreach (DbfRecord record in own.Table.Records)
+            {
+                if (!record.IsDeleted
+                    && ValuesEqual(FieldString(record.Values, "SECTION"), plan.Section)
+                    && ValuesEqual(FieldString(record.Values, "NAME"), plan.Name))
+                {
+                    matches.Add(record);
+                }
+            }
+
+            if (matches.Count > 1)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Parameter ('" + plan.Section + "', '" + plan.Name + "') matches " + matches.Count
+                    + " live rows in the own Project; the startup upsert target is ambiguous.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "section", plan.Section },
+                        { "name", plan.Name },
+                        { "count", matches.Count },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Startup parameter ('" + plan.Section + "', '" + plan.Name
+                                + "') matches multiple live rows in the own Project.", "parameters"))
+                        }
+                    }));
+            }
+
+            DbfFieldDefinition sectionField = own.Table.FindField("SECTION");
+            DbfFieldDefinition nameField = own.Table.FindField("NAME");
+            DbfFieldDefinition dataField = own.Table.FindField("DATA");
+            if (sectionField == null || nameField == null || dataField == null)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Table 'parameter' is not a readable dBASE III file: param.dbf has no SECTION, NAME and DATA fields.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                            "param.dbf must contain SECTION, NAME and DATA fields.", "dbf_file")) }
+                    }));
+            }
+
+            var storage = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (matches.Count == 0)
+            {
+                storage[sectionField.Name] = plan.Section;
+                storage[nameField.Name] = plan.Name;
+            }
+
+            storage[dataField.Name] = pageName;
+
+            foreach (KeyValuePair<string, string> entry in storage)
+            {
+                DbfFieldDefinition field = own.Table.FindField(entry.Key);
+                try
+                {
+                    own.Table.EncodeField(field, entry.Value);
+                }
+                catch (DbfFieldEncodeException ex)
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Startup parameter ('" + plan.Section + "', '" + plan.Name + "') value does not fit param.dbf: " + ex.Message,
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "section", plan.Section },
+                            { "name", plan.Name },
+                            { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(ex.Message, "value")) }
+                        }));
+                }
+            }
+
+            if (matches.Count == 1)
+            {
+                DbfRecord existing = matches[0];
+                byte[] raw = (byte[])existing.RawBytes.Clone();
+                own.Table.ApplyFieldValue(raw, dataField, pageName);
+                var merged = new Dictionary<string, object>(existing.Values, StringComparer.OrdinalIgnoreCase);
+                merged[dataField.Name] = pageName;
+                existing.RawBytes = raw;
+                existing.Values = merged;
+            }
+            else
+            {
+                byte[] raw = own.Table.CreateBlankRecordBytes();
+                foreach (KeyValuePair<string, string> entry in storage)
+                {
+                    own.Table.ApplyFieldValue(raw, own.Table.FindField(entry.Key), entry.Value);
+                }
+
+                own.Table.Records.Add(new DbfRecord(
+                    own.Table.Records.Count, false, raw, own.Table.DecodeRecord(raw)));
+            }
+        }
+
         // ------------------------------------------------------------------
         // bulk_upsert_parameters
         // ------------------------------------------------------------------

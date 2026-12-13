@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using CitechMcp.Core.Backups;
+using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tags;
@@ -380,10 +381,14 @@ namespace CitechMcp.Core.Graphics
 
                 // Wiring warnings (ADR 0004): live tag + equipment
                 // name sets across the Include chain, loaded once.
+                // Ticket #59 (ADR-0022): trend pens additionally resolve
+                // against TREND.DBF Trend Tags (not Variable Tags).
                 var envelopeWarnings = new List<string>();
                 HashSet<string> tagNames = LoadLiveVariableTagNames(displayProject, envelopeWarnings);
                 HashSet<string> equipmentNames = LoadLiveEquipmentNames(displayProject, envelopeWarnings);
-                List<object> wiringWarnings = ComputeWiringWarnings(operations, tagNames, equipmentNames);
+                TrendPenContext trendContext = BuildTrendPenContext(
+                    displayProject, ownDirectory, operations, tagNames, envelopeWarnings);
+                List<object> wiringWarnings = ComputeWiringWarnings(operations, tagNames, equipmentNames, trendContext);
 
                 // Pre-batch Snapshot Backup of the .ctg (pages contract).
                 string operationId = Guid.NewGuid().ToString("N");
@@ -2904,10 +2909,328 @@ namespace CitechMcp.Core.Graphics
             return count;
         }
 
+        // ------------------------------------------------------------------
+        // TREND.DBF pen validation (ticket #59, ADR-0022 / ADR-0004)
+        // ------------------------------------------------------------------
+
+        private sealed class TrendTagRow
+        {
+            public string Name;
+            public string Expr;
+        }
+
+        private sealed class TrendPenContext
+        {
+            public HashSet<string> TrendNames =
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, string> TrendNameByExpr =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public HashSet<string> VariableTagNames =
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public string ProjectName;
+            public List<string> EnvelopeWarnings;
+            public HashSet<string> EnvelopeSeen = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        private TrendPenContext BuildTrendPenContext(
+            string displayProject,
+            string ownDirectory,
+            List<ParsedOperation> operations,
+            HashSet<string> tagNames,
+            List<string> envelopeWarnings)
+        {
+            var context = new TrendPenContext
+            {
+                ProjectName = displayProject,
+                VariableTagNames = tagNames ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                EnvelopeWarnings = envelopeWarnings
+            };
+
+            if (!HasTrendPens(operations))
+            {
+                return context;
+            }
+
+            foreach (TrendTagRow row in LoadTrendTags(displayProject, ownDirectory))
+            {
+                if (row == null || string.IsNullOrWhiteSpace(row.Name)) continue;
+                string name = row.Name.Trim();
+                context.TrendNames.Add(name);
+                string expr = row.Expr != null ? row.Expr.Trim() : string.Empty;
+                if (expr.Length > 0 && !context.TrendNameByExpr.ContainsKey(expr))
+                {
+                    context.TrendNameByExpr[expr] = name;
+                }
+            }
+
+            return context;
+        }
+
+        private static bool HasTrendPens(List<ParsedOperation> operations)
+        {
+            if (operations == null) return false;
+            foreach (ParsedOperation parsed in operations)
+            {
+                if (parsed == null || parsed.Trend == null || parsed.Trend.Pens == null) continue;
+                foreach (TrendPen pen in parsed.Trend.Pens)
+                {
+                    if (pen != null && !string.IsNullOrWhiteSpace(pen.Expression)) return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Loads <c>TREND.DBF</c> (<c>NAME</c>/<c>EXPR</c>) rows across the
+        /// Project + recursive <b>Include</b> chain (own Project first,
+        /// DFS). Missing or unreadable tables are gracefully skipped as
+        /// an empty set per Project; broken Include links are skipped,
+        /// never fatal (read-only wiring-warning source).
+        /// </summary>
+        private List<TrendTagRow> LoadTrendTags(string displayProject, string ownDirectory)
+        {
+            var rows = new List<TrendTagRow>();
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            VisitTrendProject(displayProject, ownDirectory, visited, rows);
+            return rows;
+        }
+
+        private void VisitTrendProject(
+            string projectName, string projectDirectory,
+            HashSet<string> visited, List<TrendTagRow> rows)
+        {
+            string key = (projectName ?? string.Empty).Trim();
+            if (key.Length == 0 || projectDirectory == null || !visited.Add(key)) return;
+
+            LoadTrendRowsFromDirectory(projectDirectory, rows);
+            foreach (string includeName in LoadIncludeNames(projectDirectory))
+            {
+                string includeDirectory = ResolveChainDirectoryForTrend(includeName);
+                if (includeDirectory != null)
+                {
+                    VisitTrendProject(includeName, includeDirectory, visited, rows);
+                }
+            }
+        }
+
+        private string ResolveChainDirectoryForTrend(string projectName)
+        {
+            string fromHost = null;
+            try
+            {
+                fromHost = _context != null && _context.HostEnvironment != null
+                    ? _context.HostEnvironment.ResolveProjectDirectory(projectName)
+                    : null;
+            }
+            catch (Exception)
+            {
+                fromHost = null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(fromHost) && Directory.Exists(fromHost))
+            {
+                return fromHost;
+            }
+
+            string userRoot = ResolveUserRootOrNull();
+            if (string.IsNullOrWhiteSpace(userRoot) || !Directory.Exists(userRoot)) return null;
+
+            string candidate = Path.Combine(userRoot, projectName);
+            if (Directory.Exists(candidate)) return candidate;
+
+            foreach (string directory in Directory.GetDirectories(userRoot))
+            {
+                string leaf = Path.GetFileName(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (string.Equals(leaf, projectName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return directory;
+                }
+            }
+
+            return null;
+        }
+
+        private static void LoadTrendRowsFromDirectory(string projectDirectory, List<TrendTagRow> rows)
+        {
+            string filePath = FindFileCaseInsensitive(projectDirectory, "TREND.DBF");
+            if (filePath == null) return;
+
+            try
+            {
+                DbfTableFile table = DbfTableFile.ReadFromFile(filePath);
+                if (table.FindField("NAME") == null) return;
+                bool hasExpr = table.FindField("EXPR") != null;
+                foreach (DbfRecord record in table.Records)
+                {
+                    if (record.IsDeleted) continue;
+                    string name = TrendFieldString(record.Values, "NAME");
+                    if (name.Length == 0) continue;
+                    rows.Add(new TrendTagRow
+                    {
+                        Name = name,
+                        Expr = hasExpr ? TrendFieldString(record.Values, "EXPR") : string.Empty
+                    });
+                }
+            }
+            catch (Exception)
+            {
+                // Gracefully an empty set for this Project.
+            }
+        }
+
+        private static List<string> LoadIncludeNames(string projectDirectory)
+        {
+            var names = new List<string>();
+            string filePath = FindFileCaseInsensitive(projectDirectory, "INCLUDE.DBF");
+            if (filePath == null) return names;
+
+            try
+            {
+                DbfTableFile table = DbfTableFile.ReadFromFile(filePath);
+                if (table.FindField("NAME") == null) return names;
+                foreach (DbfRecord record in table.Records)
+                {
+                    if (record.IsDeleted) continue;
+                    string name = TrendFieldString(record.Values, "NAME");
+                    if (name.Length > 0) names.Add(name);
+                }
+            }
+            catch (Exception)
+            {
+                // Gracefully no traversable Includes for this Project.
+            }
+
+            return names;
+        }
+
+        private static string FindFileCaseInsensitive(string directory, string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return null;
+            foreach (string file in Directory.GetFiles(directory))
+            {
+                if (string.Equals(Path.GetFileName(file), fileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return file;
+                }
+            }
+
+            return null;
+        }
+
+        private static string TrendFieldString(IReadOnlyDictionary<string, object> values, string fieldName)
+        {
+            object value = null;
+            if (values == null || !values.TryGetValue(fieldName, out value))
+            {
+                if (values != null)
+                {
+                    foreach (KeyValuePair<string, object> pair in values)
+                    {
+                        if (string.Equals(pair.Key, fieldName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            value = pair.Value;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return TopologyToolArguments.Stringify(value).Trim();
+        }
+
+        private static void ScanTrendPens(
+            ParsedOperation parsed,
+            TrendPenContext context,
+            List<object> warnings,
+            HashSet<string> seen)
+        {
+            if (context == null || parsed.Trend == null || parsed.Trend.Pens == null) return;
+
+            foreach (TrendPen pen in parsed.Trend.Pens)
+            {
+                if (pen == null || pen.Expression == null) continue;
+                string expr = pen.Expression.Trim();
+                if (expr.Length == 0) continue;
+                if (IsTrendPenFunctionCallOrLiteral(expr)) continue;
+                if (context.TrendNames.Contains(expr)) continue;
+
+                string dedupeKey = parsed.Index + "|trend.pens|" + expr.ToUpperInvariant();
+                if (!seen.Add(dedupeKey)) continue;
+
+                string message;
+                string kind;
+                string suggested = null;
+                if (context.TrendNameByExpr.TryGetValue(expr, out suggested))
+                {
+                    kind = "trend_tag_suggestion";
+                    message = "Trend pen '" + expr + "' is not a Trend Tag in TREND.DBF (Citect Trend Objects plot Trend Tags, not raw Variable Tags); did you mean Trend Tag '" + suggested + "' (EXPR='" + expr + "')?";
+                }
+                else if (context.VariableTagNames.Contains(expr))
+                {
+                    kind = "variable_tag_not_trend_tag";
+                    message = "Trend pen '" + expr + "' names a Variable Tag in VARIABLE.DBF rather than a Trend Tag in TREND.DBF; Citect Trend Objects require Trend Tag names from TREND.DBF (create a Trend Tag via bulk_upsert_trends first) or the chart will render blank at Runtime.";
+                }
+                else
+                {
+                    kind = "unresolved_trend_tag";
+                    message = "Trend pen '" + expr + "' was not found in TREND.DBF across Project '" + context.ProjectName + "' or its Include chain.";
+                }
+
+                var entry = new Dictionary<string, object>
+                {
+                    { "operation_index", parsed.Index },
+                    { "field", "trend.pens" },
+                    { "reference", expr },
+                    { "kind", kind },
+                    { "message", message }
+                };
+                if (suggested != null)
+                {
+                    entry["trend_tag"] = suggested;
+                    entry["suggested_trend_tag"] = suggested;
+                }
+
+                warnings.Add(entry);
+                if (context.EnvelopeWarnings != null && context.EnvelopeSeen.Add(message))
+                {
+                    context.EnvelopeWarnings.Add(message);
+                }
+            }
+        }
+
+        /// <summary>
+        /// ADR-0004 exempt shapes for trend pens: numeric/quoted literals,
+        /// ?-macros, evidenced Cicode keywords, and a leading function-call
+        /// identifier (name followed by '(') never resolve as Trend Tags.
+        /// </summary>
+        private static bool IsTrendPenFunctionCallOrLiteral(string trimmed)
+        {
+            if (string.IsNullOrEmpty(trimmed)) return true;
+            char first = trimmed[0];
+            if (char.IsDigit(first) || first == '"' || first == '\'' || first == '?') return true;
+            if (CicodeKeywords.Contains(trimmed)) return true;
+
+            int i = 0;
+            if (trimmed[i] == '\\') i++;
+            if (i >= trimmed.Length) return false;
+            if (!char.IsLetter(trimmed[i]) && trimmed[i] != '_') return false;
+            while (i < trimmed.Length
+                && (char.IsLetterOrDigit(trimmed[i]) || trimmed[i] == '_' || trimmed[i] == '.'))
+            {
+                i++;
+            }
+
+            int probe = i;
+            while (probe < trimmed.Length && char.IsWhiteSpace(trimmed[probe])) probe++;
+            return probe < trimmed.Length && trimmed[probe] == '(';
+        }
+
         private static List<object> ComputeWiringWarnings(
             List<ParsedOperation> operations,
             HashSet<string> tagNames,
-            HashSet<string> equipmentNames)
+            HashSet<string> equipmentNames,
+            TrendPenContext trendContext)
         {
             var warnings = new List<object>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2922,7 +3245,7 @@ namespace CitechMcp.Core.Graphics
 
                     if (parsed.HasInlineProperties)
                     {
-                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen, trendContext);
                     }
                 }
                 else if (string.Equals(parsed.Kind, "place_symbol_set", StringComparison.Ordinal))
@@ -2930,25 +3253,25 @@ namespace CitechMcp.Core.Graphics
                     ScanSymbolSetExpressions(parsed, "expressions", tagNames, equipmentNames, warnings, seen);
                     if (parsed.HasInlineProperties)
                     {
-                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen, trendContext);
                     }
                 }
                 else if (string.Equals(parsed.Kind, "place_trend", StringComparison.Ordinal))
                 {
-                    // Ticket #53: every pen expression runs the ADR-0004
-                    // scan; inline animations (if any) scan as usual.
-                    // The seen-set dedupes the shared trend scan.
-                    ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                    // Ticket #53/#59: trend pens resolve against
+                    // TREND.DBF (see ScanTrendPens); inline animations
+                    // (if any) scan as usual. The seen-set dedupes.
+                    ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen, trendContext);
                     if (parsed.HasInlineProperties)
                     {
-                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen, trendContext);
                     }
                 }
                 else if (IsPlacementKind(parsed.Kind))
                 {
                     if (parsed.HasInlineProperties)
                     {
-                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen, trendContext);
                     }
                 }
                 else if (string.Equals(parsed.Kind, "set_properties", StringComparison.Ordinal))
@@ -2967,7 +3290,7 @@ namespace CitechMcp.Core.Graphics
                         ScanSymbolSetExpressions(parsed, "symbol_set.expressions", tagNames, equipmentNames, warnings, seen);
                     }
 
-                    ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                    ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen, trendContext);
                 }
                 else if (string.Equals(parsed.Kind, "group_objects", StringComparison.Ordinal))
                 {
@@ -2975,7 +3298,7 @@ namespace CitechMcp.Core.Graphics
                     // ADR-0004 scan as placement inline properties.
                     if (parsed.HasInlineProperties)
                     {
-                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen, trendContext);
                     }
                 }
                 else if (string.Equals(parsed.Kind, "set_page_properties", StringComparison.Ordinal))
@@ -3010,7 +3333,8 @@ namespace CitechMcp.Core.Graphics
             HashSet<string> tagNames,
             HashSet<string> equipmentNames,
             List<object> warnings,
-            HashSet<string> seen)
+            HashSet<string> seen,
+            TrendPenContext trendContext)
         {
             foreach (string field in new[] { "display_value", "touch_cicode", "alarm_indicator" })
             {
@@ -3027,7 +3351,7 @@ namespace CitechMcp.Core.Graphics
                 ScanSymbolSetExpressions(parsed, "symbol_set.expressions", tagNames, equipmentNames, warnings, seen);
             }
 
-            ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+            ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen, trendContext);
         }
 
         /// <summary>All structured-animation expression scans (#46/#47), shared by set_properties and inline placements.</summary>
@@ -3036,7 +3360,8 @@ namespace CitechMcp.Core.Graphics
             HashSet<string> tagNames,
             HashSet<string> equipmentNames,
             List<object> warnings,
-            HashSet<string> seen)
+            HashSet<string> seen,
+            TrendPenContext trendContext)
         {
             // Ticket #46: animation expressions (ADR 0004) warn
             // non-blocking exactly like the legacy fields.
@@ -3096,18 +3421,15 @@ namespace CitechMcp.Core.Graphics
                 ScanExpression(parsed.Index, "access.disable", parsed.Access.Disable.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
             }
 
-            // Ticket #53: every trend pen expression runs the same
-            // ADR-0004 PlainTokenReference scan (place_trend pens,
-            // set_properties.trend pens, and inline trend blocks).
+            // Ticket #59 (ADR-0022, ADR-0004 aligned): trend pens resolve
+            // against TREND.DBF Trend Tags, NOT Variable Tags. A Variable
+            // Tag pen previously passed silently and rendered a blank
+            // chart at Runtime; it now warns (non-blocking) instead.
+            // Covers place_trend pens, set_properties.trend pens, and
+            // inline trend blocks alike.
             if (parsed.Trend != null && parsed.Trend.Pens != null)
             {
-                foreach (TrendPen pen in parsed.Trend.Pens)
-                {
-                    if (pen != null && !string.IsNullOrEmpty(pen.Expression))
-                    {
-                        ScanExpression(parsed.Index, "trend.pens", pen.Expression, tagNames, equipmentNames, warnings, seen);
-                    }
-                }
+                ScanTrendPens(parsed, trendContext, warnings, seen);
             }
         }
 
