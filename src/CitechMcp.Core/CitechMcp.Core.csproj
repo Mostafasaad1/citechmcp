@@ -14,12 +14,33 @@
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
-  <!-- Ticket #51 (ADR-0021): built-in HMI design guide MCP resource.
-       Source of truth is docs/agents/hmi-design-guide.md at the repo root. -->
+  <!-- Issue #58 (ADR-0022): modular 5+1 Guide Resource Library.
+       Single source of truth is docs/agents/guides/*.md at the repo root;
+       docs/agents/hmi-design-guide.md is only a pointer to guides/index.md. -->
   <ItemGroup>
-    <EmbeddedResource Include="..\..\docs\agents\hmi-design-guide.md">
-      <Link>HmiDesignGuide.md</Link>
-      <LogicalName>CitechMcp.Core.HmiDesignGuide.md</LogicalName>
+    <EmbeddedResource Include="..\..\docs\agents\guides\index.md">
+      <Link>Guides\Index.md</Link>
+      <LogicalName>CitechMcp.Core.Guides.Index.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\docs\agents\guides\scada-bootstrap.md">
+      <Link>Guides\ScadaBootstrap.md</Link>
+      <LogicalName>CitechMcp.Core.Guides.ScadaBootstrap.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\docs\agents\guides\hmi-layout-theme.md">
+      <Link>Guides\HmiLayoutTheme.md</Link>
+      <LogicalName>CitechMcp.Core.Guides.HmiLayoutTheme.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\docs\agents\guides\pid-graphics.md">
+      <Link>Guides\PidGraphics.md</Link>
+      <LogicalName>CitechMcp.Core.Guides.PidGraphics.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\docs\agents\guides\instrumentation-trends-alarms.md">
+      <Link>Guides\InstrumentationTrendsAlarms.md</Link>
+      <LogicalName>CitechMcp.Core.Guides.InstrumentationTrendsAlarms.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\docs\agents\guides\visual-qa.md">
+      <Link>Guides\VisualQa.md</Link>
+      <LogicalName>CitechMcp.Core.Guides.VisualQa.md</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 

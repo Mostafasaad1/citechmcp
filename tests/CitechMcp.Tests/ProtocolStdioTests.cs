@@ -61,6 +61,7 @@ namespace CitechMcp.Tests
                 Assert.Equal("0.1.0", (string)initialize["result"]["serverInfo"]["version"]);
                 Assert.NotNull(initialize["result"]["capabilities"]["tools"]);
                 Assert.NotNull(initialize["result"]["capabilities"]["resources"]);
+                Assert.NotNull(initialize["result"]["capabilities"]["prompts"]);
 
                 session.SendRaw("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
 
@@ -232,15 +233,21 @@ namespace CitechMcp.Tests
                     session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}");
                     JObject list = session.WaitForId(2);
                     JArray resources = (JArray)list["result"]["resources"];
-                    // Ticket #51: the built-in guide is always advertised
-                    // alongside any per-Project hmi-guidelines resources.
-                    Assert.Equal(2, resources.Count);
+                    // Issue #58: the modular 5+1 built-in guides are always
+                    // advertised alongside any per-Project hmi-guidelines.
+                    Assert.Equal(7, resources.Count);
                     JObject projAGuide = null;
                     JObject builtInGuide = null;
+                    var guideUris = new List<string>();
                     foreach (JObject resource in resources)
                     {
                         if ((string)resource["uri"] == "citech://projects/ProjA/hmi-guidelines") projAGuide = resource;
                         if ((string)resource["uri"] == "citech://guides/hmi-design") builtInGuide = resource;
+                        if (((string)resource["uri"]).StartsWith("citech://guides/"))
+                        {
+                            guideUris.Add((string)resource["uri"]);
+                            Assert.Equal("text/markdown", (string)resource["mimeType"]);
+                        }
                     }
 
                     Assert.NotNull(projAGuide);
@@ -248,13 +255,27 @@ namespace CitechMcp.Tests
                     Assert.NotNull(builtInGuide);
                     Assert.Equal("CitechMCP HMI Design Guide", (string)builtInGuide["name"]);
                     Assert.Equal("text/markdown", (string)builtInGuide["mimeType"]);
+                    Assert.Contains("citech://guides/hmi-design", guideUris);
+                    Assert.Contains("citech://guides/scada-bootstrap", guideUris);
+                    Assert.Contains("citech://guides/hmi-layout-theme", guideUris);
+                    Assert.Contains("citech://guides/pid-graphics", guideUris);
+                    Assert.Contains("citech://guides/instrumentation-trends-alarms", guideUris);
+                    Assert.Contains("citech://guides/visual-qa", guideUris);
+                    Assert.Equal(6, guideUris.Count);
 
                     session.Send("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://guides/hmi-design\"}}");
                     JObject guideRead = session.WaitForId(6);
                     string guideText = (string)guideRead["result"]["contents"][0]["text"];
-                    Assert.Contains("#0F172A", guideText);
+                    Assert.Contains("citech://guides/scada-bootstrap", guideText);
                     Assert.Contains("ISA-101", guideText);
                     Assert.Equal("text/markdown", (string)guideRead["result"]["contents"][0]["mimeType"]);
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://guides/hmi-layout-theme\"}}");
+                    JObject layoutRead = session.WaitForId(9);
+                    string layoutText = (string)layoutRead["result"]["contents"][0]["text"];
+                    Assert.Contains("1920x1080", layoutText);
+                    Assert.Contains("#0F172A", layoutText);
+                    Assert.Equal("text/markdown", (string)layoutRead["result"]["contents"][0]["mimeType"]);
 
                     session.Send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://projects/ProjA/hmi-guidelines\"}}");
                     JObject read = session.WaitForId(3);
@@ -387,8 +408,8 @@ namespace CitechMcp.Tests
                     session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}");
                     JObject list = session.WaitForId(2);
                     JArray resources = (JArray)list["result"]["resources"];
-                    // Ticket #51: built-in guide + the one Project guideline.
-                    Assert.Equal(2, resources.Count);
+                    // Issue #58: six built-in guides + the one Project guideline.
+                    Assert.Equal(7, resources.Count);
                     Assert.Contains(resources, resource =>
                         (string)resource["uri"] == "citech://projects/ProjA/hmi-guidelines");
 
@@ -430,6 +451,65 @@ namespace CitechMcp.Tests
                 {
                     // Best-effort test cleanup only.
                 }
+            }
+        }
+
+        [Fact]
+        public void PromptsListedGetWithAndWithoutArgsAndUnknownPromptFails()
+        {
+            using (StdioSession session = StdioSession.Start())
+            {
+                session.SendInitialize(1, "2025-06-18");
+                JObject initialize = session.WaitForId(1);
+                Assert.NotNull(initialize["result"]["capabilities"]["prompts"]);
+                session.SendRaw("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"prompts/list\",\"params\":{}}");
+                JObject list = session.WaitForId(2);
+                JArray prompts = (JArray)list["result"]["prompts"];
+                Assert.Equal(4, prompts.Count);
+                var promptNames = new List<string>();
+                JObject bootstrap = null;
+                foreach (JObject prompt in prompts)
+                {
+                    promptNames.Add((string)prompt["name"]);
+                    if ((string)prompt["name"] == "bootstrap_scada_project") bootstrap = prompt;
+                }
+
+                Assert.Contains("bootstrap_scada_project", promptNames);
+                Assert.Contains("design_hmi_page", promptNames);
+                Assert.Contains("wire_pid_and_animations", promptNames);
+                Assert.Contains("qa_graphics_page", promptNames);
+                Assert.NotNull(bootstrap);
+                var argNames = new List<string>();
+                foreach (JObject arg in (JArray)bootstrap["arguments"])
+                {
+                    argNames.Add((string)arg["name"]);
+                    Assert.False(arg["required"] != null && (bool)arg["required"]);
+                }
+                Assert.Contains("project_name", argNames);
+                Assert.Contains("starter_style", argNames);
+                Assert.Contains("plc_protocol", argNames);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"prompts/get\",\"params\":{\"name\":\"bootstrap_scada_project\",\"arguments\":{\"project_name\":\"SteamBoiler\",\"starter_style\":\"situational_awareness\"}}}");
+                JObject getWithArgs = session.WaitForId(3);
+                string withArgsText = (string)getWithArgs["result"]["messages"][0]["content"]["text"];
+                Assert.Contains("SteamBoiler", withArgsText);
+                Assert.Contains("situational_awareness", withArgsText);
+                Assert.Contains("citech://guides/scada-bootstrap", withArgsText);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"prompts/get\",\"params\":{\"name\":\"qa_graphics_page\"}}");
+                JObject getNoArgs = session.WaitForId(4);
+                string noArgsText = (string)getNoArgs["result"]["messages"][0]["content"]["text"];
+                Assert.Contains("citech://guides/visual-qa", noArgsText);
+                Assert.Contains("layout_diagnostics", noArgsText);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"prompts/get\",\"params\":{\"name\":\"no_such_prompt\"}}");
+                JObject unknown = session.WaitForId(5);
+                Assert.Equal(-32602, (int)unknown["error"]["code"]);
+
+                session.AssertStdoutPurity();
+                Assert.Equal(0, session.CloseAndWaitForExit(ExitTimeoutMs));
             }
         }
 

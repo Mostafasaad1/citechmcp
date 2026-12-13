@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Graphics;
 using CitechMcp.Core.Seams;
@@ -260,13 +261,21 @@ namespace CitechMcp.Tests
         [Fact]
         public void HmiDesignGuide_DocumentsButtonLogicalFontAndCitectFormatAndDropsTicketNumbers()
         {
-            string md = HmiDesignGuide.GetContent();
+            // Issue #58: the monolith split into the modular GuideCatalog;
+            // the logical-font rule lives in scada-bootstrap/hmi-layout-theme
+            // and the Citect numeric format in hmi-layout-theme. Verify the
+            // legacy tokens across the catalog union (index included).
+            string md = string.Join("\n", GuideCatalog.All.Select(g => g.GetContent()).ToArray());
             Assert.Contains("PGBUTTON.DBF", md);
             Assert.Contains("fonts.DBF", md);
             Assert.Contains("SA_Button", md);
             Assert.Contains("###.#", md);
             Assert.DoesNotContain("%.1f", md);
             Assert.DoesNotContain("tickets #53/#54", md);
+
+            Assert.Contains("PGBUTTON.DBF", GuideCatalog.GetContent("citech://guides/scada-bootstrap"));
+            Assert.Contains("SA_Button", GuideCatalog.GetContent("citech://guides/scada-bootstrap"));
+            Assert.Contains("###.#", GuideCatalog.GetContent("citech://guides/hmi-layout-theme"));
         }
 
         // ------------------------------------------------------------------

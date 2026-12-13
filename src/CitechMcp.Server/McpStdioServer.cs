@@ -61,14 +61,19 @@ namespace CitechMcp.Server
                 Capabilities = new ServerCapabilities
                 {
                     Tools = new ToolsCapability(),
-                    Resources = new ResourcesCapability()
+                    Resources = new ResourcesCapability(),
+                    // Issue #58 (ADR-0022): 4 structured workflow prompts
+                    // backed by the pure Core McpPromptCatalog. Zero new tools.
+                    Prompts = new PromptsCapability()
                 },
                 Handlers = new McpServerHandlers
                 {
                     ListToolsHandler = ListTools,
                     CallToolHandler = CallTool,
                     ListResourcesHandler = ListResources,
-                    ReadResourceHandler = ReadResource
+                    ReadResourceHandler = ReadResource,
+                    ListPromptsHandler = ListPrompts,
+                    GetPromptHandler = GetPrompt
                 }
             };
 
@@ -154,14 +159,18 @@ namespace CitechMcp.Server
         private ValueTask<ListResourcesResult> ListResources(RequestContext<ListResourcesRequestParams> context, CancellationToken cancellationToken)
         {
             List<Resource> resources = new List<Resource>();
-            // Ticket #51 (ADR-0021): built-in design guide, always advertised.
-            resources.Add(new Resource
+            // Issue #58 (ADR-0022): modular 5+1 built-in guides, always
+            // advertised (index citech://guides/hmi-design first).
+            foreach (GuideDefinition guide in GuideCatalog.All)
             {
-                Name = HmiDesignGuide.Name,
-                Uri = HmiDesignGuide.Uri,
-                MimeType = HmiDesignGuide.MimeType,
-                Description = HmiDesignGuide.Description
-            });
+                resources.Add(new Resource
+                {
+                    Name = guide.Name,
+                    Uri = guide.Uri,
+                    MimeType = guide.MimeType,
+                    Description = guide.Description
+                });
+            }
             string userRoot = ResolveUserRootPathOrNull();
             foreach (string projectName in HmiGuidelines.ListProjectsWithGuidelines(userRoot))
             {
@@ -182,7 +191,8 @@ namespace CitechMcp.Server
             ReadResourceRequestParams parameters = context.Params;
             string uri = parameters != null ? parameters.Uri : null;
 
-            if (HmiDesignGuide.IsGuideUri(uri))
+            GuideDefinition guide;
+            if (GuideCatalog.TryGetByUri(uri, out guide))
             {
                 return new ValueTask<ReadResourceResult>(new ReadResourceResult
                 {
@@ -191,8 +201,8 @@ namespace CitechMcp.Server
                         new TextResourceContents
                         {
                             Uri = uri,
-                            MimeType = HmiDesignGuide.MimeType,
-                            Text = HmiDesignGuide.GetContent()
+                            MimeType = guide.MimeType,
+                            Text = guide.GetContent()
                         }
                     }
                 });
@@ -204,7 +214,7 @@ namespace CitechMcp.Server
                 || !HmiGuidelines.TryReadGuidelines(ResolveUserRootPathOrNull(), projectName, out content))
             {
                 throw new McpProtocolException(
-                    "Resource '" + (uri ?? string.Empty) + "' was not found. Only citech://guides/hmi-design and citech://projects/{project_name}/hmi-guidelines resources with an existing hmi-guidelines.md are advertised.",
+                    "Resource '" + (uri ?? string.Empty) + "' was not found. Only the six citech://guides/* built-in guides and citech://projects/{project_name}/hmi-guidelines resources with an existing hmi-guidelines.md are advertised.",
                     McpErrorCode.InvalidParams);
             }
 
@@ -220,6 +230,97 @@ namespace CitechMcp.Server
                     }
                 }
             });
+        }
+
+        private ValueTask<ListPromptsResult> ListPrompts(RequestContext<ListPromptsRequestParams> context, CancellationToken cancellationToken)
+        {
+            var prompts = new List<Prompt>();
+            foreach (McpPromptDefinition definition in McpPromptCatalog.All)
+            {
+                var arguments = new List<PromptArgument>();
+                foreach (McpPromptArgumentDefinition argument in definition.Arguments)
+                {
+                    arguments.Add(new PromptArgument
+                    {
+                        Name = argument.Name,
+                        Description = argument.Description,
+                        Required = argument.Required
+                    });
+                }
+
+                prompts.Add(new Prompt
+                {
+                    Name = definition.Name,
+                    Description = definition.Description,
+                    Arguments = arguments
+                });
+            }
+
+            return new ValueTask<ListPromptsResult>(new ListPromptsResult { Prompts = prompts });
+        }
+
+        private ValueTask<GetPromptResult> GetPrompt(RequestContext<GetPromptRequestParams> context, CancellationToken cancellationToken)
+        {
+            GetPromptRequestParams parameters = context != null ? context.Params : null;
+            string name = parameters != null ? parameters.Name : null;
+            Dictionary<string, string> arguments = ConvertPromptArguments(parameters != null ? parameters.Arguments : null);
+
+            McpPromptResult result;
+            if (!McpPromptCatalog.TryGetPrompt(name, arguments, out result))
+            {
+                var available = new List<string>();
+                foreach (McpPromptDefinition definition in McpPromptCatalog.All) available.Add(definition.Name);
+                throw new McpProtocolException(
+                    "Prompt '" + (name ?? string.Empty) + "' was not found. Available prompts: " + string.Join(", ", available.ToArray()) + ".",
+                    McpErrorCode.InvalidParams);
+            }
+
+            var messages = new List<PromptMessage>();
+            foreach (McpPromptMessage message in result.Messages)
+            {
+                messages.Add(new PromptMessage
+                {
+                    Role = Role.User,
+                    Content = new TextContentBlock { Text = message.Text }
+                });
+            }
+
+            return new ValueTask<GetPromptResult>(new GetPromptResult
+            {
+                Description = result.Description,
+                Messages = messages
+            });
+        }
+
+        private static Dictionary<string, string> ConvertPromptArguments(IDictionary<string, JsonElement> arguments)
+        {
+            var converted = new Dictionary<string, string>();
+            if (arguments == null) return converted;
+
+            foreach (KeyValuePair<string, JsonElement> entry in arguments)
+            {
+                converted[entry.Key] = ConvertPromptArgumentValue(entry.Value);
+            }
+
+            return converted;
+        }
+
+        private static string ConvertPromptArgumentValue(JsonElement element)
+        {
+            switch (element.ValueKind)
+            {
+                case JsonValueKind.String:
+                    return element.GetString() ?? string.Empty;
+                case JsonValueKind.Null:
+                case JsonValueKind.Undefined:
+                    return string.Empty;
+                case JsonValueKind.True:
+                    return "true";
+                case JsonValueKind.False:
+                    return "false";
+                default:
+                    return element.GetRawText();
+            }
         }
 
         private string ResolveUserRootPathOrNull()

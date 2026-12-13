@@ -717,35 +717,62 @@ namespace CitechMcp.Tests
         [Fact]
         public void EmbeddedGuideCarriesRequiredTokensAndMatchesRepoDoc()
         {
+            // Issue #58: the old 194-line monolith became a thin router/index
+            // (citech://guides/hmi-design -> docs/agents/guides/index.md);
+            // the concrete tokens now live in the five focused guides and
+            // are verified across the GuideCatalog union.
             string content;
             Assert.True(HmiDesignGuide.TryReadContent(out content));
             Assert.False(string.IsNullOrWhiteSpace(content));
             Assert.Equal(content, HmiDesignGuide.GetContent());
+            Assert.Equal(content, GuideCatalog.GetContent(HmiDesignGuide.Uri));
 
-            string[] required =
+            string[] indexRequired =
             {
-                "ISA-101", "1920", "1536", "#0F172A", "#1E293B", "#334155",
-                "#F8FAFC", "#94A3B8", "#D4D8DC", "#E5E9EC", "#64748B",
-                "#22C55E", "#06B6D4", "#F59E0B", "#EF4444", "#FACC15",
-                "16px", "24px", "display_format", "Z-order",
-                "preview_graphics_page(mode: \"full\")", "inspect_graphics_page",
-                "$ref", "set_page_properties"
+                "ISA-101", "1920x1080", "1536x864",
+                "citech://guides/scada-bootstrap", "citech://guides/hmi-layout-theme",
+                "citech://guides/pid-graphics", "citech://guides/instrumentation-trends-alarms",
+                "citech://guides/visual-qa", "hmi-guidelines.md", "override"
             };
-            foreach (string token in required)
+            foreach (string token in indexRequired)
             {
                 Assert.Contains(token, content);
             }
 
+            string union = string.Join("\n", GuideCatalog.All.Select(g => g.GetContent()).ToArray());
+            string[] required =
+            {
+                "#0F172A", "#1E293B", "#334155",
+                "#F8FAFC", "#94A3B8", "#D4D8DC", "#E5E9EC", "#64748B",
+                "#22C55E", "#06B6D4", "#F59E0B", "#EF4444", "#FACC15",
+                "16px", "24px", "display_format", "Z-order",
+                "preview_graphics_page(mode: \"full\")", "inspect_graphics_page",
+                "$ref", "set_page_properties",
+                "PGBUTTON.DBF", "fonts.DBF", "SA_Button", "###.#"
+            };
+            foreach (string token in required)
+            {
+                Assert.Contains(token, union);
+            }
+
             string repoDoc = ReadRepoGuide();
             Assert.Equal(repoDoc, content);
+
+            string pointer = ReadRepoPointer();
+            Assert.Contains("docs/agents/guides/index.md", pointer);
         }
 
-        private static string ReadRepoGuide()
+        private static string FindRepoFile(params string[] segments)
         {
             string directory = AppDomain.CurrentDomain.BaseDirectory;
             for (int depth = 0; depth < 12 && directory != null; depth++)
             {
-                string candidate = Path.Combine(directory, "docs", "agents", "hmi-design-guide.md");
+                string candidate = directory;
+                foreach (string segment in segments)
+                {
+                    candidate = Path.Combine(candidate, segment);
+                }
+
                 if (File.Exists(candidate))
                 {
                     return File.ReadAllText(candidate, Encoding.UTF8);
@@ -755,7 +782,18 @@ namespace CitechMcp.Tests
                 directory = parent != null ? parent.FullName : null;
             }
 
-            throw new Xunit.Sdk.XunitException("docs/agents/hmi-design-guide.md not found above test output directory.");
+            throw new Xunit.Sdk.XunitException(
+                "docs/agents/guides/index.md not found above test output directory.");
+        }
+
+        private static string ReadRepoGuide()
+        {
+            return FindRepoFile("docs", "agents", "guides", "index.md");
+        }
+
+        private static string ReadRepoPointer()
+        {
+            return FindRepoFile("docs", "agents", "hmi-design-guide.md");
         }
     }
 }
