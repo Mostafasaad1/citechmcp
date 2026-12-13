@@ -42,6 +42,10 @@ _Avoid_: Live lock, runtime block
 A timestamped copy of affected configuration tables, **Cicode Files**, **Graphics Pages**, or runtime configuration files stored outside the **Project** directory immediately before a write, restorable on rollback.
 _Avoid_: Undo file, shadow copy, temp backup
 
+**Guide Resource**:
+A built-in read-only MCP markdown resource (`citech://guides/*`) embedded in **CitechMCP** that delivers task-scoped SCADA engineering, visual design, or QA guidance alongside optional per-**Project** `hmi-guidelines.md` overrides.
+_Avoid_: Prompt doc, wiki page, help blob
+
 ### Project Engineering
 
 **Topology**:
@@ -153,6 +157,10 @@ _Avoid_: Transition, keyframe, effect
 **AN (Animation Number)**:
 The stable numeric identifier assigned by Graphics Builder to an object placed on a **Graphics Page**, used as the stateless handle for edits.
 _Avoid_: Object ID, selection handle, cursor
+
+**Layout Diagnostics**:
+Deterministic geometry checks returned by `inspect_graphics_page` from placed object bounds and **Graphics Page** dimensions—reporting canvas coverage, out-of-bounds or clipped objects, and unintended text overlaps without extra Graphics Builder calls.
+_Avoid_: Linter output, screenshot diff, QA score
 
 ### Runtime
 
