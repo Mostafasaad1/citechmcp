@@ -43,7 +43,8 @@ namespace CitechMcp.Core.Graphics
         private static readonly HashSet<string> OperationKinds =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                "place_genie", "place_symbol", "place_symbol_set", "place_primitive", "set_properties", "delete_objects"
+                "place_genie", "place_symbol", "place_symbol_set", "place_primitive", "set_properties", "delete_objects",
+                "arrange_objects", "group_objects", "ungroup_object", "set_page_properties"
             };
 
         private static readonly Dictionary<string, PrimitiveDefaults> PrimitiveKinds =
@@ -76,7 +77,10 @@ namespace CitechMcp.Core.Graphics
                 { "display_value_type", "display_type" },
                 { "touch_cicode", "expression" },
                 { "alarm_indicator", "expression" },
-                { "alarm_indicator_enabled", "bool" }
+                { "alarm_indicator_enabled", "bool" },
+                { "scale_x", "scale" },
+                { "scale_y", "scale" },
+                { "rotate_deg", "rotate_deg" }
             };
 
         private static readonly HashSet<string> DisplayValueTypes =
@@ -153,6 +157,9 @@ namespace CitechMcp.Core.Graphics
             public SliderAnimationSpec Slider;
             public MultiTouchSpec Touch;
             public AccessSpec Access;
+            public ArrangeObjectsSpec Arrange;
+            public AffineScaleProperties AffineScale;
+            public PagePropertiesSpec PageProperties;
 
             public GraphicsPageMutation ToDto()
             {
@@ -205,7 +212,10 @@ namespace CitechMcp.Core.Graphics
                     Rotation = Rotation,
                     Slider = Slider,
                     Touch = Touch,
-                    Access = Access
+                    Access = Access,
+                    Arrange = Arrange,
+                    AffineScale = AffineScale,
+                    PageProperties = PageProperties
                 };
                 return dto;
             }
@@ -391,6 +401,28 @@ namespace CitechMcp.Core.Graphics
                     data["refs"] = refsEnvelope;
                 }
 
+                // Ticket #54: bridge per-operation warnings (e.g. the
+                // LockObject one-way caveat) plus the service-detected lock
+                // warning surface as non-blocking envelope warnings.
+                var seenEnvelopeWarnings = new HashSet<string>(envelopeWarnings, StringComparer.Ordinal);
+                foreach (GraphicsMutationResult opResult in batchResult.Results)
+                {
+                    if (opResult.Warnings == null) continue;
+                    foreach (string warning in opResult.Warnings)
+                    {
+                        if (warning != null && seenEnvelopeWarnings.Add(warning)) envelopeWarnings.Add(warning);
+                    }
+                }
+
+                foreach (ParsedOperation parsed in operations)
+                {
+                    if (parsed.Arrange != null && parsed.Arrange.Lock == true
+                        && seenEnvelopeWarnings.Add(LayoutWarningMessages.LockObjectOneWay))
+                    {
+                        envelopeWarnings.Add(LayoutWarningMessages.LockObjectOneWay);
+                    }
+                }
+
                 return ToolResult.Success(data, envelopeWarnings);
             }
         }
@@ -475,7 +507,7 @@ namespace CitechMcp.Core.Graphics
                 if (!OperationKinds.Contains(kind))
                 {
                     issues.Add(OpIssue(i, "kind",
-                        "Unknown operation kind '" + kind + "'; allowed kinds are: place_genie, place_symbol, place_symbol_set, place_primitive, set_properties, delete_objects."));
+                        "Unknown operation kind '" + kind + "'; allowed kinds are: place_genie, place_symbol, place_symbol_set, place_primitive, set_properties, delete_objects, arrange_objects, group_objects, ungroup_object, set_page_properties."));
                     continue;
                 }
 
@@ -512,6 +544,18 @@ namespace CitechMcp.Core.Graphics
                         break;
                     case "delete_objects":
                         ParseDeleteObjects(parsed, raw, issues);
+                        break;
+                    case "arrange_objects":
+                        ParseArrangeObjects(parsed, raw, issues);
+                        break;
+                    case "group_objects":
+                        ParseGroupObjects(parsed, raw, issues);
+                        break;
+                    case "ungroup_object":
+                        ParseUngroupObject(parsed, raw, issues);
+                        break;
+                    case "set_page_properties":
+                        ParseSetPageProperties(parsed, raw, issues);
                         break;
                 }
             }
@@ -1180,6 +1224,32 @@ namespace CitechMcp.Core.Graphics
                     }
 
                     return true;
+
+                case "scale":
+                    double scaleValue;
+                    string scaleError;
+                    if (!AffineTransformMath.TryParseScaleValue(value, out scaleValue, out scaleError))
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['" + canonical + "'] " + scaleError));
+                        return false;
+                    }
+
+                    AssignAffineScaleValue(parsed, canonical, scaleValue);
+                    return true;
+
+                case "rotate_deg":
+                    double rotateValue;
+                    string rotateError;
+                    if (!AffineTransformMath.TryParseRotateValue(value, out rotateValue, out rotateError))
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['" + canonical + "'] " + rotateError));
+                        return false;
+                    }
+
+                    AssignAffineScaleValue(parsed, canonical, rotateValue);
+                    return true;
             }
 
             return false;
@@ -1316,6 +1386,24 @@ namespace CitechMcp.Core.Graphics
             return false;
         }
 
+        /// <summary>Record one validated affine value on the shared typed spec (ticket #54, ADR-0021 §8).</summary>
+        private static void AssignAffineScaleValue(ParsedOperation parsed, string canonical, double value)
+        {
+            if (parsed.AffineScale == null) parsed.AffineScale = new AffineScaleProperties();
+            if (string.Equals(canonical, "scale_x", StringComparison.OrdinalIgnoreCase))
+            {
+                parsed.AffineScale.ScaleX = value;
+            }
+            else if (string.Equals(canonical, "scale_y", StringComparison.OrdinalIgnoreCase))
+            {
+                parsed.AffineScale.ScaleY = value;
+            }
+            else if (string.Equals(canonical, "rotate_deg", StringComparison.OrdinalIgnoreCase))
+            {
+                parsed.AffineScale.RotateDeg = value;
+            }
+        }
+
         private static void AssignColorValue(ParsedOperation parsed, string canonical, GraphicsColorValue color)
         {
             if (string.Equals(canonical, "fill_color", StringComparison.OrdinalIgnoreCase))
@@ -1440,6 +1528,303 @@ namespace CitechMcp.Core.Graphics
             parsed.Properties["ans"] = parsed.TargetRefs
                 .Select(entry => entry is string ? (object)("$" + entry) : entry)
                 .ToList();
+        }
+
+        /// <summary>
+        /// Shared <c>ans</c> array parser for <c>arrange_objects</c> /
+        /// <c>group_objects</c> (ticket #54): numeric ANs and <c>$ref</c>
+        /// strings in caller order, distinct entries, with the same
+        /// malformed-$ref and duplicate messages as <c>delete_objects</c>.
+        /// </summary>
+        private static void ParseAnsArrayField(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, int minimumCount)
+        {
+            int i = parsed.Index;
+            object ansValue;
+            if (!TryGetCaseInsensitiveValue(raw, "ans", out ansValue) || ansValue == null)
+            {
+                issues.Add(OpIssue(i, "ans",
+                    "operations[" + i + "] requires an 'ans' array of AN handles" + (minimumCount > 1 ? " with at least " + minimumCount + " distinct entries." : ".")));
+                return;
+            }
+
+            if (ansValue is string || ansValue is IDictionary)
+            {
+                issues.Add(OpIssue(i, "ans", "operations[" + i + "].ans must be an array of integers."));
+                return;
+            }
+
+            IEnumerable enumerable = ansValue as IEnumerable;
+            if (enumerable == null)
+            {
+                issues.Add(OpIssue(i, "ans", "operations[" + i + "].ans must be an array of integers."));
+                return;
+            }
+
+            int issuesBefore = issues.Count;
+            var seen = new HashSet<int>();
+            var seenRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int position = 0;
+            foreach (object item in enumerable)
+            {
+                string text = item as string;
+                string trimmed = text != null ? text.Trim() : null;
+                if (trimmed != null && trimmed.StartsWith("$", StringComparison.Ordinal))
+                {
+                    string refName = trimmed.Substring(1);
+                    if (!IsValidRefName(refName))
+                    {
+                        issues.Add(OpIssue(i, "ans",
+                            "operations[" + i + "].ans[" + position + "] '" + text + "' is a malformed $ref target; expected '$' followed by a ref name matching ^[A-Za-z_][A-Za-z0-9_-]{0,63}$."));
+                    }
+                    else if (!seenRefs.Add(refName))
+                    {
+                        issues.Add(OpIssue(i, "ans",
+                            "operations[" + i + "].ans contains $ref '" + refName + "' more than once."));
+                    }
+                    else
+                    {
+                        parsed.TargetRefs.Add(refName);
+                    }
+
+                    position++;
+                    continue;
+                }
+
+                int an;
+                if (!TopologyToolArguments.TryToInt(item, out an) || an < 1 || an > MaxAnimationNumber)
+                {
+                    issues.Add(OpIssue(i, "ans",
+                        "operations[" + i + "].ans[" + position + "] must be an AN integer between 1 and " + MaxAnimationNumber + "."));
+                }
+                else if (!seen.Add(an))
+                {
+                    issues.Add(OpIssue(i, "ans",
+                        "operations[" + i + "].ans contains AN " + an + " more than once."));
+                }
+                else
+                {
+                    parsed.AnimationNumbers.Add(an);
+                    parsed.TargetRefs.Add(an);
+                }
+
+                position++;
+            }
+
+            if (parsed.TargetRefs.Count < minimumCount && issues.Count == issuesBefore)
+            {
+                issues.Add(OpIssue(i, "ans",
+                    minimumCount > 1
+                        ? "operations[" + i + "].ans requires at least " + minimumCount + " distinct entries."
+                        : "operations[" + i + "].ans must be a non-empty array."));
+            }
+        }
+
+        private static List<object> AnsWireMirror(ParsedOperation parsed)
+        {
+            return parsed.TargetRefs
+                .Select(entry => entry is string ? (object)("$" + entry) : entry)
+                .ToList();
+        }
+
+        /// <summary><c>arrange_objects</c> (ticket #54, ADR-0021 §7): an XOR ans plus at least one action.</summary>
+        private static void ParseArrangeObjects(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            int i = parsed.Index;
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "an", "ans", "z_order", "rotate_90", "mirror_horizontal", "mirror_vertical", "lock" });
+
+            object anValue, ansValue;
+            bool hasAn = TryGetCaseInsensitiveValue(raw, "an", out anValue) && anValue != null;
+            bool hasAns = TryGetCaseInsensitiveValue(raw, "ans", out ansValue) && ansValue != null;
+            if (hasAn && hasAns)
+            {
+                issues.Add(OpIssue(i, "ans",
+                    "operations[" + i + "] supplies both 'an' and 'ans'; they are mutually exclusive — pass either a single 'an' or an 'ans' array."));
+            }
+            else if (!hasAn && !hasAns)
+            {
+                issues.Add(OpIssue(i, "an",
+                    "operations[" + i + "] requires either an 'an' target or a non-empty 'ans' array."));
+            }
+            else if (hasAn)
+            {
+                ParseSingleTargetAn(parsed, raw, issues);
+            }
+            else
+            {
+                ParseAnsArrayField(parsed, raw, issues, 1);
+            }
+
+            var spec = new ArrangeObjectsSpec();
+            parsed.Arrange = spec;
+            bool anyAction = false;
+            object value;
+            if (TryGetCaseInsensitiveValue(raw, "z_order", out value))
+            {
+                anyAction = true;
+                string normalized;
+                string text = value as string;
+                if (text == null || !ArrangeObjectsSpec.TryNormalizeZOrder(text, out normalized))
+                {
+                    issues.Add(OpIssue(i, "z_order",
+                        "operations[" + i + "].z_order must be one of: front, back, forward, backward."));
+                }
+                else
+                {
+                    spec.ZOrder = normalized;
+                    parsed.Properties["z_order"] = normalized;
+                }
+            }
+
+            int intValue;
+            if (TryGetCaseInsensitiveValue(raw, "rotate_90", out value))
+            {
+                anyAction = true;
+                if (!TopologyToolArguments.TryToInt(value, out intValue) || intValue < 1 || intValue > 3)
+                {
+                    issues.Add(OpIssue(i, "rotate_90",
+                        "operations[" + i + "].rotate_90 must be an integer between 1 and 3 (90° clockwise per step)."));
+                }
+                else
+                {
+                    spec.Rotate90 = intValue;
+                    parsed.Properties["rotate_90"] = intValue;
+                }
+            }
+
+            bool boolValue;
+            if (TryGetCaseInsensitiveValue(raw, "mirror_horizontal", out value))
+            {
+                anyAction = true;
+                if (!TryToBoolValue(value, out boolValue))
+                {
+                    issues.Add(OpIssue(i, "mirror_horizontal",
+                        "operations[" + i + "].mirror_horizontal must be a boolean."));
+                }
+                else
+                {
+                    spec.MirrorHorizontal = boolValue;
+                    parsed.Properties["mirror_horizontal"] = boolValue;
+                }
+            }
+
+            if (TryGetCaseInsensitiveValue(raw, "mirror_vertical", out value))
+            {
+                anyAction = true;
+                if (!TryToBoolValue(value, out boolValue))
+                {
+                    issues.Add(OpIssue(i, "mirror_vertical",
+                        "operations[" + i + "].mirror_vertical must be a boolean."));
+                }
+                else
+                {
+                    spec.MirrorVertical = boolValue;
+                    parsed.Properties["mirror_vertical"] = boolValue;
+                }
+            }
+
+            if (TryGetCaseInsensitiveValue(raw, "lock", out value))
+            {
+                anyAction = true;
+                if (!TryToBoolValue(value, out boolValue))
+                {
+                    issues.Add(OpIssue(i, "lock",
+                        "operations[" + i + "].lock must be a boolean."));
+                }
+                else if (!boolValue)
+                {
+                    issues.Add(OpIssue(i, "lock",
+                        "operations[" + i + "]." + LayoutWarningMessages.LockFalseUnsupported));
+                }
+                else
+                {
+                    spec.Lock = true;
+                    parsed.Properties["lock"] = true;
+                }
+            }
+
+            if (!anyAction)
+            {
+                issues.Add(OpIssue(i, "z_order",
+                    "operations[" + i + "] requires at least one action field (z_order, rotate_90, mirror_horizontal, mirror_vertical, lock)."));
+            }
+
+            if (hasAn && !hasAns)
+            {
+                if (parsed.AnimationNumber.HasValue) parsed.Properties["an"] = parsed.AnimationNumber.Value;
+                else if (parsed.TargetRef != null) parsed.Properties["an"] = "$" + parsed.TargetRef;
+            }
+            else if (hasAns && !hasAn)
+            {
+                parsed.Properties["ans"] = AnsWireMirror(parsed);
+            }
+        }
+
+        /// <summary><c>group_objects</c> (ticket #54, ADR-0021 §7): 2+ distinct ans, optional ref + inline properties.</summary>
+        private static void ParseGroupObjects(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "ans", "ref", "properties" });
+            ParseAnsArrayField(parsed, raw, issues, 2);
+            ParseRefField(parsed, raw, issues);
+            ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
+            parsed.Properties["ans"] = AnsWireMirror(parsed);
+        }
+
+        /// <summary><c>ungroup_object</c> (ticket #54, ADR-0021 §7): single an target (int or $ref).</summary>
+        private static void ParseUngroupObject(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "an" });
+            ParseSingleTargetAn(parsed, raw, issues);
+            if (parsed.AnimationNumber.HasValue) parsed.Properties["an"] = parsed.AnimationNumber.Value;
+            else if (parsed.TargetRef != null) parsed.Properties["an"] = "$" + parsed.TargetRef;
+        }
+
+        /// <summary><c>set_page_properties</c> (ticket #54, ADR-0021 §9): merge-safe page fields via the shared parser.</summary>
+        private static void ParseSetPageProperties(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            int i = parsed.Index;
+            RejectUnknownKeys(parsed, raw, issues, new[]
+            {
+                "kind", "background_color", "width", "height", "titlebar", "resolution", "title",
+                "description", "area", "scan_time", "log_device", "previous_page", "next_page",
+                "cluster", "cluster_inherit", "page_events"
+            });
+
+            var layoutIssues = new List<LayoutValidationIssue>();
+            PagePropertiesSpec spec;
+            PagePropertiesParser.TryParse(raw, "operations[" + i + "]", out spec, layoutIssues);
+            foreach (LayoutValidationIssue issue in layoutIssues)
+            {
+                issues.Add(OpIssue(i, issue.Field, issue.Message));
+            }
+
+            parsed.PageProperties = spec;
+            if (spec == null) return;
+
+            if (spec.HasBackgroundColor) parsed.Properties["background_color"] = ColorWireValue(spec.BackgroundColor);
+            if (spec.Width.HasValue) parsed.Properties["width"] = spec.Width.Value;
+            if (spec.Height.HasValue) parsed.Properties["height"] = spec.Height.Value;
+            if (spec.Titlebar.HasValue) parsed.Properties["titlebar"] = spec.Titlebar.Value;
+            if (spec.Resolution.HasValue) parsed.Properties["resolution"] = spec.Resolution.Value;
+            if (spec.HasTitle) parsed.Properties["title"] = spec.Title;
+            if (spec.HasDescription) parsed.Properties["description"] = spec.Description;
+            if (spec.HasArea) parsed.Properties["area"] = spec.Area;
+            if (spec.HasScanTime) parsed.Properties["scan_time"] = spec.ScanTime;
+            if (spec.HasLogDevice) parsed.Properties["log_device"] = spec.LogDevice;
+            if (spec.HasPreviousPage) parsed.Properties["previous_page"] = spec.PreviousPage;
+            if (spec.HasNextPage) parsed.Properties["next_page"] = spec.NextPage;
+            if (spec.HasCluster) parsed.Properties["cluster"] = spec.Cluster;
+            if (spec.ClusterInherit.HasValue) parsed.Properties["cluster_inherit"] = spec.ClusterInherit.Value;
+            if (spec.PageEvents != null)
+            {
+                var events = new Dictionary<string, object>();
+                if (spec.PageEvents.HasOnEntry) events["on_entry"] = spec.PageEvents.OnEntry;
+                if (spec.PageEvents.HasOnExit) events["on_exit"] = spec.PageEvents.OnExit;
+                if (spec.PageEvents.HasWhileShown) events["while_shown"] = spec.PageEvents.WhileShown;
+                if (spec.PageEvents.HasOnShown) events["on_shown"] = spec.PageEvents.OnShown;
+                if (spec.PageEvents.HasOnActivate) events["on_activate"] = spec.PageEvents.OnActivate;
+                if (spec.PageEvents.HasOnDeactivate) events["on_deactivate"] = spec.PageEvents.OnDeactivate;
+                parsed.Properties["page_events"] = events;
+            }
         }
 
         // ------------------------------------------------------------------
@@ -1862,6 +2247,30 @@ namespace CitechMcp.Core.Graphics
                     }
 
                     ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                }
+                else if (string.Equals(parsed.Kind, "group_objects", StringComparison.Ordinal))
+                {
+                    // Ticket #54: group inline properties run the same
+                    // ADR-0004 scan as placement inline properties.
+                    if (parsed.HasInlineProperties)
+                    {
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                    }
+                }
+                else if (string.Equals(parsed.Kind, "set_page_properties", StringComparison.Ordinal))
+                {
+                    // Ticket #54: page_events Cicode expressions warn
+                    // non-blocking exactly like animation expressions.
+                    if (parsed.PageProperties != null && parsed.PageProperties.PageEvents != null)
+                    {
+                        PageEventsProperties events = parsed.PageProperties.PageEvents;
+                        ScanExpression(parsed.Index, "page_events.on_entry", events.OnEntry ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                        ScanExpression(parsed.Index, "page_events.on_exit", events.OnExit ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                        ScanExpression(parsed.Index, "page_events.while_shown", events.WhileShown ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                        ScanExpression(parsed.Index, "page_events.on_shown", events.OnShown ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                        ScanExpression(parsed.Index, "page_events.on_activate", events.OnActivate ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                        ScanExpression(parsed.Index, "page_events.on_deactivate", events.OnDeactivate ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                    }
                 }
             }
 

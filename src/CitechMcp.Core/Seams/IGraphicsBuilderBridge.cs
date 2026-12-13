@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using CitechMcp.Core.Graphics;
 
 namespace CitechMcp.Core.Seams
 {
@@ -165,6 +166,20 @@ namespace CitechMcp.Core.Seams
         /// with their frozen <c>builder_*</c> codes.
         /// </summary>
         void ReloadGraphicsPage(string projectName, string pageName);
+
+        /// <summary>
+        /// Read the named <b>Graphics Page</b>'s appearance, metadata, and
+        /// events for <c>inspect_graphics_page</c> (ticket #54, ADR-0021 §9):
+        /// attach-verify the named <b>Project</b>, open the page, then read
+        /// <c>PageAppearanceGetEx</c>, the <c>PageTitle</c>/<c>PageDescription</c>/
+        /// <c>PageArea</c>/<c>PageScanTime</c>/<c>PageLogDevice</c>/<c>PagePrevious</c>/
+        /// <c>PageNext</c>/<c>PageClusterName</c>/<c>PageClusterInherit</c> properties,
+        /// and <c>PageEventsGetEx</c>. Returns null when the read-back is
+        /// unavailable (non-RPC failure) so existing callers stay compact;
+        /// RPC session loss propagates. Attach/mismatch and modal failures
+        /// propagate with their frozen codes.
+        /// </summary>
+        PageAppearanceInfo ReadPageAppearance(string projectName, string pageName);
 
         /// <summary>The blocking modal dialog currently shown by Graphics Builder, or null when none is present.</summary>
         ModalDialogInfo DetectModalDialog();

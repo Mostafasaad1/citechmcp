@@ -181,6 +181,97 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Typed <c>access</c> block (ticket #47): general metadata plus conditional disable.</summary>
         public AccessSpec Access { get; set; }
+
+        /// <summary>Typed <c>arrange_objects</c> action block (ticket #54, ADR-0021 §7), when set via the service.</summary>
+        public ArrangeObjectsSpec Arrange { get; set; }
+
+        /// <summary>Typed anchor-preserving affine request (ticket #54, ADR-0021 §8) from <c>scale_x</c>/<c>scale_y</c>/<c>rotate_deg</c>.</summary>
+        public AffineScaleProperties AffineScale { get; set; }
+
+        /// <summary>Typed merge-safe <c>set_page_properties</c> spec (ticket #54, ADR-0021 §9).</summary>
+        public PagePropertiesSpec PageProperties { get; set; }
+
+        /// <summary>Alias of <see cref="Arrange"/>.</summary>
+        public ArrangeObjectsSpec ArrangeObjects
+        {
+            get { return Arrange; }
+            set { Arrange = value; }
+        }
+
+        /// <summary>Convenience alias delegating to <see cref="Arrange"/> (created on set).</summary>
+        public string ZOrder
+        {
+            get { return Arrange != null ? Arrange.ZOrder : null; }
+            set { EnsureArrange().ZOrder = value; }
+        }
+
+        /// <summary>Convenience alias delegating to <see cref="Arrange"/> (created on set).</summary>
+        public int? Rotate90
+        {
+            get { return Arrange != null ? Arrange.Rotate90 : (int?)null; }
+            set { EnsureArrange().Rotate90 = value; }
+        }
+
+        /// <summary>Convenience alias delegating to <see cref="Arrange"/> (created on set).</summary>
+        public bool? MirrorHorizontal
+        {
+            get { return Arrange != null ? Arrange.MirrorHorizontal : (bool?)null; }
+            set { EnsureArrange().MirrorHorizontal = value; }
+        }
+
+        /// <summary>Convenience alias delegating to <see cref="Arrange"/> (created on set).</summary>
+        public bool? MirrorVertical
+        {
+            get { return Arrange != null ? Arrange.MirrorVertical : (bool?)null; }
+            set { EnsureArrange().MirrorVertical = value; }
+        }
+
+        /// <summary>Convenience alias delegating to <see cref="Arrange"/> (created on set); COM LockObject is one-way (#54).</summary>
+        public bool? Lock
+        {
+            get { return Arrange != null ? Arrange.Lock : (bool?)null; }
+            set { EnsureArrange().Lock = value; }
+        }
+
+        /// <summary>Alias of <see cref="Lock"/> named after the COM member.</summary>
+        public bool? LockObject
+        {
+            get { return Lock; }
+            set { Lock = value; }
+        }
+
+        /// <summary>Convenience alias delegating to <see cref="AffineScale"/> (created on set).</summary>
+        public double? ScaleX
+        {
+            get { return AffineScale != null ? AffineScale.ScaleX : (double?)null; }
+            set { EnsureAffineScale().ScaleX = value; }
+        }
+
+        /// <summary>Convenience alias delegating to <see cref="AffineScale"/> (created on set).</summary>
+        public double? ScaleY
+        {
+            get { return AffineScale != null ? AffineScale.ScaleY : (double?)null; }
+            set { EnsureAffineScale().ScaleY = value; }
+        }
+
+        /// <summary>Convenience alias delegating to <see cref="AffineScale"/> (created on set).</summary>
+        public double? RotateDeg
+        {
+            get { return AffineScale != null ? AffineScale.RotateDeg : (double?)null; }
+            set { EnsureAffineScale().RotateDeg = value; }
+        }
+
+        private ArrangeObjectsSpec EnsureArrange()
+        {
+            if (Arrange == null) Arrange = new ArrangeObjectsSpec();
+            return Arrange;
+        }
+
+        private AffineScaleProperties EnsureAffineScale()
+        {
+            if (AffineScale == null) AffineScale = new AffineScaleProperties();
+            return AffineScale;
+        }
     }
 
     /// <summary>Outcome of one applied operation in a mutation batch.</summary>
@@ -189,6 +280,7 @@ namespace CitechMcp.Core.Seams
         public GraphicsMutationResult()
         {
             AnimationNumbers = new List<int>();
+            Warnings = new List<string>();
         }
 
         /// <summary>Zero-based index of the operation in the batch.</summary>
@@ -212,6 +304,13 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Object class/kind reported by Graphics Builder when known (for example a <b>Genie</b> placement).</summary>
         public string ObjectType { get; set; }
+
+        /// <summary>
+        /// Non-blocking per-operation warnings (ticket #54: the
+        /// <c>LockObject</c> one-way caveat of ADR-0021 §7). The mutation
+        /// service surfaces these in the tool result warnings.
+        /// </summary>
+        public IReadOnlyList<string> Warnings { get; set; }
     }
 
     /// <summary>Result of a fully applied, saved, and verified mutation batch.</summary>

@@ -1034,6 +1034,16 @@ namespace CitechMcp.Core.Graphics
             IReadOnlyList<GraphicsPageObject> objects =
                 bridge.EnumeratePageObjects(chain.Own.Name, identity.Name) ?? new List<GraphicsPageObject>();
 
+            // Ticket #54 (ADR-0021 §9): compact additive page_appearance
+            // when the bridge can read it; null (unavailable) omits the key
+            // so V1–V3.1 shapes stay byte-identical.
+            Dictionary<string, object> pageAppearance = null;
+            PageAppearanceInfo appearanceInfo = bridge.ReadPageAppearance(chain.Own.Name, identity.Name);
+            if (appearanceInfo != null)
+            {
+                pageAppearance = PageAppearanceWire.ToDictionary(appearanceInfo);
+            }
+
             var objectList = new List<object>();
             foreach (GraphicsPageObject obj in objects)
             {
@@ -1113,7 +1123,7 @@ namespace CitechMcp.Core.Graphics
                 objectList.Add(entry);
             }
 
-            Dictionary<string, object> data = new Dictionary<string, object>
+            var data = new Dictionary<string, object>
             {
                 { "project_name", chain.Own.Name },
                 { "page_name", identity.Name },
@@ -1121,6 +1131,11 @@ namespace CitechMcp.Core.Graphics
                 { "objects", objectList },
                 { "object_count", objectList.Count }
             };
+            if (pageAppearance != null)
+            {
+                data["page_appearance"] = pageAppearance;
+            }
+
             return ToolResult.Success(data, warnings);
         }
 

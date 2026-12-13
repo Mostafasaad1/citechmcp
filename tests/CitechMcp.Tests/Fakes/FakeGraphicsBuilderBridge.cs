@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using CitechMcp.Core.Graphics;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 
@@ -92,6 +93,12 @@ namespace CitechMcp.Tests.Fakes
 
         /// <summary>Optional side effect invoked inside a successful create; tests use it to simulate PageSaveAs replacing page files.</summary>
         public Action<CreatedGraphicsPageRequest> CreateGraphicsPageHook { get; set; }
+
+        /// <summary>Page appearance returned by <see cref="ReadPageAppearance"/> (ticket #54); null (default) = unavailable.</summary>
+        public PageAppearanceInfo PageAppearanceToReturn { get; set; }
+
+        /// <summary>When set, ReadPageAppearance throws this after logging the attempt.</summary>
+        public Exception ReadPageAppearanceFailure { get; set; }
 
         public byte[] PreviewBytes { get; set; }
 
@@ -271,6 +278,51 @@ namespace CitechMcp.Tests.Fakes
                     result.AnimationNumbers = ResolveDeleteTargets(mutation, resolvedRefs, i);
                     result.ObjectType = null;
                 }
+                else if (operation == "arrange_objects")
+                {
+                    result.AnimationNumbers = ResolveArrangeTargets(mutation, resolvedRefs, i);
+                    if (mutation != null && result.AnimationNumbers.Count > 0)
+                    {
+                        mutation.AnimationNumber = result.AnimationNumbers[0];
+                    }
+                    result.ObjectType = null;
+                    ArrangeObjectsSpec arrange = mutation != null ? mutation.Arrange : null;
+                    object lockValue;
+                    bool locked = (arrange != null && arrange.Lock == true)
+                        || (mutation != null && mutation.Properties != null
+                            && mutation.Properties.TryGetValue("lock", out lockValue)
+                            && lockValue is bool && (bool)lockValue);
+                    result.Warnings = locked
+                        ? new List<string> { LayoutWarningMessages.LockObjectOneWay }
+                        : new List<string>();
+                }
+                else if (operation == "group_objects")
+                {
+                    // Group targets resolve like delete targets, then the
+                    // new group takes the next fake AN and registers ref.
+                    ResolveDeleteTargets(mutation, resolvedRefs, i);
+                    int groupAn = NextAnimationNumber++;
+                    result.AnimationNumbers = new List<int> { groupAn };
+                    result.ObjectType = "Group";
+                    if (mutation != null && !string.IsNullOrEmpty(mutation.Ref))
+                    {
+                        resolvedRefs[mutation.Ref.Trim()] = groupAn;
+                    }
+                }
+                else if (operation == "ungroup_object")
+                {
+                    int target = mutation != null && !string.IsNullOrEmpty(mutation.TargetRef)
+                        ? ResolveRefForFake(mutation.TargetRef, resolvedRefs, i)
+                        : (mutation != null && mutation.AnimationNumber.HasValue ? mutation.AnimationNumber.Value : 0);
+                    if (mutation != null) mutation.AnimationNumber = target;
+                    result.AnimationNumbers = new List<int> { target };
+                    result.ObjectType = "Group";
+                }
+                else if (operation == "set_page_properties")
+                {
+                    result.AnimationNumbers = new List<int>();
+                    result.ObjectType = null;
+                }
                 else if (operation == "set_properties")
                 {
                     int target = ResolveSetTarget(mutation, resolvedRefs, i);
@@ -385,6 +437,44 @@ namespace CitechMcp.Tests.Fakes
             if (mutation.TargetAnimationNumbers != null)
             {
                 targets.AddRange(mutation.TargetAnimationNumbers);
+            }
+
+            return targets;
+        }
+
+        private static List<int> ResolveArrangeTargets(
+            GraphicsPageMutation mutation, Dictionary<string, int> resolvedRefs, int operationIndex)
+        {
+            var targets = ResolveDeleteTargets(mutation, resolvedRefs, operationIndex);
+            if (targets.Count > 0) return targets;
+            if (mutation == null) return targets;
+            if (!string.IsNullOrEmpty(mutation.TargetRef))
+            {
+                targets.Add(ResolveRefForFake(mutation.TargetRef, resolvedRefs, operationIndex));
+                return targets;
+            }
+
+            if (mutation.AnimationNumber.HasValue)
+            {
+                targets.Add(mutation.AnimationNumber.Value);
+                return targets;
+            }
+
+            if (mutation.Properties != null)
+            {
+                object anValue;
+                if (mutation.Properties.TryGetValue("an", out anValue) && anValue != null)
+                {
+                    string refName = anValue as string;
+                    if (refName != null && refName.StartsWith("$", StringComparison.Ordinal))
+                    {
+                        targets.Add(ResolveRefForFake(refName, resolvedRefs, operationIndex));
+                    }
+                    else
+                    {
+                        targets.Add(Convert.ToInt32(anValue, System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                }
             }
 
             return targets;
@@ -655,6 +745,24 @@ namespace CitechMcp.Tests.Fakes
                     { "expected_project", projectName },
                     { "actual_project", OpenProjectOverride }
                 });
+        }
+
+        public int ReadPageAppearanceCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "ReadPageAppearance").Count; }
+        }
+
+        public PageAppearanceInfo ReadPageAppearance(string projectName, string pageName)
+        {
+            CallLog.Add("ReadPageAppearance");
+            ThrowIfModalDialog();
+            ThrowIfProjectMismatch(projectName);
+            if (ReadPageAppearanceFailure != null)
+            {
+                throw ReadPageAppearanceFailure;
+            }
+
+            return PageAppearanceToReturn;
         }
 
         public ModalDialogInfo DetectModalDialog()
