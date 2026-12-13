@@ -18,8 +18,8 @@ Single-context repo (most repos):
 /
 ├── GLOSSARY.md
 ├── docs/
-│   ├── adr/            (0001–0020)
-│   └── specs/          (0001-citechmcp-v1.md, 0002-citechmcp-v2.md, 0003-citechmcp-v3.md, 0004-citechmcp-v3-1-animation.md)
+│   ├── adr/            (0001–0021)
+│   └── specs/          (0001-citechmcp-v1.md, 0002-citechmcp-v2.md, 0003-citechmcp-v3.md, 0004-citechmcp-v3-1-animation.md, 0005-citechmcp-v3-2-graphics-design.md)
 └── src/                (planned: CitechMcp.Core / CitechMcp.Server)
 ```
 

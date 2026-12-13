@@ -138,6 +138,14 @@ _Avoid_: Sprite sheet, state icon, multi-symbol
 A basic native graphic object placed directly on a **Graphics Page**, belonging to no library file.
 _Avoid_: Shape, drawing object
 
+**Group**:
+A composite object on a **Graphics Page** formed by combining multiple selected objects under a single **AN (Animation Number)** so they move, layer, and transform together.
+_Avoid_: Container, frame, cluster
+
+**Trend Object**:
+A live scrolling chart widget placed on a **Graphics Page** that plots up to eight **Trend Tags** or Cicode expressions as coloured pens at **Runtime** (distinct from a **Trend Tag** configuration record).
+_Avoid_: Graph widget, historian chart, line plot
+
 **Animation**:
 A **Runtime**-evaluated dynamic binding on a **Graphics Page** object—such as fill colour, flashing, fill level, state text, movement, scaling, rotation, slider control, or visibility—driven by **Variable Tags** or Cicode expressions.
 _Avoid_: Transition, keyframe, effect
