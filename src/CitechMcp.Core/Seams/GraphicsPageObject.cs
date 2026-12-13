@@ -100,6 +100,33 @@ namespace CitechMcp.Core.Seams
         /// <summary><c>PropertiesAccessGeneralGet</c> read-back; non-<b>Genie</b> objects only.</summary>
         public AccessGeneralProperties AccessGeneral { get; set; }
 
+        /// <summary><c>PropertiesTransformationGet</c> read-back for actions 0/1 (ticket #47); null when neither axis has a non-empty expression.</summary>
+        public MovementAnimationSpec Movement { get; set; }
+
+        /// <summary><c>PropertiesTransformationGet</c> read-back for actions 3/4 (ticket #47); null when neither axis has a non-empty expression.</summary>
+        public ScalingAnimationSpec Scaling { get; set; }
+
+        /// <summary><c>PropertiesTransformationGet</c> read-back for action 2 (ticket #47); null when its expression is empty.</summary>
+        public TransformationAxisSpec Rotation { get; set; }
+
+        /// <summary><c>PropertiesTransformationGet</c> read-back for actions 5/6/7 (ticket #47); null when no axis has a non-empty expression.</summary>
+        public SliderAnimationSpec Slider { get; set; }
+
+        /// <summary>
+        /// Multi-action <c>PropertiesInputTouchGet</c> read-back (actions
+        /// Up=0/Down=1/Repeat=2, ticket #47); null when no action has a
+        /// non-empty expression. <see cref="Touch"/> keeps the legacy
+        /// single-action (Down) read-back shape.
+        /// </summary>
+        public MultiTouchSpec TouchActions { get; set; }
+
+        /// <summary>
+        /// <c>PropertiesAccessGeneralGetEx</c> + <c>PropertiesAccessDisableGet</c>
+        /// read-back (ticket #47); null when all general fields are
+        /// default-empty and no disable expression is set.
+        /// </summary>
+        public AccessSpec Access { get; set; }
+
         // Placed-library identity, read only on Genie-class objects
         // (LibraryObjectName, ADR 0015 Lane C).
 

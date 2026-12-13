@@ -161,6 +161,16 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberPropertiesButtonGetEx = "PropertiesButtonGetEx";
         private const string MemberPropertiesInputTouchGet = "PropertiesInputTouchGet";
         private const string MemberPropertiesAccessGeneralGet = "PropertiesAccessGeneralGet";
+        // Ticket #47 animation lane (ADR-0020 §1/§5 locked shapes).
+        // PropertiesTransCentreOffsetExpressPut is deliberately never
+        // invoked: centres are authored only via TransformationPut.
+        private const string MemberPropertiesTransformationPut = "PropertiesTransformationPut";
+        private const string MemberPropertiesTransformationGet = "PropertiesTransformationGet";
+        private const string MemberPropertiesAccessGeneralPut = "PropertiesAccessGeneralPut";
+        private const string MemberPropertiesAccessGeneralPutEx = "PropertiesAccessGeneralPutEx";
+        private const string MemberPropertiesAccessGeneralGetEx = "PropertiesAccessGeneralGetEx";
+        private const string MemberPropertiesAccessDisablePut = "PropertiesAccessDisablePut";
+        private const string MemberPropertiesAccessDisableGet = "PropertiesAccessDisableGet";
         private const string MemberLibraryObjectName = "LibraryObjectName";
 
         /// <summary>RPC_S_CALL_FAILED: Builder session lost mid-read (ADR 0015 Lane C crash hazard).</summary>
@@ -538,8 +548,10 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 obj.Visibility = TryReadPropertyStringOnSta(MemberPropertyVisibility, obj);
                 obj.AlarmIndicator = TryReadAlarmIndicatorOnSta(obj);
-                obj.Touch = TryReadTouchOnSta(obj);
+                PopulateTouchOnSta(obj);
                 obj.AccessGeneral = TryReadAccessGeneralOnSta(obj);
+                PopulateTransformationsOnSta(obj);
+                obj.Access = TryReadAccessOnSta(obj);
             }
 
             if (isText)
@@ -673,28 +685,228 @@ namespace CitechMcp.Server.GraphicsBuilder
             return anyRead ? button : null;
         }
 
-        private TouchProperties TryReadTouchOnSta(GraphicsPageObject obj)
+        /// <summary>
+        /// Multi-action touch read-back (ticket #47): probe Up=0, Down=1,
+        /// Repeat=2 failing-safe per action (RPC loss still aborts). The
+        /// legacy <see cref="GraphicsPageObject.Touch"/> keeps the exact
+        /// V1–V3 Down-action shape; <see cref="GraphicsPageObject.TouchActions"/>
+        /// is set only when at least one action has a non-empty expression.
+        /// <c>nRepeatRate</c> always reads back 0 in Citect (ADR-0020 §1)
+        /// and is carried verbatim here; inspect mapping omits 0.
+        /// </summary>
+        private void PopulateTouchOnSta(GraphicsPageObject obj)
         {
-            ComInvocationResult result;
+            TouchProperties downRead = null;
+            var actions = new MultiTouchSpec();
+            foreach (short action in new short[] { TouchActions.Up, TouchActions.Down, TouchActions.Repeat })
+            {
+                ComInvocationResult result;
+                try
+                {
+                    result = InvokeOnSta(
+                        MemberPropertiesInputTouchGet,
+                        action, ComOut.Str(), ComOut.Str(), ComOut.Int16());
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                    continue;
+                }
+
+                var read = new TouchProperties
+                {
+                    Action = action,
+                    Expression = ToStringOrNull(result.Out(1)),
+                    LogMessage = ToStringOrNull(result.Out(2)),
+                    RepeatRate = ToInt32OrNull(result.Out(3))
+                };
+                if (action == TouchActions.Down)
+                {
+                    downRead = read;
+                }
+
+                if (!string.IsNullOrEmpty(read.Expression))
+                {
+                    var spec = new TouchActionSpec
+                    {
+                        Expression = read.Expression,
+                        LogMessage = read.LogMessage,
+                        RepeatRate = read.RepeatRate
+                    };
+                    if (action == TouchActions.Up) actions.Up = spec;
+                    else if (action == TouchActions.Down) actions.Down = spec;
+                    else actions.Repeat = spec;
+                }
+            }
+
+            obj.Touch = downRead;
+            obj.TouchActions = actions.HasAnyExpression ? actions : null;
+        }
+
+        /// <summary>
+        /// Transformation/slider read-back (ticket #47): probe actions
+        /// 0..7 failing-safe per action; an axis is surfaced only when its
+        /// expression is non-empty (empty expression is the disable signal,
+        /// ADR-0020 §5), keeping un-animated objects compact. Centre values
+        /// are only meaningful on scaling/rotation/slider-rotational axes
+        /// (ADR-0020 §1 storage quirks), so they are read there only.
+        /// </summary>
+        private void PopulateTransformationsOnSta(GraphicsPageObject obj)
+        {
+            var movement = new MovementAnimationSpec();
+            var scaling = new ScalingAnimationSpec();
+            var slider = new SliderAnimationSpec();
+            TransformationAxisSpec rotation = null;
+
+            for (short action = 0; action <= 7; action++)
+            {
+                ComInvocationResult result;
+                try
+                {
+                    result = InvokeOnSta(
+                        MemberPropertiesTransformationGet,
+                        action, ComOut.Str(), ComOut.Bool(), ComOut.Double(), ComOut.Double(),
+                        ComOut.Int16(), ComOut.Int16(), ComOut.Bool(), ComOut.Int16(), ComOut.Int16());
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                    continue;
+                }
+
+                string expression = ToStringOrNull(result.Out(1));
+                if (string.IsNullOrEmpty(expression))
+                {
+                    continue;
+                }
+
+                bool isSlider = action >= TransformationActions.SliderHorizontal;
+                bool centreCapable = action == TransformationActions.MovementRotational
+                    || action == TransformationActions.ScalingHorizontal
+                    || action == TransformationActions.ScalingVertical
+                    || action == TransformationActions.SliderRotational;
+                var axis = new TransformationAxisSpec
+                {
+                    Expression = expression,
+                    RangeMin = ToDoubleOrNull(result.Out(3)),
+                    RangeMax = ToDoubleOrNull(result.Out(4)),
+                    OffsetMin = ToInt32OrNull(result.Out(5)),
+                    OffsetMax = ToInt32OrNull(result.Out(6))
+                };
+                bool? rangeOrUpdate = ToBooleanOrNull(result.Out(2));
+                if (isSlider) axis.ContinuousUpdate = rangeOrUpdate;
+                else axis.RangeEnabled = rangeOrUpdate;
+                if (centreCapable)
+                {
+                    axis.CustomCentre = ToBooleanOrNull(result.Out(7));
+                    axis.CentreOffsetRight = ToInt32OrNull(result.Out(8));
+                    axis.CentreOffsetDown = ToInt32OrNull(result.Out(9));
+                }
+
+                switch (action)
+                {
+                    case TransformationActions.MovementHorizontal: movement.Horizontal = axis; break;
+                    case TransformationActions.MovementVertical: movement.Vertical = axis; break;
+                    case TransformationActions.MovementRotational: rotation = axis; break;
+                    case TransformationActions.ScalingHorizontal: scaling.Horizontal = axis; break;
+                    case TransformationActions.ScalingVertical: scaling.Vertical = axis; break;
+                    case TransformationActions.SliderHorizontal: slider.Horizontal = axis; break;
+                    case TransformationActions.SliderVertical: slider.Vertical = axis; break;
+                    default: slider.Rotational = axis; break;
+                }
+            }
+
+            if (movement.Horizontal != null || movement.Vertical != null) obj.Movement = movement;
+            if (scaling.Horizontal != null || scaling.Vertical != null) obj.Scaling = scaling;
+            if (rotation != null) obj.Rotation = rotation;
+            if (slider.Horizontal != null || slider.Vertical != null || slider.Rotational != null) obj.Slider = slider;
+        }
+
+        /// <summary>
+        /// Access read-back (ticket #47) via the Ex general getter (six
+        /// BSTR outs) plus <c>PropertiesAccessDisableGet</c>, failing-safe
+        /// per lane. Returns null when every general field is empty
+        /// (area/privilege <c>""</c>/<c>"0"</c> count as default-empty) and
+        /// the disable expression is empty with insufficient-privilege off.
+        /// </summary>
+        private AccessSpec TryReadAccessOnSta(GraphicsPageObject obj)
+        {
+            var access = new AccessSpec();
+            bool anyGeneralRead = false;
             try
             {
-                result = InvokeOnSta(
-                    MemberPropertiesInputTouchGet,
-                    TouchActionDown, ComOut.Str(), ComOut.Str(), ComOut.Int16());
+                ComInvocationResult result = InvokeOnSta(
+                    MemberPropertiesAccessGeneralGetEx,
+                    ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str());
+                access.Name = ToStringOrNull(result.Out(0));
+                access.Description = ToStringOrNull(result.Out(1));
+                access.Tooltip = ToStringOrNull(result.Out(2));
+                access.Area = ToStringOrNull(result.Out(3));
+                access.Privilege = ToStringOrNull(result.Out(4));
+                access.LogDevice = ToStringOrNull(result.Out(5));
+                anyGeneralRead = true;
             }
             catch (ComInvocationException ex)
             {
                 if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
-                return null;
             }
 
-            return new TouchProperties
+            bool anyDisableRead = false;
+            try
             {
-                Action = TouchActionDown,
-                Expression = ToStringOrNull(result.Out(1)),
-                LogMessage = ToStringOrNull(result.Out(2)),
-                RepeatRate = ToInt32OrNull(result.Out(3))
-            };
+                ComInvocationResult result = InvokeOnSta(
+                    MemberPropertiesAccessDisableGet,
+                    ComOut.Str(), ComOut.Bool(), ComOut.Int16());
+                int? styleCode = ToInt32OrNull(result.Out(2));
+                access.Disable = new AccessDisableSpec
+                {
+                    Expression = ToStringOrNull(result.Out(0)),
+                    InsufficientPrivilege = ToBooleanOrNull(result.Out(1)),
+                    Style = styleCode.HasValue ? AccessDisableStyles.StyleName(styleCode.Value) : null
+                };
+                anyDisableRead = true;
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+            }
+
+            if (!anyGeneralRead && !anyDisableRead) return null;
+            if (IsAccessEmpty(access)) return null;
+            return access;
+        }
+
+        private static bool IsAccessEmpty(AccessSpec access)
+        {
+            if (access == null) return true;
+            bool generalEmpty = string.IsNullOrEmpty(access.Name)
+                && string.IsNullOrEmpty(access.Description)
+                && string.IsNullOrEmpty(access.Tooltip)
+                && IsDefaultEmptyAreaPrivilege(access.Area)
+                && IsDefaultEmptyAreaPrivilege(access.Privilege)
+                && string.IsNullOrEmpty(access.LogDevice);
+            bool disableEmpty = access.Disable == null
+                || (string.IsNullOrEmpty(access.Disable.Expression)
+                    && access.Disable.InsufficientPrivilege != true);
+            return generalEmpty && disableEmpty;
+        }
+
+        private static bool IsDefaultEmptyAreaPrivilege(string value)
+        {
+            return string.IsNullOrEmpty(value) || string.Equals(value.Trim(), "0", StringComparison.Ordinal);
+        }
+
+        private static double? ToDoubleOrNull(object value)
+        {
+            if (value == null) return null;
+            try
+            {
+                return Convert.ToDouble(value, CultureInfo.InvariantCulture);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         private AccessGeneralProperties TryReadAccessGeneralOnSta(GraphicsPageObject obj)
@@ -1804,12 +2016,13 @@ namespace CitechMcp.Server.GraphicsBuilder
             ApplyStaticColorOnSta(mutation, "text_color", mutation.TextColorValue,
                 MemberAttributeTextColour, MemberAttributeTextOnColourEx, MemberAttributeTextOffColourEx, isFill: false);
 
-            // Explicit-null animation clears (ticket #44 foundation):
-            // mutation.ClearedProperties distinguishes "clear this
-            // animation" from "omitted, preserve". The per-category COM
-            // clear sequences land with the #45-#47 animation slices;
-            // until then cleared keys carry no bag value and no COM call
-            // is made for them here.
+            // Ticket #47 transformations/slider/touch/access lane
+            // (including its explicit-null clears). Returns true when a
+            // structured touch binding (or touch clear) was applied, in
+            // which case the legacy touch_cicode shorthand below is
+            // superseded (service mutual exclusion keeps both from ever
+            // arriving together through mutate_graphics_page).
+            bool touchHandled = ApplyTransformTouchAccessOnSta(mutation);
 
             if (properties.TryGetValue("visibility", out value) && value != null)
             {
@@ -1842,7 +2055,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 }
             }
 
-            if (properties.TryGetValue("touch_cicode", out value) && value != null)
+            if (!touchHandled && properties.TryGetValue("touch_cicode", out value) && value != null)
             {
                 InvokeOnSta(
                     MemberPropertiesInputTouchPut,
@@ -1862,6 +2075,297 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 PropertyPutOnSta(MemberAlarmIndicatorSetEnabled, Convert.ToBoolean(value, CultureInfo.InvariantCulture));
             }
+        }
+
+        /// <summary>
+        /// Ticket #47 lane: transformations (movement/scaling/rotation),
+        /// interactive sliders, multi-action touch, and access metadata,
+        /// including the Spike-locked explicit-null clear sequences
+        /// (ADR-0020 §5). Typed DTO fields win; direct-bag callers are
+        /// parsed through the same Core parser. Returns true when a
+        /// structured touch binding or touch clear was applied.
+        /// </summary>
+        private bool ApplyTransformTouchAccessOnSta(GraphicsPageMutation mutation)
+        {
+            IReadOnlyDictionary<string, object> properties =
+                mutation.Properties ?? new Dictionary<string, object>();
+            IReadOnlyCollection<string> cleared = mutation.ClearedProperties ?? new HashSet<string>();
+
+            MovementAnimationSpec movement = mutation.Movement
+                ?? ResolveBagSpec<MovementAnimationSpec>(properties, "movement", TransformTouchAccessParser.TryParseMovement);
+            ScalingAnimationSpec scaling = mutation.Scaling
+                ?? ResolveBagSpec<ScalingAnimationSpec>(properties, "scaling", TransformTouchAccessParser.TryParseScaling);
+            TransformationAxisSpec rotation = mutation.Rotation
+                ?? ResolveBagSpec<TransformationAxisSpec>(properties, "rotation", TransformTouchAccessParser.TryParseRotation);
+            SliderAnimationSpec slider = mutation.Slider
+                ?? ResolveBagSpec<SliderAnimationSpec>(properties, "slider", TransformTouchAccessParser.TryParseSlider);
+            MultiTouchSpec touch = mutation.Touch
+                ?? ResolveBagSpec<MultiTouchSpec>(properties, "touch", TransformTouchAccessParser.TryParseTouch);
+            AccessSpec access = mutation.Access
+                ?? ResolveBagSpec<AccessSpec>(properties, "access", TransformTouchAccessParser.TryParseAccess);
+
+            bool anySpec = movement != null || scaling != null || rotation != null
+                || slider != null || touch != null || access != null;
+            bool anyClear = ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryMovement)
+                || ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryScaling)
+                || ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryRotation)
+                || ContainsClear(cleared, GraphicsAnimationCompatibility.CategorySlider)
+                || ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryTouch)
+                || ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryAccess);
+            if (!anySpec && !anyClear)
+            {
+                return false;
+            }
+
+            // Spike-verified compatibility matrix (ADR-0020 §4): the #47
+            // categories are accepted on every probed class, but the
+            // fail-fast guard still runs per category against the live
+            // object class so future matrix narrowing stays atomic.
+            int an = mutation.AnimationNumber ?? BagInt(properties, "an", 0);
+            string objectClass = SafeReadClassOnSta();
+            if (movement != null || ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryMovement))
+            {
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(an, objectClass, GraphicsAnimationCompatibility.CategoryMovement);
+            }
+
+            if (scaling != null || ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryScaling))
+            {
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(an, objectClass, GraphicsAnimationCompatibility.CategoryScaling);
+            }
+
+            if (rotation != null || ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryRotation))
+            {
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(an, objectClass, GraphicsAnimationCompatibility.CategoryRotation);
+            }
+
+            if (slider != null || ContainsClear(cleared, GraphicsAnimationCompatibility.CategorySlider))
+            {
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(an, objectClass, GraphicsAnimationCompatibility.CategorySlider);
+            }
+
+            if (touch != null || ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryTouch))
+            {
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(an, objectClass, GraphicsAnimationCompatibility.CategoryTouch);
+            }
+
+            if (access != null || ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryAccess))
+            {
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(an, objectClass, GraphicsAnimationCompatibility.CategoryAccess);
+            }
+
+            // Transformations & sliders (centres only via the Put centre
+            // parameters — never PropertiesTransCentreOffsetExpressPut).
+            if (ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryMovement))
+            {
+                ClearTransformationOnSta(TransformationActions.MovementHorizontal);
+                ClearTransformationOnSta(TransformationActions.MovementVertical);
+            }
+            else if (movement != null)
+            {
+                ApplyAxisOrClearOnSta(TransformationActions.MovementHorizontal, movement.Horizontal, movement.HorizontalCleared);
+                ApplyAxisOrClearOnSta(TransformationActions.MovementVertical, movement.Vertical, movement.VerticalCleared);
+            }
+
+            if (ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryScaling))
+            {
+                ClearTransformationOnSta(TransformationActions.ScalingHorizontal);
+                ClearTransformationOnSta(TransformationActions.ScalingVertical);
+            }
+            else if (scaling != null)
+            {
+                ApplyAxisOrClearOnSta(TransformationActions.ScalingHorizontal, scaling.Horizontal, scaling.HorizontalCleared);
+                ApplyAxisOrClearOnSta(TransformationActions.ScalingVertical, scaling.Vertical, scaling.VerticalCleared);
+            }
+
+            if (ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryRotation))
+            {
+                ClearTransformationOnSta(TransformationActions.MovementRotational);
+            }
+            else if (rotation != null)
+            {
+                ApplyTransformationOnSta(TransformationActions.MovementRotational, rotation);
+            }
+
+            if (ContainsClear(cleared, GraphicsAnimationCompatibility.CategorySlider))
+            {
+                ClearTransformationOnSta(TransformationActions.SliderHorizontal);
+                ClearTransformationOnSta(TransformationActions.SliderVertical);
+                ClearTransformationOnSta(TransformationActions.SliderRotational);
+            }
+            else if (slider != null)
+            {
+                ApplyAxisOrClearOnSta(TransformationActions.SliderHorizontal, slider.Horizontal, slider.HorizontalCleared);
+                ApplyAxisOrClearOnSta(TransformationActions.SliderVertical, slider.Vertical, slider.VerticalCleared);
+                ApplyAxisOrClearOnSta(TransformationActions.SliderRotational, slider.Rotational, slider.RotationalCleared);
+            }
+
+            // Multi-action touch.
+            bool touchHandled = false;
+            if (ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryTouch))
+            {
+                ClearTouchOnSta(TouchActions.Up);
+                ClearTouchOnSta(TouchActions.Down);
+                ClearTouchOnSta(TouchActions.Repeat);
+                touchHandled = true;
+            }
+            else if (touch != null)
+            {
+                ApplyTouchActionOrClearOnSta(TouchActions.Down, touch.Down, touch.DownCleared);
+                ApplyTouchActionOrClearOnSta(TouchActions.Up, touch.Up, touch.UpCleared);
+                ApplyTouchActionOrClearOnSta(TouchActions.Repeat, touch.Repeat, touch.RepeatCleared);
+                touchHandled = true;
+            }
+
+            // Access metadata + conditional disable.
+            if (ContainsClear(cleared, GraphicsAnimationCompatibility.CategoryAccess))
+            {
+                InvokeOnSta(MemberPropertiesAccessGeneralPut, string.Empty, string.Empty, string.Empty, (short)0, (short)0, string.Empty);
+                InvokeOnSta(MemberPropertiesAccessDisablePut, string.Empty, false, (short)0);
+            }
+            else if (access != null)
+            {
+                if (access.HasGeneralFields)
+                {
+                    InvokeOnSta(
+                        MemberPropertiesAccessGeneralPutEx,
+                        access.Name ?? string.Empty,
+                        access.Description ?? string.Empty,
+                        access.Tooltip ?? string.Empty,
+                        access.Area ?? string.Empty,
+                        access.Privilege ?? string.Empty,
+                        access.LogDevice ?? string.Empty);
+                }
+
+                if (access.HasDisable)
+                {
+                    if (access.DisableCleared || access.Disable == null)
+                    {
+                        InvokeOnSta(MemberPropertiesAccessDisablePut, string.Empty, false, (short)0);
+                    }
+                    else
+                    {
+                        InvokeOnSta(
+                            MemberPropertiesAccessDisablePut,
+                            access.Disable.Expression ?? string.Empty,
+                            access.Disable.InsufficientPrivilege ?? false,
+                            (short)AccessDisableStyles.CodeForStyle(access.Disable.Style));
+                    }
+                }
+            }
+
+            return touchHandled;
+        }
+
+        private delegate bool TransformTouchAccessTryParse<T>(object value, out T spec, out string error);
+
+        private T ResolveBagSpec<T>(IReadOnlyDictionary<string, object> properties, string key, TransformTouchAccessTryParse<T> parser)
+        {
+            object value;
+            if (properties == null || !properties.TryGetValue(key, out value) || value == null)
+            {
+                return default(T);
+            }
+
+            T spec;
+            string error;
+            if (!parser(value, out spec, out error))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Animation property '" + key + "' failed validation: " + error,
+                    new Dictionary<string, object>
+                    {
+                        { "property", key },
+                        { "reason", "invalid_animation_property" }
+                    });
+            }
+
+            return spec;
+        }
+
+        private static bool ContainsClear(IReadOnlyCollection<string> cleared, string category)
+        {
+            if (cleared == null) return false;
+            foreach (string key in cleared)
+            {
+                if (string.Equals(key, category, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+
+            return false;
+        }
+
+        private void ApplyAxisOrClearOnSta(int action, TransformationAxisSpec axis, bool cleared)
+        {
+            if (axis != null)
+            {
+                ApplyTransformationOnSta(action, axis);
+            }
+            else if (cleared)
+            {
+                ClearTransformationOnSta(action);
+            }
+        }
+
+        private void ApplyTransformationOnSta(int action, TransformationAxisSpec axis)
+        {
+            InvokeOnSta(
+                MemberPropertiesTransformationPut,
+                (short)action,
+                axis.Expression ?? string.Empty,
+                axis.EffectiveRangeOrUpdate,
+                axis.RangeMin ?? 0.0,
+                axis.RangeMax ?? 0.0,
+                (short)(axis.OffsetMin ?? 0),
+                (short)(axis.OffsetMax ?? 0),
+                axis.CustomCentre ?? false,
+                (short)(axis.CentreOffsetRight ?? 0),
+                (short)(axis.CentreOffsetDown ?? 0));
+        }
+
+        private void ClearTransformationOnSta(int action)
+        {
+            // Spike-locked clear (ADR-0020 §5): empty expression is the
+            // disable signal; flag read-back quirks on cleared actions
+            // are ignored by inspect gating.
+            InvokeOnSta(
+                MemberPropertiesTransformationPut,
+                (short)action,
+                string.Empty,
+                false,
+                0.0,
+                0.0,
+                (short)0,
+                (short)0,
+                false,
+                (short)0,
+                (short)0);
+        }
+
+        private void ApplyTouchActionOrClearOnSta(int action, TouchActionSpec spec, bool cleared)
+        {
+            if (spec != null)
+            {
+                InvokeOnSta(
+                    MemberPropertiesInputTouchPut,
+                    (short)action,
+                    spec.Expression ?? string.Empty,
+                    spec.LogMessage ?? string.Empty,
+                    (short)spec.EffectiveRepeatRate);
+            }
+            else if (cleared)
+            {
+                ClearTouchOnSta(action);
+            }
+        }
+
+        private void ClearTouchOnSta(int action)
+        {
+            InvokeOnSta(
+                MemberPropertiesInputTouchPut,
+                (short)action,
+                string.Empty,
+                string.Empty,
+                TouchRepeatRateForDown);
         }
 
         /// <summary>

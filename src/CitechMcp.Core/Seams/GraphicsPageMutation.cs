@@ -88,6 +88,24 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Typed static text colour (legacy palette or TrueColor), when set via the service.</summary>
         public GraphicsColorValue TextColorValue { get; set; }
+
+        /// <summary>Typed <c>movement</c> block (ticket #47; actions 0/1), when set via the service.</summary>
+        public MovementAnimationSpec Movement { get; set; }
+
+        /// <summary>Typed <c>scaling</c> block (ticket #47; actions 3/4), when set via the service.</summary>
+        public ScalingAnimationSpec Scaling { get; set; }
+
+        /// <summary>Typed <c>rotation</c> axis (ticket #47; action 2, centre-capable), when set via the service.</summary>
+        public TransformationAxisSpec Rotation { get; set; }
+
+        /// <summary>Typed <c>slider</c> block (ticket #47; actions 5/6/7), when set via the service.</summary>
+        public SliderAnimationSpec Slider { get; set; }
+
+        /// <summary>Typed multi-action <c>touch</c> block (ticket #47); legacy <c>touch_cicode</c> stays the shorthand for Down.</summary>
+        public MultiTouchSpec Touch { get; set; }
+
+        /// <summary>Typed <c>access</c> block (ticket #47): general metadata plus conditional disable.</summary>
+        public AccessSpec Access { get; set; }
     }
 
     /// <summary>Outcome of one applied operation in a mutation batch.</summary>
