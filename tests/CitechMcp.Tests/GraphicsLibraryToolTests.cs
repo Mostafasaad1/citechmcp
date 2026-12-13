@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using CitechMcp.Core.Dbf;
+using CitechMcp.Core.Graphics;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
 using CitechMcp.Tests.Fakes;
@@ -643,6 +644,54 @@ namespace CitechMcp.Tests
             Assert.False(plain.ContainsKey("alarm_indicator"));
             Assert.False(plain.ContainsKey("text"));
             Assert.False(plain.ContainsKey("genie_library"));
+        }
+
+        [Fact]
+        public void InspectGraphicsPageEmitsTrueColorHexAndSuppressesLegacyMinusOne()
+        {
+            _bridge.PageObjects = new List<GraphicsPageObject>
+            {
+                new GraphicsPageObject
+                {
+                    ProjectName = MainProject,
+                    PageName = "Home",
+                    AnimationNumber = 11,
+                    ObjectType = "SquareV3",
+                    FillColor = -1,
+                    LineColor = -1,
+                    FillOnColorEx = 0x00FF0000,
+                    FillOffColorEx = 0x0000FF00,
+                    LineOnColorEx = 0x00112233,
+                    LineOffColorEx = 0x00112233,
+                    FillColorValue = GraphicsColorValue.Decode(0x00FF0000, 0x0000FF00),
+                    LineColorValue = GraphicsColorValue.FromHex("#112233"),
+                    TextColor = -1,
+                    TextColorValue = GraphicsColorValue.FromHex("#AABBCC")
+                }
+            };
+
+            ToolResult result = Call("inspect_graphics_page", new Dictionary<string, object>
+            {
+                { "project_name", MainProject },
+                { "page_name", "home" }
+            });
+
+            Dictionary<string, object> data = Data(result);
+            List<Dictionary<string, object>> objects = Rows(data["objects"]);
+            Dictionary<string, object> entry = Assert.Single(objects);
+
+            Assert.False(entry.ContainsKey("fill_color"));
+            Assert.False(entry.ContainsKey("line_color"));
+            Assert.False(entry.ContainsKey("text_color"));
+            Assert.Equal("#FF0000", entry["fill_color_hex"]);
+            Assert.Equal("#00FF00", entry["fill_flash_color_hex"]);
+            Assert.Equal("#112233", entry["line_color_hex"]);
+            Assert.False(entry.ContainsKey("line_flash_color_hex"));
+            Assert.Equal("#AABBCC", entry["text_color_hex"]);
+            Assert.False(entry.ContainsKey("text_flash_color_hex"));
+            Assert.Equal(0x00112233, entry["line_on_color_ex"]);
+            Assert.Equal(0x00112233, entry["line_off_color_ex"]);
+            Assert.Equal(0x00FF0000, entry["fill_on_color_ex"]);
         }
 
         [Fact]

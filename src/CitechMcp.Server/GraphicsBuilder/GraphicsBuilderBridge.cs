@@ -136,6 +136,12 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberAttributeExtentY = "AttributeExtentY";
         private const string MemberAttributeFillOnColourEx = "AttributeFillOnColourEx";
         private const string MemberAttributeFillOffColourEx = "AttributeFillOffColourEx";
+        // Static TrueColor lane (ticket #44, ADR-0020 §2): direct-RGB
+        // I4 property-puts; Off == On means non-flashing.
+        private const string MemberAttributeLineOnColourEx = "AttributeLineOnColourEx";
+        private const string MemberAttributeLineOffColourEx = "AttributeLineOffColourEx";
+        /// <summary>Fill gate for TrueColor fills: fresh shapes are unfilled, so Ex puts do not render until set (ADR-0020 §2).</summary>
+        private const string MemberAttributeSetFill = "AttributeSetFill";
         private const string MemberAttributeTextFont = "AttributeTextFont";
         private const string MemberAttributeTextFontSize = "AttributeTextFontSize";
         private const string MemberAttributeTextOnColourEx = "AttributeTextOnColourEx";
@@ -516,7 +522,17 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 obj.FillOnColorEx = TryReadPropertyIntOnSta(MemberAttributeFillOnColourEx, obj);
                 obj.FillOffColorEx = TryReadPropertyIntOnSta(MemberAttributeFillOffColourEx, obj);
+                obj.LineOnColorEx = TryReadPropertyIntOnSta(MemberAttributeLineOnColourEx, obj);
+                obj.LineOffColorEx = TryReadPropertyIntOnSta(MemberAttributeLineOffColourEx, obj);
             }
+
+            // Structured static colours (ticket #44): decode the Ex pair
+            // first (single Citect-internal storage, ADR-0020 §2), else
+            // fall back to the legacy palette read. The -1 palette
+            // sentinel and the 0xFF000000 unassigned sentinel decode to
+            // null here, never to a bogus colour.
+            obj.FillColorValue = StructuredColor(obj.FillOnColorEx, obj.FillOffColorEx, obj.FillColor);
+            obj.LineColorValue = StructuredColor(obj.LineOnColorEx, obj.LineOffColorEx, obj.LineColor);
 
             if (!isGenie)
             {
@@ -534,6 +550,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 obj.TextFontSize = TryReadPropertyIntOnSta(MemberAttributeTextFontSize, obj);
                 obj.TextOnColorEx = TryReadPropertyIntOnSta(MemberAttributeTextOnColourEx, obj);
                 obj.TextOffColorEx = TryReadPropertyIntOnSta(MemberAttributeTextOffColourEx, obj);
+                obj.TextColorValue = StructuredColor(obj.TextOnColorEx, obj.TextOffColorEx, obj.TextColor);
                 obj.DisplayValue = TryReadDisplayValueOnSta(obj);
             }
 
@@ -1776,20 +1793,23 @@ namespace CitechMcp.Server.GraphicsBuilder
                 PropertyPutOnSta(MemberAttributeText, Convert.ToString(value, CultureInfo.InvariantCulture));
             }
 
-            if (properties.TryGetValue("fill_color", out value) && value != null)
-            {
-                PropertyPutOnSta(MemberAttributeFillColour, (short)Convert.ToInt32(value, CultureInfo.InvariantCulture));
-            }
+            // Static colours (ticket #44, ADR-0020 §2): legacy palette
+            // integers keep the exact existing I2 Attribute*Colour puts;
+            // TrueColor writes the I4 *OnColourEx/*OffColourEx pair
+            // (direct RGB 0x00RRGGBB; Off == On when non-flashing).
+            ApplyStaticColorOnSta(mutation, "fill_color", mutation.FillColorValue,
+                MemberAttributeFillColour, MemberAttributeFillOnColourEx, MemberAttributeFillOffColourEx, isFill: true);
+            ApplyStaticColorOnSta(mutation, "line_color", mutation.LineColorValue,
+                MemberAttributeLineColour, MemberAttributeLineOnColourEx, MemberAttributeLineOffColourEx, isFill: false);
+            ApplyStaticColorOnSta(mutation, "text_color", mutation.TextColorValue,
+                MemberAttributeTextColour, MemberAttributeTextOnColourEx, MemberAttributeTextOffColourEx, isFill: false);
 
-            if (properties.TryGetValue("line_color", out value) && value != null)
-            {
-                PropertyPutOnSta(MemberAttributeLineColour, (short)Convert.ToInt32(value, CultureInfo.InvariantCulture));
-            }
-
-            if (properties.TryGetValue("text_color", out value) && value != null)
-            {
-                PropertyPutOnSta(MemberAttributeTextColour, (short)Convert.ToInt32(value, CultureInfo.InvariantCulture));
-            }
+            // Explicit-null animation clears (ticket #44 foundation):
+            // mutation.ClearedProperties distinguishes "clear this
+            // animation" from "omitted, preserve". The per-category COM
+            // clear sequences land with the #45-#47 animation slices;
+            // until then cleared keys carry no bag value and no COM call
+            // is made for them here.
 
             if (properties.TryGetValue("visibility", out value) && value != null)
             {
@@ -1842,6 +1862,78 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 PropertyPutOnSta(MemberAlarmIndicatorSetEnabled, Convert.ToBoolean(value, CultureInfo.InvariantCulture));
             }
+        }
+
+        /// <summary>
+        /// Apply one static colour (ticket #44): the typed DTO value
+        /// wins; direct-bag callers (tests/legacy DTO construction) are
+        /// parsed through the same Core codec. Palette colours keep the
+        /// legacy <c>I2</c> put byte-for-byte; TrueColor puts
+        /// <c>OnColourEx</c> then <c>OffColourEx</c> as direct-RGB
+        /// <c>I4</c>, and fill colours additionally set
+        /// <c>AttributeSetFill</c> so the fill renders on fresh shapes
+        /// (ADR-0020 §2: Ex puts alone do not render while unfilled).
+        /// </summary>
+        private void ApplyStaticColorOnSta(
+            GraphicsPageMutation mutation, string key, GraphicsColorValue typed,
+            string legacyMember, string onMember, string offMember, bool isFill)
+        {
+            GraphicsColorValue color = typed;
+            IReadOnlyDictionary<string, object> properties =
+                mutation.Properties ?? new Dictionary<string, object>();
+            object bagValue;
+            bool hasBagValue = properties.TryGetValue(key, out bagValue) && bagValue != null;
+            if (color == null && hasBagValue)
+            {
+                string error;
+                if (!GraphicsColorCodec.TryParse(bagValue, out color, out error))
+                {
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "Static colour property '" + key + "' failed validation: " + error,
+                        new Dictionary<string, object>
+                        {
+                            { "property", key },
+                            { "reason", "invalid_static_color" }
+                        });
+                }
+            }
+
+            if (color == null)
+            {
+                return;
+            }
+
+            if (color.IsPalette)
+            {
+                PropertyPutOnSta(legacyMember, (short)color.PaletteIndex.Value);
+                return;
+            }
+
+            PropertyPutOnSta(onMember, color.OnRgb);
+            PropertyPutOnSta(offMember, color.OffRgb);
+            if (isFill)
+            {
+                PropertyPutOnSta(MemberAttributeSetFill, true);
+            }
+        }
+
+        /// <summary>
+        /// Structured read-back colour: Ex pair decodes first, legacy
+        /// palette is the fallback; sentinels (-1 palette / 0xFF000000
+        /// unassigned) yield null rather than a bogus colour.
+        /// </summary>
+        private static GraphicsColorValue StructuredColor(int? onColourEx, int? offColourEx, int? legacyPalette)
+        {
+            GraphicsColorValue decoded = GraphicsColorValue.DecodeOnOff(onColourEx, offColourEx);
+            if (decoded != null && onColourEx.HasValue && onColourEx.Value != GraphicsColorValue.UnassignedRgb)
+            {
+                return decoded;
+            }
+
+            return legacyPalette.HasValue
+                ? GraphicsColorValue.FromPaletteOrNull(legacyPalette.Value)
+                : null;
         }
 
         private short DisplayTypeFromBag(IReadOnlyDictionary<string, object> properties)

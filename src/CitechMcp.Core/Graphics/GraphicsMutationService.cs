@@ -133,6 +133,10 @@ namespace CitechMcp.Core.Graphics
             public int? AnimationNumber;
             public List<int> AnimationNumbers;
             public Dictionary<string, object> Properties;
+            public HashSet<string> ClearedProperties;
+            public GraphicsColorValue FillColorValue;
+            public GraphicsColorValue LineColorValue;
+            public GraphicsColorValue TextColorValue;
 
             public GraphicsPageMutation ToDto()
             {
@@ -157,7 +161,13 @@ namespace CitechMcp.Core.Graphics
                         : new Dictionary<string, string>(),
                     Properties = Properties != null
                         ? (IReadOnlyDictionary<string, object>)new Dictionary<string, object>(Properties, StringComparer.OrdinalIgnoreCase)
-                        : new Dictionary<string, object>()
+                        : new Dictionary<string, object>(),
+                    ClearedProperties = ClearedProperties != null
+                        ? (IReadOnlyCollection<string>)new HashSet<string>(ClearedProperties, StringComparer.OrdinalIgnoreCase)
+                        : new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                    FillColorValue = FillColorValue,
+                    LineColorValue = LineColorValue,
+                    TextColorValue = TextColorValue
                 };
                 return dto;
             }
@@ -369,7 +379,8 @@ namespace CitechMcp.Core.Graphics
                     Kind = kind.ToLowerInvariant(),
                     Substitutions = new Dictionary<string, string>(StringComparer.Ordinal),
                     AnimationNumbers = new List<int>(),
-                    Properties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                    Properties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase),
+                    ClearedProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 };
                 operations.Add(parsed);
 
@@ -574,6 +585,35 @@ namespace CitechMcp.Core.Graphics
             foreach (KeyValuePair<string, object> pair in props)
             {
                 string supplied = (pair.Key ?? string.Empty).Trim();
+
+                // Ticket #44 foundation: structured animation keys are
+                // recognized now so explicit-null clearing can be tracked
+                // (ClearedProperties) ahead of the #45-#47 authoring
+                // slices. A non-null animation value is still rejected
+                // fail-fast with zero Builder calls (exactly like unknown
+                // keys today); omitting the key preserves any binding.
+                if (GraphicsAnimationCompatibility.IsAnimationCategory(supplied))
+                {
+                    string animationKey = GraphicsAnimationCompatibility.NormalizeCategory(supplied);
+                    if (!seen.Add(animationKey))
+                    {
+                        issues.Add(OpIssue(i, "properties." + animationKey,
+                            "operations[" + i + "].properties supplies '" + animationKey + "' more than once (case-insensitively)."));
+                        continue;
+                    }
+
+                    if (pair.Value == null)
+                    {
+                        parsed.ClearedProperties.Add(animationKey);
+                        continue;
+                    }
+
+                    issues.Add(OpIssue(i, "properties." + animationKey,
+                        "operations[" + i + "].properties['" + animationKey + "'] animation authoring is not yet supported in this build; "
+                        + "pass explicit null to clear the animation or omit the key to preserve the existing binding."));
+                    continue;
+                }
+
                 string canonical;
                 if (!PropertyKinds.TryGetValue(supplied, out canonical))
                 {
@@ -597,7 +637,18 @@ namespace CitechMcp.Core.Graphics
                     continue;
                 }
 
-                parsed.Properties[canonical] = pair.Value;
+                if (string.Equals(PropertyKinds[canonical], "color", StringComparison.Ordinal))
+                {
+                    // Normalized wire mirror: palette stays the legacy
+                    // integer; TrueColor becomes "#RRGGBB" (or the
+                    // {color, flash_color} object when flashing). The
+                    // typed GraphicsColorValue rides on the DTO as well.
+                    parsed.Properties[canonical] = ColorWireValue(ColorValueFor(parsed, canonical));
+                }
+                else
+                {
+                    parsed.Properties[canonical] = pair.Value;
+                }
             }
 
             if (parsed.Properties.ContainsKey("display_value_type") && !parsed.Properties.ContainsKey("display_value"))
@@ -632,13 +683,16 @@ namespace CitechMcp.Core.Graphics
                     return true;
 
                 case "color":
-                    if (!TopologyToolArguments.TryToInt(value, out parsedInt) || parsedInt < 0 || parsedInt > MaxColorIndex)
+                    GraphicsColorValue parsedColor;
+                    string colorError;
+                    if (!GraphicsColorCodec.TryParse(value, out parsedColor, out colorError))
                     {
                         issues.Add(OpIssue(i, "properties." + canonical,
-                            "operations[" + i + "].properties['" + canonical + "'] must be a palette color index between 0 and " + MaxColorIndex + "."));
+                            "operations[" + i + "].properties['" + canonical + "'] " + colorError));
                         return false;
                     }
 
+                    AssignColorValue(parsed, canonical, parsedColor);
                     return true;
 
                 case "string":
@@ -685,6 +739,48 @@ namespace CitechMcp.Core.Graphics
             }
 
             return false;
+        }
+
+        private static void AssignColorValue(ParsedOperation parsed, string canonical, GraphicsColorValue color)
+        {
+            if (string.Equals(canonical, "fill_color", StringComparison.OrdinalIgnoreCase))
+            {
+                parsed.FillColorValue = color;
+            }
+            else if (string.Equals(canonical, "line_color", StringComparison.OrdinalIgnoreCase))
+            {
+                parsed.LineColorValue = color;
+            }
+            else if (string.Equals(canonical, "text_color", StringComparison.OrdinalIgnoreCase))
+            {
+                parsed.TextColorValue = color;
+            }
+        }
+
+        private static GraphicsColorValue ColorValueFor(ParsedOperation parsed, string canonical)
+        {
+            if (string.Equals(canonical, "fill_color", StringComparison.OrdinalIgnoreCase)) return parsed.FillColorValue;
+            if (string.Equals(canonical, "line_color", StringComparison.OrdinalIgnoreCase)) return parsed.LineColorValue;
+            if (string.Equals(canonical, "text_color", StringComparison.OrdinalIgnoreCase)) return parsed.TextColorValue;
+            return null;
+        }
+
+        /// <summary>
+        /// Normalized wire mirror stored in the Properties bag for a
+        /// colour: legacy palette integer (unchanged V1–V3 shape),
+        /// "#RRGGBB" string for non-flashing TrueColor, or a
+        /// { color, flash_color } object for flashing TrueColor.
+        /// </summary>
+        private static object ColorWireValue(GraphicsColorValue color)
+        {
+            if (color == null) return null;
+            if (color.IsPalette) return color.PaletteIndex.Value;
+            if (!color.IsFlashing) return color.Hex;
+            return new Dictionary<string, object>
+            {
+                { "color", color.Hex },
+                { "flash_color", color.FlashHex }
+            };
         }
 
         private static void ParseDeleteObjects(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)

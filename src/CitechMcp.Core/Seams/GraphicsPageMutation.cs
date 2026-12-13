@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using CitechMcp.Core.Graphics;
 
 namespace CitechMcp.Core.Seams
 {
@@ -21,6 +22,7 @@ namespace CitechMcp.Core.Seams
             Properties = new Dictionary<string, object>();
             Substitutions = new Dictionary<string, string>();
             TargetAnimationNumbers = new List<int>();
+            ClearedProperties = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
         }
 
         /// <summary>Operation kind: <c>place_genie</c>, <c>place_symbol</c>, <c>place_primitive</c>, <c>set_properties</c>, or <c>delete_objects</c>.</summary>
@@ -69,6 +71,23 @@ namespace CitechMcp.Core.Seams
         /// <c>set_properties</c> values.
         /// </summary>
         public IReadOnlyDictionary<string, object> Properties { get; set; }
+
+        /// <summary>
+        /// Canonical <c>set_properties</c> keys supplied explicitly as
+        /// JSON <c>null</c> (ticket #44): an explicit null clears/disables
+        /// that animation, whereas an omitted key preserves any existing
+        /// binding. Cleared keys never appear in <see cref="Properties"/>.
+        /// </summary>
+        public IReadOnlyCollection<string> ClearedProperties { get; set; }
+
+        /// <summary>Typed static fill colour (legacy palette or TrueColor), when set via the service.</summary>
+        public GraphicsColorValue FillColorValue { get; set; }
+
+        /// <summary>Typed static line colour (legacy palette or TrueColor), when set via the service.</summary>
+        public GraphicsColorValue LineColorValue { get; set; }
+
+        /// <summary>Typed static text colour (legacy palette or TrueColor), when set via the service.</summary>
+        public GraphicsColorValue TextColorValue { get; set; }
     }
 
     /// <summary>Outcome of one applied operation in a mutation batch.</summary>

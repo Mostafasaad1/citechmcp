@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using CitechMcp.Core.Graphics;
 using CitechMcp.Core.Projects;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
@@ -1134,6 +1135,191 @@ namespace CitechMcp.Tests
                 Assert.Equal((short)11, selectArgs[0]);
                 Assert.Contains(_invoker.PropertyPuts, p => (string)p[0] == "AttributeFillColour" && (short)p[1] == 5);
                 Assert.Contains(_invoker.PropertyPuts, p => (string)p[0] == "AttributeText" && (string)p[1] == "Hi");
+            }
+        }
+
+        private void ScriptSetPropertiesBatchBase()
+        {
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnReturns("PageSelectObject", null);
+            _invoker.OnReturns("AttributeClass", "SquareV3");
+            _invoker.OnReturns("PageSave", null);
+            _invoker.OnReturns("PageSelectFirstObjectEx", null);
+            _invoker.OnReturns("AttributeAN", (short)11);
+            _invoker.OnThrows("PageSelectNextObjectEx", DispEException);
+        }
+
+        private bool HasPropertyPut(string member, object value)
+        {
+            return _invoker.PropertyPuts.Exists(
+                put => (string)put[0] == member && object.Equals(put[1], value));
+        }
+
+        [Fact]
+        public void ApplyMutationBatchTrueColorFillPutsExMembersAndSetFill()
+        {
+            ScriptSetPropertiesBatchBase();
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "set_properties",
+                        AnimationNumber = 11,
+                        Properties = new Dictionary<string, object> { { "fill_color", "#123456" } }
+                    }
+                });
+
+                Assert.True(HasPropertyPut("AttributeFillOnColourEx", 0x00123456));
+                Assert.True(HasPropertyPut("AttributeFillOffColourEx", 0x00123456));
+                Assert.True(HasPropertyPut("AttributeSetFill", true));
+                Assert.False(HasPropertyPut("AttributeFillColour", (short)0x1234));
+                Assert.Empty(_invoker.PropertyPuts.FindAll(p => (string)p[0] == "AttributeFillColour"));
+            }
+        }
+
+        [Fact]
+        public void ApplyMutationBatchFlashingLineAndTextPutsExMembers()
+        {
+            ScriptSetPropertiesBatchBase();
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "set_properties",
+                        AnimationNumber = 11,
+                        Properties = new Dictionary<string, object>
+                        {
+                            {
+                                "line_color", new Dictionary<string, object>
+                                {
+                                    { "color", "#FF0000" },
+                                    { "flash_color", "#00FF00" }
+                                }
+                            },
+                            { "text_color", "#AABBCC" }
+                        }
+                    }
+                });
+
+                Assert.True(HasPropertyPut("AttributeLineOnColourEx", 0x00FF0000));
+                Assert.True(HasPropertyPut("AttributeLineOffColourEx", 0x0000FF00));
+                Assert.True(HasPropertyPut("AttributeTextOnColourEx", 0x00AABBCC));
+                Assert.True(HasPropertyPut("AttributeTextOffColourEx", 0x00AABBCC));
+                Assert.Empty(_invoker.PropertyPuts.FindAll(p => (string)p[0] == "AttributeLineColour"));
+                Assert.Empty(_invoker.PropertyPuts.FindAll(p => (string)p[0] == "AttributeTextColour"));
+                Assert.Empty(_invoker.PropertyPuts.FindAll(p => (string)p[0] == "AttributeSetFill"));
+            }
+        }
+
+        [Fact]
+        public void ApplyMutationBatchLegacyPaletteStillUsesLegacyMembersOnly()
+        {
+            ScriptSetPropertiesBatchBase();
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "set_properties",
+                        AnimationNumber = 11,
+                        Properties = new Dictionary<string, object>
+                        {
+                            { "fill_color", 5 },
+                            { "line_color", 6 },
+                            { "text_color", 7 }
+                        }
+                    }
+                });
+
+                Assert.True(HasPropertyPut("AttributeFillColour", (short)5));
+                Assert.True(HasPropertyPut("AttributeLineColour", (short)6));
+                Assert.True(HasPropertyPut("AttributeTextColour", (short)7));
+                Assert.Empty(_invoker.PropertyPuts.FindAll(p => ((string)p[0]).EndsWith("ColourEx")));
+                Assert.Empty(_invoker.PropertyPuts.FindAll(p => (string)p[0] == "AttributeSetFill"));
+            }
+        }
+
+        [Fact]
+        public void ApplyMutationBatchTypedTrueColorOnDtoUsesExMembers()
+        {
+            ScriptSetPropertiesBatchBase();
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.ApplyMutationBatch("qq", "Home", new[]
+                {
+                    new GraphicsPageMutation
+                    {
+                        Operation = "set_properties",
+                        AnimationNumber = 11,
+                        FillColorValue = GraphicsColorValue.FromHex("#010203", "#040506")
+                    }
+                });
+
+                Assert.True(HasPropertyPut("AttributeFillOnColourEx", 0x00010203));
+                Assert.True(HasPropertyPut("AttributeFillOffColourEx", 0x00040506));
+                Assert.True(HasPropertyPut("AttributeSetFill", true));
+            }
+        }
+
+        [Fact]
+        public void EnumerateSquareReadsLineExAndStructuredTrueColors()
+        {
+            ScriptSingleObjectPage("SquareV3", 6);
+            ScriptGeometry(10, 20, 110, 70);
+            _invoker.OnReturns("AttributeFillColour", (short)-1);
+            _invoker.OnReturns("AttributeLineColour", (short)-1);
+            _invoker.OnReturns("AttributeFillOnColourEx", 0x00FF0000);
+            _invoker.OnReturns("AttributeFillOffColourEx", 0x0000FF00);
+            _invoker.OnReturns("AttributeLineOnColourEx", 0x00112233);
+            _invoker.OnReturns("AttributeLineOffColourEx", 0x00112233);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsPageObject obj = Assert.Single(bridge.EnumeratePageObjects("qq", "Home"));
+
+                Assert.Equal(0x00112233, obj.LineOnColorEx);
+                Assert.Equal(0x00112233, obj.LineOffColorEx);
+                Assert.NotNull(obj.FillColorValue);
+                Assert.True(obj.FillColorValue.IsFlashing);
+                Assert.Equal("#FF0000", obj.FillColorValue.Hex);
+                Assert.Equal("#00FF00", obj.FillColorValue.FlashHex);
+                Assert.NotNull(obj.LineColorValue);
+                Assert.Equal("#112233", obj.LineColorValue.Hex);
+                Assert.False(obj.LineColorValue.IsFlashing);
+            }
+        }
+
+        [Fact]
+        public void EnumerateUnassignedExSlotsNeverSurfaceAsColours()
+        {
+            ScriptSingleObjectPage("SquareV3", 6);
+            ScriptGeometry(10, 20, 110, 70);
+            _invoker.OnReturns("AttributeFillColour", (short)-1);
+            _invoker.OnReturns("AttributeLineColour", (short)5);
+            _invoker.OnReturns("AttributeFillOnColourEx", -16777216);
+            _invoker.OnReturns("AttributeFillOffColourEx", -16777216);
+            _invoker.OnReturns("AttributeLineOnColourEx", -16777216);
+            _invoker.OnReturns("AttributeLineOffColourEx", -16777216);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsPageObject obj = Assert.Single(bridge.EnumeratePageObjects("qq", "Home"));
+
+                Assert.Null(obj.FillColorValue);
+                // Unassigned Ex slots fall back to the legacy palette read.
+                Assert.NotNull(obj.LineColorValue);
+                Assert.True(obj.LineColorValue.IsPalette);
+                Assert.Equal(5, obj.LineColorValue.PaletteIndex);
             }
         }
 

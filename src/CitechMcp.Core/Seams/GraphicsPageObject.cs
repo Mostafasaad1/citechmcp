@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using CitechMcp.Core.Graphics;
 
 namespace CitechMcp.Core.Seams
 {
@@ -44,6 +45,26 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Gradient off colour; only read on SquareV3/CircleV2 objects.</summary>
         public int? FillOffColorEx { get; set; }
+
+        /// <summary>Line TrueColor on colour; only read on SquareV3/CircleV2 objects (ticket #44).</summary>
+        public int? LineOnColorEx { get; set; }
+
+        /// <summary>Line TrueColor off (flash) colour; only read on SquareV3/CircleV2 objects.</summary>
+        public int? LineOffColorEx { get; set; }
+
+        /// <summary>
+        /// Structured static fill colour decoded from the Ex pair (or the
+        /// legacy palette read). Null when neither read produced a real
+        /// colour — the legacy -1 sentinel and the 0xFF000000 unassigned
+        /// sentinel never surface here (ticket #44, ADR-0020 §2).
+        /// </summary>
+        public GraphicsColorValue FillColorValue { get; set; }
+
+        /// <summary>Structured static line colour; see <see cref="FillColorValue"/>.</summary>
+        public GraphicsColorValue LineColorValue { get; set; }
+
+        /// <summary>Structured static text colour; see <see cref="FillColorValue"/>.</summary>
+        public GraphicsColorValue TextColorValue { get; set; }
 
         /// <summary><c>PropertyVisibility</c> expression; not read on <b>Genie</b> objects (live-proven failure there).</summary>
         public string Visibility { get; set; }

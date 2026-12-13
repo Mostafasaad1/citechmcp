@@ -90,6 +90,42 @@ namespace CitechMcp.Server.GraphicsBuilder
         {
             return Out(index) as string;
         }
+
+        /// <summary>Out value as Int16 (accepts boxed short/int/long), or null when absent.</summary>
+        public short? OutInt16(int index)
+        {
+            object value = Out(index);
+            if (value == null) return null;
+            try { return Convert.ToInt16(value, System.Globalization.CultureInfo.InvariantCulture); }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>Out value as Int32 (accepts boxed short/int/long), or null when absent.</summary>
+        public int? OutInt32(int index)
+        {
+            object value = Out(index);
+            if (value == null) return null;
+            try { return Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture); }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>Out value as Bool (accepts boxed bool/short/int), or null when absent.</summary>
+        public bool? OutBool(int index)
+        {
+            object value = Out(index);
+            if (value == null) return null;
+            try { return Convert.ToBoolean(value, System.Globalization.CultureInfo.InvariantCulture); }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>Out value as Double (VT_R8; accepts boxed double/float/int), or null when absent.</summary>
+        public double? OutDouble(int index)
+        {
+            object value = Out(index);
+            if (value == null) return null;
+            try { return Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture); }
+            catch (Exception) { return null; }
+        }
     }
 
     /// <summary>Marker argument kinds for by-reference out parameters.</summary>
@@ -99,6 +135,7 @@ namespace CitechMcp.Server.GraphicsBuilder
         public sealed class Int16Marker { private Int16Marker() { } internal static readonly Int16Marker Instance = new Int16Marker(); }
         public sealed class Int32Marker { private Int32Marker() { } internal static readonly Int32Marker Instance = new Int32Marker(); }
         public sealed class BoolMarker { private BoolMarker() { } internal static readonly BoolMarker Instance = new BoolMarker(); }
+        public sealed class DoubleMarker { private DoubleMarker() { } internal static readonly DoubleMarker Instance = new DoubleMarker(); }
 
         public static object Str() { return StringMarker.Instance; }
 
@@ -108,9 +145,12 @@ namespace CitechMcp.Server.GraphicsBuilder
 
         public static object Bool() { return BoolMarker.Instance; }
 
+        /// <summary>VT_R8 [out] double parameter (ticket #44, ADR-0020 §7).</summary>
+        public static object Double() { return DoubleMarker.Instance; }
+
         internal static bool IsOut(object arg)
         {
-            return arg is StringMarker || arg is Int16Marker || arg is Int32Marker || arg is BoolMarker;
+            return arg is StringMarker || arg is Int16Marker || arg is Int32Marker || arg is BoolMarker || arg is DoubleMarker;
         }
     }
 

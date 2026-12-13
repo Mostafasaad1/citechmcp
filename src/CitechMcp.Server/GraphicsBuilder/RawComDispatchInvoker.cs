@@ -23,6 +23,7 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const short VtEmpty = 0;
         private const short VtI2 = 2;
         private const short VtI4 = 3;
+        private const short VtR8 = 5;
         private const short VtBstr = 8;
         private const short VtBool = 11;
         private const short VtI1 = 16;
@@ -293,7 +294,7 @@ namespace CitechMcp.Server.GraphicsBuilder
             }
         }
 
-        private static void WriteArgument(IntPtr variant, object arg, List<IntPtr> slots, List<IntPtr> inBstrs)
+        internal static void WriteArgument(IntPtr variant, object arg, List<IntPtr> slots, List<IntPtr> inBstrs)
         {
             if (arg is string)
             {
@@ -312,6 +313,14 @@ namespace CitechMcp.Server.GraphicsBuilder
             else if (arg is bool)
             {
                 WriteVariant(variant, VtBool, (bool)arg ? -1 : 0);
+            }
+            else if (arg is double)
+            {
+                WriteVariant(variant, VtR8, BitConverter.DoubleToInt64Bits((double)arg));
+            }
+            else if (arg is float)
+            {
+                WriteVariant(variant, VtR8, BitConverter.DoubleToInt64Bits((double)(float)arg));
             }
             else if (arg is ComOut.StringMarker)
             {
@@ -341,6 +350,13 @@ namespace CitechMcp.Server.GraphicsBuilder
                 Marshal.WriteInt16(slot, 0, 0);
                 WriteVariant(variant, (short)(VtBool | VtByRef), slot.ToInt64());
             }
+            else if (arg is ComOut.DoubleMarker)
+            {
+                IntPtr slot = Marshal.AllocCoTaskMem(8);
+                slots.Add(slot);
+                Marshal.WriteInt64(slot, 0, 0);
+                WriteVariant(variant, (short)(VtR8 | VtByRef), slot.ToInt64());
+            }
             else if (arg == null)
             {
                 WriteVariant(variant, VtEmpty, 0);
@@ -351,7 +367,7 @@ namespace CitechMcp.Server.GraphicsBuilder
             }
         }
 
-        private static object ReadOutValue(IntPtr variant, object marker)
+        internal static object ReadOutValue(IntPtr variant, object marker)
         {
             IntPtr slot = new IntPtr(Marshal.ReadInt32(variant, 8));
             if (marker is ComOut.StringMarker)
@@ -366,10 +382,11 @@ namespace CitechMcp.Server.GraphicsBuilder
             if (marker is ComOut.Int16Marker) return Marshal.ReadInt16(slot);
             if (marker is ComOut.Int32Marker) return Marshal.ReadInt32(slot);
             if (marker is ComOut.BoolMarker) return Marshal.ReadInt16(slot) != 0;
+            if (marker is ComOut.DoubleMarker) return BitConverter.Int64BitsToDouble(Marshal.ReadInt64(slot));
             return null;
         }
 
-        private static object ReadVariantValue(IntPtr variant, string member)
+        internal static object ReadVariantValue(IntPtr variant, string member)
         {
             short vt = Marshal.ReadInt16(variant, 0);
             switch (vt)
@@ -380,6 +397,8 @@ namespace CitechMcp.Server.GraphicsBuilder
                     return Marshal.ReadInt16(variant, 8);
                 case VtI4:
                     return Marshal.ReadInt32(variant, 8);
+                case VtR8:
+                    return BitConverter.Int64BitsToDouble(Marshal.ReadInt64(variant, 8));
                 case VtBool:
                     return Marshal.ReadInt16(variant, 8) != 0;
                 case VtBstr:
@@ -427,7 +446,7 @@ namespace CitechMcp.Server.GraphicsBuilder
             return copy;
         }
 
-        private static void WriteVariant(IntPtr variant, short vt, long unionValue)
+        internal static void WriteVariant(IntPtr variant, short vt, long unionValue)
         {
             Marshal.WriteInt16(variant, 0, vt);
             Marshal.WriteInt16(variant, 2, 0);

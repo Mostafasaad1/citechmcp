@@ -905,5 +905,221 @@ namespace CitechMcp.Tests
             Assert.Equal("builder_modal_dialog", ErrorCode(result));
             Assert.Equal(OriginalPageBytes, File.ReadAllBytes(HomeCtgPath));
         }
+
+        // --------------------------------------------------------------
+        // TrueColor static colours + explicit-null tracking (ticket #44)
+        // --------------------------------------------------------------
+
+        [Fact]
+        public void TrueColorHexFillColorAcceptedAndTypedOnMutationDto()
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object> { { "fill_color", "#a0b1c2" } })));
+
+            Data(result);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.NotNull(applied.FillColorValue);
+            Assert.False(applied.FillColorValue.IsPalette);
+            Assert.Equal("#A0B1C2", applied.FillColorValue.Hex);
+            Assert.Equal(0x00A0B1C2, applied.FillColorValue.OnRgb);
+            Assert.Equal("#A0B1C2", applied.Properties["fill_color"]);
+        }
+
+        [Fact]
+        public void FlashingColourObjectAcceptedForLineAndText()
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object>
+                {
+                    {
+                        "line_color", new Dictionary<string, object>
+                        {
+                            { "color", "#FF0000" },
+                            { "flash_color", "#00FF00" }
+                        }
+                    },
+                    {
+                        "text_color", new Dictionary<string, object>
+                        {
+                            { "color", "#112233" },
+                            { "off_color", "#445566" }
+                        }
+                    }
+                })));
+
+            Data(result);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.True(applied.LineColorValue.IsFlashing);
+            Assert.Equal("#00FF00", applied.LineColorValue.FlashHex);
+            Assert.True(applied.TextColorValue.IsFlashing);
+            Assert.Equal(0x00445566, applied.TextColorValue.OffRgb);
+        }
+
+        [Fact]
+        public void LegacyPaletteIntegerPreservedExactly()
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object> { { "fill_color", 5 } })));
+
+            Data(result);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.True(applied.FillColorValue.IsPalette);
+            Assert.Equal(5, applied.FillColorValue.PaletteIndex);
+            Assert.Equal(5, applied.Properties["fill_color"]);
+        }
+
+        [Theory]
+        [InlineData("#GGGGGG")]
+        [InlineData("")]
+        [InlineData(256)]
+        [InlineData(-1)]
+        [InlineData(true)]
+        public void InvalidStaticColourValuesFailValidationWithZeroBridgeCalls(object badValue)
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object> { { "fill_color", badValue } })));
+
+            Assert.Equal("validation_failed", ErrorCode(result));
+            Assert.Equal(0, _bridge.BatchCallCount);
+            Assert.Empty(_bridge.CallLog);
+            Assert.Empty(_bridge.AppliedMutations);
+        }
+
+        [Fact]
+        public void ColourObjectUnknownPropertyAndConflictingFlashFail()
+        {
+            ToolResult unknown = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object>
+                {
+                    {
+                        "fill_color", new Dictionary<string, object>
+                        {
+                            { "color", "#112233" },
+                            { "sparkle", "#445566" }
+                        }
+                    }
+                })));
+            Assert.Equal("validation_failed", ErrorCode(unknown));
+            Assert.Equal(0, _bridge.BatchCallCount);
+
+            ToolResult conflict = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object>
+                {
+                    {
+                        "text_color", new Dictionary<string, object>
+                        {
+                            { "color", "#112233" },
+                            { "flash_color", "#445566" },
+                            { "off_color", "#778899" }
+                        }
+                    }
+                })));
+            Assert.Equal("validation_failed", ErrorCode(conflict));
+            Assert.Equal(0, _bridge.BatchCallCount);
+            Assert.Empty(_bridge.AppliedMutations);
+        }
+
+        [Theory]
+        [InlineData("symbol_set")]
+        [InlineData("fill_color_animation")]
+        [InlineData("fill_level")]
+        [InlineData("display_states")]
+        [InlineData("movement")]
+        [InlineData("scaling")]
+        [InlineData("rotation")]
+        [InlineData("slider")]
+        [InlineData("touch")]
+        [InlineData("access")]
+        public void ExplicitNullAnimationKeyIsTrackedAsCleared(string animationKey)
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object>
+                {
+                    { animationKey, null },
+                    { "fill_color", 5 }
+                })));
+
+            Data(result);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.Contains(applied.ClearedProperties, key => string.Equals(key, animationKey, StringComparison.OrdinalIgnoreCase));
+            Assert.False(applied.Properties.ContainsKey(animationKey));
+            Assert.Equal(5, applied.Properties["fill_color"]);
+        }
+
+        [Fact]
+        public void OmittedAnimationKeysArePreservedNotCleared()
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object> { { "fill_color", 5 } })));
+
+            Data(result);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.NotNull(applied.ClearedProperties);
+            Assert.Empty(applied.ClearedProperties);
+        }
+
+        [Fact]
+        public void ExplicitNullOnlyAnimationClearIsAccepted()
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object> { { "movement", null } })));
+
+            Data(result);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.Contains("movement", applied.ClearedProperties);
+            Assert.Empty(applied.Properties);
+        }
+
+        [Fact]
+        public void ExplicitNullLegacyPropertyStillFailsValidation()
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object> { { "fill_color", null } })));
+
+            Assert.Equal("validation_failed", ErrorCode(result));
+            Assert.Equal(0, _bridge.BatchCallCount);
+            Assert.Empty(_bridge.AppliedMutations);
+        }
+
+        [Fact]
+        public void NonNullAnimationValueRejectedUntilAnimationSlicesLand()
+        {
+            ToolResult result = Call(MutateArgs(Op(
+                "kind", "set_properties",
+                "an", 11,
+                "properties", new Dictionary<string, object>
+                {
+                    {
+                        "rotation", new Dictionary<string, object>
+                        {
+                            { "expression", "Tank_Level" }
+                        }
+                    }
+                })));
+
+            Assert.Equal("validation_failed", ErrorCode(result));
+            Assert.Equal(0, _bridge.BatchCallCount);
+            Assert.Empty(_bridge.AppliedMutations);
+        }
     }
 }

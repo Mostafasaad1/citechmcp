@@ -1023,14 +1023,23 @@ namespace CitechMcp.Core.Graphics
                 if (obj.Y.HasValue) entry["y"] = obj.Y.Value;
                 if (obj.Width.HasValue) entry["width"] = obj.Width.Value;
                 if (obj.Height.HasValue) entry["height"] = obj.Height.Value;
-                if (obj.FillColor.HasValue) entry["fill_color"] = obj.FillColor.Value;
-                if (obj.LineColor.HasValue) entry["line_color"] = obj.LineColor.Value;
+                // Legacy palette ints are emitted only for real palette
+                // indices; the -1 "TrueColor, no palette equivalent"
+                // sentinel (ADR-0020 §2) is never surfaced as a colour —
+                // the structured hex fields below carry the TrueColor.
+                if (obj.FillColor.HasValue && IsPaletteIndex(obj.FillColor.Value)) entry["fill_color"] = obj.FillColor.Value;
+                if (obj.LineColor.HasValue && IsPaletteIndex(obj.LineColor.Value)) entry["line_color"] = obj.LineColor.Value;
                 if (obj.FillOnColorEx.HasValue) entry["fill_on_color_ex"] = obj.FillOnColorEx.Value;
                 if (obj.FillOffColorEx.HasValue) entry["fill_off_color_ex"] = obj.FillOffColorEx.Value;
+                if (obj.LineOnColorEx.HasValue) entry["line_on_color_ex"] = obj.LineOnColorEx.Value;
+                if (obj.LineOffColorEx.HasValue) entry["line_off_color_ex"] = obj.LineOffColorEx.Value;
+                AddStaticColorHex(entry, "fill", obj.FillColorValue);
+                AddStaticColorHex(entry, "line", obj.LineColorValue);
                 if (obj.Visibility != null) entry["visibility"] = obj.Visibility;
                 if (obj.AlarmIndicator != null) entry["alarm_indicator"] = AlarmIndicatorToDictionary(obj.AlarmIndicator);
                 if (obj.Text != null) entry["text"] = obj.Text;
-                if (obj.TextColor.HasValue) entry["text_color"] = obj.TextColor.Value;
+                if (obj.TextColor.HasValue && IsPaletteIndex(obj.TextColor.Value)) entry["text_color"] = obj.TextColor.Value;
+                AddStaticColorHex(entry, "text", obj.TextColorValue);
                 if (obj.TextFont != null) entry["text_font"] = obj.TextFont;
                 if (obj.TextFontSize.HasValue) entry["text_font_size"] = obj.TextFontSize.Value;
                 if (obj.TextOnColorEx.HasValue) entry["text_on_color_ex"] = obj.TextOnColorEx.Value;
@@ -1055,6 +1064,32 @@ namespace CitechMcp.Core.Graphics
                 { "object_count", objectList.Count }
             };
             return ToolResult.Success(data, warnings);
+        }
+
+        private static bool IsPaletteIndex(int value)
+        {
+            return value >= 0 && value <= 255;
+        }
+
+        /// <summary>
+        /// Additive TrueColor read-back (ticket #44): emits
+        /// <c>&lt;prefix&gt;_color_hex</c> ("#RRGGBB") for structured
+        /// TrueColor values and <c>&lt;prefix&gt;_flash_color_hex</c> only
+        /// when the colour actually flashes (Off != On). Palette values
+        /// stay covered by the legacy integer fields.
+        /// </summary>
+        private static void AddStaticColorHex(Dictionary<string, object> entry, string prefix, GraphicsColorValue color)
+        {
+            if (color == null || color.IsPalette)
+            {
+                return;
+            }
+
+            entry[prefix + "_color_hex"] = color.Hex;
+            if (color.IsFlashing)
+            {
+                entry[prefix + "_flash_color_hex"] = color.FlashHex;
+            }
         }
 
         private static Dictionary<string, object> AlarmIndicatorToDictionary(AlarmIndicatorProperties alarm)
