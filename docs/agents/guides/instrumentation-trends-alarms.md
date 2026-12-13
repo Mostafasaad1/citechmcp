@@ -69,6 +69,17 @@ so the Trend Server owns the sampling before the page binds pens.
   (`#06B6D4` primary trace, `#22C55E` secondary) — traces are data,
   not decoration.
 
+**Trend sizing & wait (ADR-0022 Probe 3, live-proven):**
+
+- `PropertiesTrendPutEx` resizes the Trend Object width to
+  `samples × pixels_per_sample` anchored at the **fixed right edge**
+  (`ExtX`), so set `samples × pixels_per_sample` equal to your intended
+  card plot width (e.g. `samples: 240, pixels_per_sample: 2` → `480px`).
+  Changing samples/pps moves the left edge, never the right.
+- Trend curves are right-aligned and legitimately blank at `t = 0`;
+  wait several `SAMPLEPER` intervals after Runtime startup (with good
+  IO quality) before verifying live curves.
+
 ## 3. Interactive Setpoint Sliders (`slider`)
 
 Compose a setpoint control from three pieces, front-most in Z-order:

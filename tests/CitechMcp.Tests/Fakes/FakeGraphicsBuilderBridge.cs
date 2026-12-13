@@ -630,6 +630,13 @@ namespace CitechMcp.Tests.Fakes
 
         public int PreviewHeight { get; set; }
 
+        /// <summary>Ticket #60: fake page dimensions / cropped flag (null = unknown).</summary>
+        public int? PreviewPageWidth { get; set; }
+
+        public int? PreviewPageHeight { get; set; }
+
+        public bool? PreviewCropped { get; set; }
+
         /// <summary>When set, CapturePreview throws this after logging the attempt.</summary>
         public Exception PreviewFailure { get; set; }
 
@@ -660,7 +667,10 @@ namespace CitechMcp.Tests.Fakes
                 CaptureSource = PreviewCaptureSource,
                 MimeType = PreviewMimeType,
                 Width = PreviewWidth,
-                Height = PreviewHeight
+                Height = PreviewHeight,
+                PageWidth = PreviewPageWidth,
+                PageHeight = PreviewPageHeight,
+                Cropped = PreviewCropped
             };
         }
 

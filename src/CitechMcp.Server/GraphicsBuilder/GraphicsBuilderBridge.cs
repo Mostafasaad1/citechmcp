@@ -309,6 +309,8 @@ namespace CitechMcp.Server.GraphicsBuilder
         private readonly int _projectSelectPollIntervalMs;
         private readonly Func<byte[]> _clipboardReader;
         private readonly Func<byte[]> _fullWindowCapture;
+        private readonly int _clipboardRetryAttempts;
+        private readonly int _clipboardRetryIntervalMs;
 
         // STA-only context for the default (production) full-window
         // capture delegate: Func<byte[]> carries no arguments (the
@@ -369,7 +371,9 @@ namespace CitechMcp.Server.GraphicsBuilder
             Func<byte[]> clipboardReader = null,
             TimeSpan? projectSelectSettleTimeout = null,
             int projectSelectPollIntervalMs = 250,
-            Func<byte[]> fullWindowCapture = null)
+            Func<byte[]> fullWindowCapture = null,
+            int clipboardRetryAttempts = 21,
+            int clipboardRetryIntervalMs = 100)
         {
             _host = host ?? throw new ArgumentNullException("host");
             _logger = logger;
@@ -385,6 +389,11 @@ namespace CitechMcp.Server.GraphicsBuilder
             _projectSelectSettleTimeout = projectSelectSettleTimeout ?? TimeSpan.FromSeconds(ProjectSelectSettleTimeoutSeconds);
             _projectSelectPollIntervalMs = projectSelectPollIntervalMs > 0 ? projectSelectPollIntervalMs : 1;
             _clipboardReader = clipboardReader ?? delegate { return ClipboardImageReader.ReadDibAsBmp(); };
+            // Ticket #60 (ADR-0022 Probe 1): clipboard poll/retry bounds
+            // (default ~2 s at 100 ms intervals); tests pass 0 ms spacing
+            // so retries run instantaneously with zero sleep.
+            _clipboardRetryAttempts = clipboardRetryAttempts > 0 ? clipboardRetryAttempts : 1;
+            _clipboardRetryIntervalMs = clipboardRetryIntervalMs > 0 ? clipboardRetryIntervalMs : 0;
             // Ticket #25: production default is the Win32 PrintWindow lane
             // (BuilderWindowCapture), which needs the project/page context
             // CapturePreview publishes on the STA thread just before
@@ -5988,6 +5997,17 @@ namespace CitechMcp.Server.GraphicsBuilder
         /// errors solely because the full lane failed. Thumbnail mode
         /// never invokes the delegate. Unknown modes fail
         /// <c>validation_failed</c> before the modal check/STA work.
+        ///
+        /// Ticket #60 (ADR-0022 Probe 1, <c>mode:"full"</c> only):
+        /// Lane 1 is now the uncropped <c>clipboard_full</c> lane —
+        /// <c>PageThumbnailToClipboard(page_width)</c> clamped to
+        /// [512, 4096] (1920 default when <c>PageAppearanceGetEx</c> is
+        /// unreadable), clipboard poll/retry, BMP→PNG re-encode — then
+        /// Lane 2 <c>full_window</c>, Lane 3 <c>com_thumbnail</c>,
+        /// Lane 4 <c>clipboard_thumbnail</c>(512). Every full-mode
+        /// capture carries <c>PageWidth</c>/<c>PageHeight</c>/<c>Cropped</c>
+        /// when page dimensions were readable; RPC session loss on any
+        /// COM lane rethrows. Thumbnail mode is unchanged.
         /// </summary>
         public PreviewCapture CapturePreview(string projectName, string pageName, string mode)
         {
@@ -6004,12 +6024,54 @@ namespace CitechMcp.Server.GraphicsBuilder
                 var laneAttempts = new List<string>();
                 var laneFailures = new List<string>();
 
-                // Lane 0 (mode:"full" only, ticket #25): restore-first
-                // whole-client-area PrintWindow capture. Any failure —
-                // thrown, null, empty/corrupt/blank — falls through to
-                // the V1 thumbnail lanes below, never an error by itself.
+                int? pageWidth = null;
+                int? pageHeight = null;
+
                 if (fullMode)
                 {
+                    // Ticket #60 (ADR-0022 Probe 1): page canvas size from
+                    // PageAppearanceGetEx drives the uncropped lane and the
+                    // cropped metadata. Non-RPC failure leaves the dims
+                    // null (1920 default request); RPC session loss
+                    // rethrows so RunSta resets the dead RCW.
+                    TryReadPageDimensionsOnSta(out pageWidth, out pageHeight);
+                    int targetWidth = pageWidth.HasValue ? pageWidth.Value : 1920;
+                    short clipboardFullSize = (short)Math.Min(Math.Max(targetWidth, 512), 4096);
+
+                    // Lane 1 (mode:"full" only, ticket #60): uncropped
+                    // full-canvas PageThumbnailToClipboard(page_width).
+                    // The clipboard read polls/retries (Probe 1 proved
+                    // nSize=1024 can return NULL immediately, settling
+                    // after ~500 ms). A BMP at full resolution is
+                    // re-encoded to PNG so the MCP image block is not an
+                    // ~8 MB raw BMP. Any non-RPC failure falls through.
+                    laneAttempts.Add(PreviewCaptureSources.ClipboardFull);
+                    try
+                    {
+                        InvokeOnSta(MemberPageThumbnailToClipboard, clipboardFullSize);
+                        byte[] clipboardBytes = ReadClipboardWithRetry();
+                        PreviewCapture capture = TryDecodePreview(clipboardBytes, PreviewCaptureSources.ClipboardFull, laneFailures);
+                        if (capture != null)
+                        {
+                            TryReEncodeBmpAsPng(capture);
+                            ApplyPageMetadata(capture, pageWidth, pageHeight);
+                            return capture;
+                        }
+                    }
+                    catch (ComInvocationException ex)
+                    {
+                        if (IsRpcSessionLoss(ex)) throw;
+                        laneFailures.Add(PreviewCaptureSources.ClipboardFull + ": " + ex.Message);
+                    }
+                    catch (Exception ex)
+                    {
+                        laneFailures.Add(PreviewCaptureSources.ClipboardFull + ": " + ex.Message);
+                    }
+
+                    // Lane 2 (mode:"full" only, ticket #25): restore-first
+                    // whole-client-area PrintWindow capture. Any failure —
+                    // thrown, null, empty/corrupt/blank — falls through to
+                    // the thumbnail lanes below, never an error by itself.
                     laneAttempts.Add(PreviewCaptureSources.FullWindow);
                     try
                     {
@@ -6019,6 +6081,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                         PreviewCapture capture = TryDecodePreview(fullBytes, PreviewCaptureSources.FullWindow, laneFailures);
                         if (capture != null)
                         {
+                            ApplyPageMetadata(capture, pageWidth, pageHeight);
                             return capture;
                         }
                     }
@@ -6028,7 +6091,8 @@ namespace CitechMcp.Server.GraphicsBuilder
                     }
                 }
 
-                // Lane 1: COM thumbnail SAFEARRAY.
+                // Lane 3 in full mode (Lane 1 in thumbnail mode, unchanged):
+                // COM thumbnail SAFEARRAY.
                 laneAttempts.Add(PreviewCaptureSources.ComThumbnail);
                 try
                 {
@@ -6036,37 +6100,55 @@ namespace CitechMcp.Server.GraphicsBuilder
                     PreviewCapture capture = TryDecodePreview(thumbnail, PreviewCaptureSources.ComThumbnail, laneFailures);
                     if (capture != null)
                     {
+                        if (fullMode)
+                        {
+                            ApplyPageMetadata(capture, pageWidth, pageHeight);
+                        }
+
                         return capture;
                     }
                 }
                 catch (ComInvocationException ex)
                 {
+                    if (fullMode && IsRpcSessionLoss(ex)) throw;
                     laneFailures.Add(PreviewCaptureSources.ComThumbnail + ": " + ex.Message);
                 }
 
-                // Lane 2: clipboard thumbnail of the now-current page.
+                // Lane 4 in full mode (Lane 2 in thumbnail mode): clipboard
+                // thumbnail of the now-current page. In full mode the
+                // clipboard read uses the same poll/retry helper as Lane 1.
                 laneAttempts.Add(PreviewCaptureSources.ClipboardThumbnail);
                 try
                 {
                     InvokeOnSta(MemberPageThumbnailToClipboard, ClipboardThumbnailSizePixels);
-                    byte[] clipboardBytes = _clipboardReader();
+                    byte[] clipboardBytes = fullMode ? ReadClipboardWithRetry() : _clipboardReader();
                     PreviewCapture capture = TryDecodePreview(clipboardBytes, PreviewCaptureSources.ClipboardThumbnail, laneFailures);
                     if (capture != null)
                     {
+                        if (fullMode)
+                        {
+                            ApplyPageMetadata(capture, pageWidth, pageHeight);
+                        }
+
                         return capture;
                     }
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (fullMode && IsRpcSessionLoss(ex)) throw;
+                    laneFailures.Add(PreviewCaptureSources.ClipboardThumbnail + ": " + ex.Message);
                 }
                 catch (Exception ex)
                 {
                     // Any clipboard-lane failure (COM or the local
                     // clipboard reader — e.g. ExternalException /
                     // InvalidOperationException) falls through cleanly
-                    // to preview_failed, consistent with Lane 0.
+                    // to preview_failed, consistent with the full lanes.
                     laneFailures.Add(PreviewCaptureSources.ClipboardThumbnail + ": " + ex.Message);
                 }
 
-                // Lane 3 (cropped full-resolution fallback): no evidenced
-                // member — see method remarks. Not attempted.
+                // No further lanes (ticket #60 clipboard_full supersedes
+                // the old unevidenced cropped-fallback note).
                 var details = new Dictionary<string, object>
                 {
                     { "project_name", projectName },
@@ -6076,7 +6158,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                     { "lane_failures", laneFailures.Cast<object>().ToList() }
                 };
                 string laneSummary = fullMode
-                    ? "full-window, COM thumbnail, and clipboard thumbnail lanes all failed"
+                    ? "clipboard-full, full-window, COM thumbnail, and clipboard thumbnail lanes all failed"
                     : "COM thumbnail and clipboard thumbnail lanes both failed; no full-resolution capture member is evidenced in the Builder COM surface";
                 throw new ToolException(
                     ToolErrorCode.PreviewFailed,
@@ -6141,6 +6223,116 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 if (laneFailures != null) laneFailures.Add(prefix + "bytes did not decode as an image (" + ex.GetType().Name + ").");
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Ticket #60: reads <c>PageAppearanceGetEx</c> page dimensions on
+        /// the STA thread. Non-RPC failure leaves both null (caller falls
+        /// back to the 1920 default request size); RPC session loss
+        /// rethrows so <see cref="RunSta{T}"/> resets the dead RCW.
+        /// </summary>
+        private void TryReadPageDimensionsOnSta(out int? pageWidth, out int? pageHeight)
+        {
+            pageWidth = null;
+            pageHeight = null;
+            try
+            {
+                ComInvocationResult result = InvokeOnSta(
+                    MemberPageAppearanceGetEx,
+                    ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Int16(), ComOut.Bool(),
+                    ComOut.Int16(), ComOut.Int16(), ComOut.Int32(), ComOut.Int32());
+                PageAppearanceInfo info = PageAppearanceFromGetEx(result);
+                if (info.Width.HasValue && info.Height.HasValue && info.Width.Value > 0 && info.Height.Value > 0)
+                {
+                    pageWidth = info.Width.Value;
+                    pageHeight = info.Height.Value;
+                }
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+            }
+        }
+
+        /// <summary>
+        /// Ticket #60 (ADR-0022 Probe 1): polls the clipboard reader until
+        /// it yields bytes or the attempt budget is spent (default ~2 s at
+        /// 100 ms intervals; tests use 0 ms spacing). Reader exceptions
+        /// propagate immediately to the calling lane's failure handling.
+        /// </summary>
+        private byte[] ReadClipboardWithRetry()
+        {
+            byte[] bytes = null;
+            for (int attempt = 0; attempt < _clipboardRetryAttempts; attempt++)
+            {
+                bytes = _clipboardReader();
+                if (bytes != null && bytes.Length > 0)
+                {
+                    return bytes;
+                }
+
+                if (attempt < _clipboardRetryAttempts - 1 && _clipboardRetryIntervalMs > 0)
+                {
+                    Thread.Sleep(_clipboardRetryIntervalMs);
+                }
+            }
+
+            return bytes;
+        }
+
+        /// <summary>
+        /// Ticket #60: stamps <c>page_width</c>/<c>page_height</c> and the
+        /// derived <c>cropped</c> flag onto a full-mode capture. When page
+        /// dimensions are unknown both stay null and cropped stays null.
+        /// </summary>
+        private static void ApplyPageMetadata(PreviewCapture capture, int? pageWidth, int? pageHeight)
+        {
+            if (capture == null)
+            {
+                return;
+            }
+
+            if (pageWidth.HasValue && pageHeight.HasValue)
+            {
+                capture.PageWidth = pageWidth.Value;
+                capture.PageHeight = pageHeight.Value;
+                capture.Cropped = capture.Width != pageWidth.Value || capture.Height != pageHeight.Value;
+            }
+        }
+
+        /// <summary>
+        /// Ticket #60: re-encodes a full-resolution BMP decode-validated
+        /// capture as PNG (~50–150 KB instead of an ~8 MB raw BMP for the
+        /// MCP image block). Any failure keeps the original valid BMP.
+        /// </summary>
+        private static void TryReEncodeBmpAsPng(PreviewCapture capture)
+        {
+            if (capture == null || capture.ImageBytes == null || capture.ImageBytes.Length == 0
+                || !string.Equals(capture.MimeType, "image/bmp", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            try
+            {
+                using (var stream = new MemoryStream(capture.ImageBytes))
+                using (Image image = Image.FromStream(stream))
+                using (Bitmap bitmap = new Bitmap(image))
+                using (var pngStream = new MemoryStream())
+                {
+                    bitmap.Save(pngStream, ImageFormat.Png);
+                    byte[] png = pngStream.ToArray();
+                    if (png.Length > 0)
+                    {
+                        capture.ImageBytes = png;
+                        capture.MimeType = "image/png";
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Keep the original valid BMP bytes.
             }
         }
 

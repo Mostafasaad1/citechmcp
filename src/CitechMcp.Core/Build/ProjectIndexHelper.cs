@@ -70,6 +70,29 @@ namespace CitechMcp.Core.Build
             // AN/TRENDNO/PEN1..): ReIndex.exe with PAGE exits 0
             // ("result: 0") and recreates pgtrend.NDX.
             map["pgtrend"] = "PAGE";
+            // Ticket #60 / ADR-0022 Probe 2 (2026-12-13): exhaustive
+            // vendor audit of all 19 pg*.dbf stems (21 projects each,
+            // ReIndex.exe on temp copies): key = first header field,
+            // proven by a byte-size-identical recreated .NDX (exit 0
+            // alone never proves a key — ReIndex accepts any existing
+            // column). 18 stems key on PAGE; pglang's only field is
+            // NATIVE (PAGE exits 5). Adds the 15 stems missing from
+            // the reactive pgdynobj/pgbutton/pgtouch/pgtrend patches.
+            map["pgadv"] = "PAGE";
+            map["pgalmind"] = "PAGE";
+            map["pgansym"] = "PAGE";
+            map["pgbar"] = "PAGE";
+            map["pgcol"] = "PAGE";
+            map["pgkey"] = "PAGE";
+            map["pglibobj"] = "PAGE";
+            map["pgnum"] = "PAGE";
+            map["pgsizmve"] = "PAGE";
+            map["pgslider"] = "PAGE";
+            map["pgstr"] = "PAGE";
+            map["pgsym"] = "PAGE";
+            map["pgtext"] = "PAGE";
+            map["pgvertex"] = "PAGE";
+            map["pglang"] = "NATIVE";
             // Phase N live probe: vendor ReIndex rejects EQUIP on its
             // logical identity NAME (exit 9) and accepts CLUSTER
             // (exit 0, index created) — the vendor DbaIndexManager key

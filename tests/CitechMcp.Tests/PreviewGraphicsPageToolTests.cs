@@ -306,6 +306,52 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void FullModeClipboardFullEmitsCaptureAndPageMetadataUncropped()
+        {
+            byte[] png = TestImages.MakePng(6, 4);
+            _bridge.PreviewBytes = png;
+            _bridge.PreviewWidth = 1920;
+            _bridge.PreviewHeight = 1080;
+            _bridge.PreviewPageWidth = 1920;
+            _bridge.PreviewPageHeight = 1080;
+            _bridge.PreviewCropped = false;
+            _bridge.PreviewCaptureSource = PreviewCaptureSources.ClipboardFull;
+
+            ToolResult result = Preview(mode: PreviewModes.Full);
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal("clipboard_full", data["capture_source"]);
+            Assert.Equal(1920, data["width"]);
+            Assert.Equal(1080, data["height"]);
+            Assert.Equal(1920, data["capture_width"]);
+            Assert.Equal(1080, data["capture_height"]);
+            Assert.Equal(1920, data["page_width"]);
+            Assert.Equal(1080, data["page_height"]);
+            Assert.Equal(false, data["cropped"]);
+        }
+
+        [Fact]
+        public void FullModeMetadataOmitsPageFieldsWhenUnknownButEmitsCaptureDimensions()
+        {
+            byte[] png = TestImages.MakePng(6, 4);
+            _bridge.PreviewBytes = png;
+            _bridge.PreviewWidth = 6;
+            _bridge.PreviewHeight = 4;
+            _bridge.PreviewCaptureSource = PreviewCaptureSources.ComThumbnail;
+
+            ToolResult result = Preview(mode: PreviewModes.Full);
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(6, data["capture_width"]);
+            Assert.Equal(4, data["capture_height"]);
+            Assert.False(data.ContainsKey("page_width"));
+            Assert.False(data.ContainsKey("page_height"));
+            Assert.False(data.ContainsKey("cropped"));
+        }
+
+        [Fact]
         public void FullModeProjectMismatchPropagates()
         {
             _bridge.OpenProjectOverride = "OtherProj";

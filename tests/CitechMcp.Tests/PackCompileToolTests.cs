@@ -243,6 +243,77 @@ namespace CitechMcp.Tests
             Assert.True(File.Exists(Path.Combine(_projectDirectory, "PGTREND.NDX")));
         }
 
+        // Ticket #60 (ADR-0022 Probe 2): complete 19-stem pg*.dbf audit.
+        // 18 stems key on PAGE (first header field); pglang's only field
+        // is NATIVE. Every shipped index was recreated byte-size-identical
+        // by vendor ReIndex.exe on that key (exit 0 alone never proves a
+        // key, since ReIndex accepts any existing column).
+        [Theory]
+        [InlineData("pgadv", "PAGE")]
+        [InlineData("pgalmind", "PAGE")]
+        [InlineData("pgansym", "PAGE")]
+        [InlineData("pgbar", "PAGE")]
+        [InlineData("pgbutton", "PAGE")]
+        [InlineData("pgcol", "PAGE")]
+        [InlineData("pgdynobj", "PAGE")]
+        [InlineData("pgkey", "PAGE")]
+        [InlineData("pglang", "NATIVE")]
+        [InlineData("pglibobj", "PAGE")]
+        [InlineData("pgnum", "PAGE")]
+        [InlineData("pgsizmve", "PAGE")]
+        [InlineData("pgslider", "PAGE")]
+        [InlineData("pgstr", "PAGE")]
+        [InlineData("pgsym", "PAGE")]
+        [InlineData("pgtext", "PAGE")]
+        [InlineData("pgtouch", "PAGE")]
+        [InlineData("pgtrend", "PAGE")]
+        [InlineData("pgvertex", "PAGE")]
+        public void ProjectIndexHelper_AllNineteenPgStemsMapToSpikeVerifiedKey(string stem, string expectedKey)
+        {
+            string keyColumn;
+            Assert.True(ProjectIndexHelper.TryGetKeyColumn(stem, out keyColumn), "missing index mapping for " + stem);
+            Assert.Equal(expectedKey, keyColumn);
+        }
+
+        [Fact]
+        public void Pack_WithIndexRebuilder_RebuildsAllNineteenPgIndexes()
+        {
+            string[] pageStems =
+            {
+                "pgadv", "pgalmind", "pgansym", "pgbar", "pgbutton", "pgcol",
+                "pgdynobj", "pgkey", "pglibobj", "pgnum", "pgsizmve", "pgslider",
+                "pgstr", "pgsym", "pgtext", "pgtouch", "pgtrend", "pgvertex"
+            };
+            foreach (string stem in pageStems)
+            {
+                WriteDbf(Path.Combine(_projectDirectory, stem + ".DBF"),
+                    new[] { "PAGE", "AN" }, new[] { 'C', 'C' }, new[] { 20, 8 },
+                    new object[] { false, "Home", "1" });
+            }
+
+            WriteDbf(Path.Combine(_projectDirectory, "pglang.DBF"),
+                new[] { "NATIVE" }, new[] { 'C' }, new[] { 20 },
+                new object[] { false, "en" });
+
+            var rebuilder = new FakeProjectIndexRebuilder();
+            _context.IndexRebuilder = rebuilder;
+
+            ToolResult result = Dispatch("pack_project", Args(Project));
+
+            Assert.True(result.Ok);
+            foreach (string stem in pageStems)
+            {
+                string dbfFileName = stem + ".DBF";
+                Assert.Contains(rebuilder.Requests,
+                    r => string.Equals(r.DbfFileName, dbfFileName, StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "PAGE");
+                Assert.True(File.Exists(Path.Combine(_projectDirectory, stem + ".NDX")), stem + ".NDX missing");
+            }
+
+            Assert.Contains(rebuilder.Requests,
+                r => string.Equals(r.DbfFileName, "pglang.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "NATIVE");
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "pglang.NDX")));
+        }
+
         /// <summary>
         /// ADR 0011 failure path: a per-table rebuild failure keeps pack
         /// successful (ok:true), reports indexes_rebuilt without the

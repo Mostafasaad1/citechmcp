@@ -28,7 +28,9 @@ namespace CitechMcp.Tests
         private readonly FakeCitectHostEnvironment _host = new FakeCitectHostEnvironment();
         private readonly FakeComInvoker _invoker = new FakeComInvoker();
 
-        private GraphicsBuilderBridge CreateBridge(Func<ModalDialogInfo> modalProbe = null, Func<byte[]> clipboardReader = null, Func<byte[]> fullWindowCapture = null)
+        private const int RpcCallFailed = unchecked((int)0x800706BE);
+
+        private GraphicsBuilderBridge CreateBridge(Func<ModalDialogInfo> modalProbe = null, Func<byte[]> clipboardReader = null, Func<byte[]> fullWindowCapture = null, int clipboardRetryAttempts = 5, int clipboardRetryIntervalMs = 0)
         {
             return new GraphicsBuilderBridge(
                 _host,
@@ -43,7 +45,17 @@ namespace CitechMcp.Tests
                 null,
                 null,
                 clipboardReader ?? (delegate { return null; }),
-                fullWindowCapture: fullWindowCapture);
+                fullWindowCapture: fullWindowCapture,
+                clipboardRetryAttempts: clipboardRetryAttempts,
+                clipboardRetryIntervalMs: clipboardRetryIntervalMs);
+        }
+
+        private void ScriptPageAppearance(int width, int height)
+        {
+            _invoker.On("PageAppearanceGetEx", delegate(object[] args)
+            {
+                return new ComInvocationResult(null, new object[] { "qq", "Standard", "blank", (short)7, true, (short)width, (short)height, 0, 0 });
+            });
         }
 
         [Fact]
@@ -260,13 +272,108 @@ namespace CitechMcp.Tests
         // fallback to the exact V1 thumbnail lane order.
         // ------------------------------------------------------------------
 
+        // Ticket #60 (ADR-0022 Probe 1): mode:"full" now runs the
+        // uncropped clipboard_full lane BEFORE full_window, so the old
+        // #25 test above (full_window with zero PageThumbnailToClipboard
+        // calls) is superseded by the fallback test below plus the new
+        // clipboard_full primary-lane tests.
+
         [Fact]
-        public void FullModeReturnsFullWindowCaptureWithoutThumbnailLanes()
+        public void FullModeClipboardFullIsPrimaryLaneReEncodesBmpToPngAndReportsUncropped()
+        {
+            byte[] bmp = TestImages.MakeBmp(8, 5);
+            object[] clipboardArgs = null;
+            int fullCalls = 0;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            ScriptPageAppearance(8, 5);
+            _invoker.On("PageThumbnailToClipboard", delegate(object[] args)
+            {
+                clipboardArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                clipboardReader: delegate { return bmp; },
+                fullWindowCapture: delegate { fullCalls++; return TestImages.MakePng(8, 5); }))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Full);
+
+                Assert.Equal(PreviewCaptureSources.ClipboardFull, capture.CaptureSource);
+                Assert.Equal("clipboard_full", capture.CaptureSource);
+                Assert.Equal("image/png", capture.MimeType);
+                Assert.Equal(8, capture.Width);
+                Assert.Equal(5, capture.Height);
+                Assert.Equal<int?>(8, capture.PageWidth);
+                Assert.Equal<int?>(5, capture.PageHeight);
+                Assert.Equal<bool?>(false, capture.Cropped);
+                Assert.NotEqual(bmp, capture.ImageBytes);
+                Assert.True(capture.ImageBytes.Length >= 8
+                    && capture.ImageBytes[0] == 0x89 && capture.ImageBytes[1] == 0x50
+                    && capture.ImageBytes[2] == 0x4E && capture.ImageBytes[3] == 0x47,
+                    "clipboard_full BMP must be re-encoded to PNG");
+                Assert.Equal((short)512, clipboardArgs[0]);
+                Assert.Equal(0, fullCalls);
+                Assert.Equal(0, _invoker.CallCount("PageGetThumbnail"));
+            }
+        }
+
+        [Fact]
+        public void FullModeClipboardFullRequestsPageWidth()
+        {
+            byte[] bmp = TestImages.MakeBmp(6, 4);
+            object[] clipboardArgs = null;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            ScriptPageAppearance(1920, 1080);
+            _invoker.On("PageThumbnailToClipboard", delegate(object[] args)
+            {
+                clipboardArgs = args;
+                return new ComInvocationResult(null, null);
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(clipboardReader: delegate { return bmp; }))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Full);
+
+                Assert.Equal("clipboard_full", capture.CaptureSource);
+                Assert.Equal((short)1920, clipboardArgs[0]);
+                Assert.Equal<int?>(1920, capture.PageWidth);
+                Assert.Equal<int?>(1080, capture.PageHeight);
+                Assert.Equal<bool?>(true, capture.Cropped);
+            }
+        }
+
+        [Fact]
+        public void FullModeClipboardFullRetriesUntilClipboardSettles()
+        {
+            byte[] bmp = TestImages.MakeBmp(8, 5);
+            int reads = 0;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            ScriptPageAppearance(8, 5);
+            _invoker.OnReturns("PageThumbnailToClipboard", null);
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                clipboardReader: delegate { reads++; return reads < 3 ? null : bmp; },
+                clipboardRetryAttempts: 5, clipboardRetryIntervalMs: 0))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Full);
+
+                Assert.Equal("clipboard_full", capture.CaptureSource);
+                Assert.Equal(3, reads);
+            }
+        }
+
+        [Fact]
+        public void FullModeFallsBackToFullWindowWithCroppedTrueWhenClipboardFullUnavailable()
         {
             byte[] fullPng = TestImages.MakePng(8, 5);
             int fullCalls = 0;
             _invoker.OnReturns("ProjectSelected", "qq");
             _invoker.OnReturns("PageName", "Home");
+            ScriptPageAppearance(1920, 1080);
+            _invoker.OnReturns("PageThumbnailToClipboard", null);
 
             using (GraphicsBuilderBridge bridge = CreateBridge(
                 fullWindowCapture: delegate { fullCalls++; return fullPng; }))
@@ -277,10 +384,53 @@ namespace CitechMcp.Tests
                 Assert.Equal("image/png", capture.MimeType);
                 Assert.Equal(8, capture.Width);
                 Assert.Equal(5, capture.Height);
+                Assert.Equal<int?>(1920, capture.PageWidth);
+                Assert.Equal<int?>(1080, capture.PageHeight);
+                Assert.Equal<bool?>(true, capture.Cropped);
                 Assert.Equal(fullPng, capture.ImageBytes);
                 Assert.Equal(1, fullCalls);
                 Assert.Equal(0, _invoker.CallCount("PageGetThumbnail"));
+                Assert.Equal(1, _invoker.CallCount("PageThumbnailToClipboard"));
+            }
+        }
+
+        [Fact]
+        public void FullModeRpcSessionLossFromPageAppearancePropagates()
+        {
+            int fullCalls = 0;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            _invoker.OnThrows("PageAppearanceGetEx", RpcCallFailed, "RPC server unavailable");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { fullCalls++; return TestImages.MakePng(8, 5); }))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    () => bridge.CapturePreview("qq", "Home", PreviewModes.Full));
+
+                Assert.Equal("internal_error", ex.Code.ToWireString());
+                Assert.Equal(0, fullCalls);
                 Assert.Equal(0, _invoker.CallCount("PageThumbnailToClipboard"));
+            }
+        }
+
+        [Fact]
+        public void FullModeRpcSessionLossFromClipboardFullPropagatesWithoutFallback()
+        {
+            int fullCalls = 0;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            ScriptPageAppearance(1920, 1080);
+            _invoker.OnThrows("PageThumbnailToClipboard", RpcCallFailed, "RPC call failed");
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(
+                fullWindowCapture: delegate { fullCalls++; return TestImages.MakePng(8, 5); }))
+            {
+                ToolException ex = Assert.Throws<ToolException>(
+                    () => bridge.CapturePreview("qq", "Home", PreviewModes.Full));
+
+                Assert.Equal("internal_error", ex.Code.ToWireString());
+                Assert.Equal(0, fullCalls);
             }
         }
 
@@ -384,8 +534,10 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void FullModeAllLanesFailingReportsFullWindowFirst()
+        public void FullModeAllLanesFailingReportsClipboardFullFirst()
         {
+            // Ticket #60 lane order supersedes #25: clipboard_full first,
+            // then full_window, com_thumbnail, clipboard_thumbnail.
             _invoker.OnReturns("ProjectSelected", "qq");
             _invoker.OnReturns("PageName", "Home");
             _invoker.OnReturns("PageGetThumbnail", new byte[0]);
@@ -400,11 +552,12 @@ namespace CitechMcp.Tests
                 Assert.Equal("preview_failed", ex.Code.ToWireString());
                 Dictionary<string, object> details = Assert.IsType<Dictionary<string, object>>(ex.Details);
                 var lanes = Assert.IsType<List<object>>(details["lanes_attempted"]);
-                Assert.Equal("full_window", lanes[0].ToString());
+                Assert.Equal("clipboard_full", lanes[0].ToString());
+                Assert.Equal("full_window", lanes[1].ToString());
                 Assert.Contains("com_thumbnail", lanes.Select(o => o.ToString()));
                 Assert.Contains("clipboard_thumbnail", lanes.Select(o => o.ToString()));
                 var failures = Assert.IsType<List<object>>(details["lane_failures"]);
-                Assert.Equal(3, failures.Count);
+                Assert.Equal(4, failures.Count);
             }
         }
 

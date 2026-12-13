@@ -16,6 +16,9 @@ namespace CitechMcp.Core.Seams
         /// <summary><c>PageThumbnailToClipboard(Size)</c> + clipboard DIB lane (TLB + Extensibility help).</summary>
         public const string ClipboardThumbnail = "clipboard_thumbnail";
 
+        /// <summary>Uncropped full-canvas <c>PageThumbnailToClipboard(page_width)</c> lane (<c>mode:"full"</c>, ticket #60, ADR-0022 Probe 1).</summary>
+        public const string ClipboardFull = "clipboard_full";
+
         /// <summary>Whole Builder client-area <c>PrintWindow</c> lane (<c>mode:"full"</c>, ticket #25, ADR 0015 Lane A).</summary>
         public const string FullWindow = "full_window";
 
@@ -100,7 +103,7 @@ namespace CitechMcp.Core.Seams
     {
         public byte[] ImageBytes { get; set; }
 
-        /// <summary>Lane provenance: <c>full_window</c>, <c>com_thumbnail</c> or <c>clipboard_thumbnail</c> (or null when unknown/fake).</summary>
+        /// <summary>Lane provenance: <c>clipboard_full</c>, <c>full_window</c>, <c>com_thumbnail</c> or <c>clipboard_thumbnail</c> (or null when unknown/fake).</summary>
         public string CaptureSource { get; set; }
 
         /// <summary>Media type of <see cref="ImageBytes"/> (for example <c>image/png</c>), or null when unknown (the tool sniffs it).</summary>
@@ -109,5 +112,14 @@ namespace CitechMcp.Core.Seams
         public int Width { get; set; }
 
         public int Height { get; set; }
+
+        /// <summary>Ticket #60 (ADR-0022): page-canvas width from <c>PageAppearanceGetEx</c>, or null when unavailable.</summary>
+        public int? PageWidth { get; set; }
+
+        /// <summary>Ticket #60 (ADR-0022): page-canvas height from <c>PageAppearanceGetEx</c>, or null when unavailable.</summary>
+        public int? PageHeight { get; set; }
+
+        /// <summary>Ticket #60: true when the capture differs from the full page canvas (<c>Width != PageWidth || Height != PageHeight</c>); null when page dimensions are unknown.</summary>
+        public bool? Cropped { get; set; }
     }
 }

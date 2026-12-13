@@ -1674,8 +1674,33 @@ namespace CitechMcp.Core.Graphics
                 { "mime_type", sniffedMime },
                 { "width", width },
                 { "height", height },
-                { "capture_source", string.IsNullOrEmpty(captureSource) ? "unknown" : captureSource }
+                { "capture_source", string.IsNullOrEmpty(captureSource) ? "unknown" : captureSource },
+                // Ticket #60 (ADR-0022 Probe 1): additive capture/crop
+                // metadata. capture_width/height mirror the resolved
+                // capture dimensions; page/cropped emitted only when the
+                // bridge read PageAppearanceGetEx dimensions.
+                { "capture_width", width },
+                { "capture_height", height }
             };
+            if (capture.PageWidth.HasValue)
+            {
+                data["page_width"] = capture.PageWidth.Value;
+            }
+
+            if (capture.PageHeight.HasValue)
+            {
+                data["page_height"] = capture.PageHeight.Value;
+            }
+
+            if (capture.Cropped.HasValue)
+            {
+                data["cropped"] = capture.Cropped.Value;
+            }
+            else if (capture.PageWidth.HasValue && capture.PageHeight.HasValue)
+            {
+                data["cropped"] = width != capture.PageWidth.Value || height != capture.PageHeight.Value;
+            }
+
             return ToolResult.Success(data, warnings, imageBytes, sniffedMime);
         }
 
