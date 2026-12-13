@@ -82,7 +82,32 @@ namespace CitechMcp.Core.Graphics
                 { "alarm_indicator_enabled", "bool" },
                 { "scale_x", "scale" },
                 { "scale_y", "scale" },
-                { "rotate_deg", "rotate_deg" }
+                { "rotate_deg", "rotate_deg" },
+                // Ticket #52 visual design scalars (ADR-0021 §§1–3); the
+                // block keys button/gradient/effect_3d/alarm_indicator_style
+                // are intercepted in ParsePropertyEntries like the #46/#47
+                // animation blocks.
+                { "font", "font" },
+                { "font_size", "font_size" },
+                { "text_style", "text_style" },
+                { "text_align", "text_align" },
+                { "display_format", "display_format" },
+                { "line_width", "line_width" },
+                { "line_style", "line_style" },
+                { "rectangle_style", "rectangle_style" },
+                { "borderless", "bool" },
+                { "filled", "bool" },
+                { "corner_radius", "corner_radius" },
+                { "ellipse_style", "ellipse_style" },
+                { "start_angle", "angle" },
+                { "end_angle", "angle" },
+                // Block keys are intercepted in ParsePropertyEntries before
+                // this table is consulted; listing them keeps the
+                // unknown-property message complete.
+                { "button", "visual_block" },
+                { "gradient", "visual_block" },
+                { "effect_3d", "visual_block" },
+                { "alarm_indicator_style", "visual_block" }
             };
 
         private static readonly HashSet<string> DisplayValueTypes =
@@ -166,6 +191,25 @@ namespace CitechMcp.Core.Graphics
             public ArrangeObjectsSpec Arrange;
             public AffineScaleProperties AffineScale;
             public PagePropertiesSpec PageProperties;
+            // Ticket #52 visual design styling (ADR-0021 §§1–4).
+            public string Font;
+            public int? FontSize;
+            public int? TextStyle;
+            public int? TextAlignCode;
+            public string DisplayFormat;
+            public ButtonStyleSpec Button;
+            public int? LineWidth;
+            public int? LineStyleCode;
+            public int? RectangleStyleCode;
+            public bool? Borderless;
+            public bool? Filled;
+            public int? CornerRadius;
+            public GradientStyleSpec Gradient;
+            public Effect3dSpec Effect3d;
+            public int? EllipseStyleCode;
+            public int? StartAngle;
+            public int? EndAngle;
+            public AlarmIndicatorStyleSpec AlarmIndicatorStyle;
 
             public GraphicsPageMutation ToDto()
             {
@@ -227,7 +271,25 @@ namespace CitechMcp.Core.Graphics
                     FilePath = FilePath,
                     Arrange = Arrange,
                     AffineScale = AffineScale,
-                    PageProperties = PageProperties
+                    PageProperties = PageProperties,
+                    Font = Font,
+                    FontSize = FontSize,
+                    TextStyle = TextStyle,
+                    TextAlignCode = TextAlignCode,
+                    DisplayFormat = DisplayFormat,
+                    Button = Button,
+                    LineWidth = LineWidth,
+                    LineStyleCode = LineStyleCode,
+                    RectangleStyleCode = RectangleStyleCode,
+                    Borderless = Borderless,
+                    Filled = Filled,
+                    CornerRadius = CornerRadius,
+                    Gradient = Gradient,
+                    Effect3d = Effect3d,
+                    EllipseStyleCode = EllipseStyleCode,
+                    StartAngle = StartAngle,
+                    EndAngle = EndAngle,
+                    AlarmIndicatorStyle = AlarmIndicatorStyle
                 };
                 return dto;
             }
@@ -289,6 +351,19 @@ namespace CitechMcp.Core.Graphics
                 {
                     throw ValidationFailed(displayProject, canonicalPageName, symbolSetIssues,
                         "Graphics mutation batch failed Symbol Set offline Symbol validation; no mutation was applied and no Builder calls were made.");
+                }
+
+                // Button-symbol offline pre-validation (ticket #52,
+                // ADR-0021 §5): same cached-catalog pattern as Symbol
+                // Sets — a symbol button's {library_name, symbol_name}
+                // must exist in the active Include chain before any
+                // Snapshot Backup or Builder contact.
+                var buttonIssues = new List<object>();
+                ValidateButtonsOffline(displayProject, operations, buttonIssues);
+                if (buttonIssues.Count > 0)
+                {
+                    throw ValidationFailed(displayProject, canonicalPageName, buttonIssues,
+                        "Graphics mutation batch failed button Symbol offline validation; no mutation was applied and no Builder calls were made.");
                 }
 
                 // Genie substitution validation against the probed
@@ -1350,6 +1425,96 @@ namespace CitechMcp.Core.Graphics
                     continue;
                 }
 
+                // Ticket #52 visual blocks (ADR-0021 §§2–5): button,
+                // gradient, effect_3d and alarm_indicator_style parse
+                // offline into typed DTOs exactly like the V3.1 animation
+                // blocks. Explicit null clears gradient/effect_3d only
+                // (spike-locked resets); button/alarm blocks reject null.
+                string visualBlock = NormalizeVisualBlockKey(supplied);
+                if (visualBlock != null)
+                {
+                    if (!seen.Add(visualBlock))
+                    {
+                        issues.Add(OpIssue(i, "properties." + visualBlock,
+                            "operations[" + i + "].properties supplies '" + visualBlock + "' more than once (case-insensitively)."));
+                        continue;
+                    }
+
+                    if (pair.Value == null)
+                    {
+                        if (string.Equals(visualBlock, "gradient", StringComparison.Ordinal)
+                            || string.Equals(visualBlock, "effect_3d", StringComparison.Ordinal))
+                        {
+                            targetCleared.Add(visualBlock);
+                            continue;
+                        }
+
+                        issues.Add(OpIssue(i, "properties." + visualBlock,
+                            "operations[" + i + "].properties['" + visualBlock + "'] must not be null."));
+                        continue;
+                    }
+
+                    string visualError;
+                    if (string.Equals(visualBlock, "gradient", StringComparison.Ordinal))
+                    {
+                        GradientStyleSpec gradient;
+                        if (!VisualDesignStyling.TryParseGradient(pair.Value, out gradient, out visualError))
+                        {
+                            issues.Add(OpIssue(i, "properties.gradient",
+                                "operations[" + i + "].properties['gradient'] " + visualError));
+                        }
+                        else
+                        {
+                            parsed.Gradient = gradient;
+                            targetProperties["gradient"] = gradient.ToDictionary();
+                        }
+                    }
+                    else if (string.Equals(visualBlock, "effect_3d", StringComparison.Ordinal))
+                    {
+                        Effect3dSpec effect;
+                        if (!VisualDesignStyling.TryParseEffect3d(pair.Value, out effect, out visualError))
+                        {
+                            issues.Add(OpIssue(i, "properties.effect_3d",
+                                "operations[" + i + "].properties['effect_3d'] " + visualError));
+                        }
+                        else
+                        {
+                            parsed.Effect3d = effect;
+                            targetProperties["effect_3d"] = effect.ToDictionary();
+                        }
+                    }
+                    else if (string.Equals(visualBlock, "button", StringComparison.Ordinal))
+                    {
+                        ButtonStyleSpec button;
+                        if (!VisualDesignStyling.TryParseButton(pair.Value, out button, out visualError))
+                        {
+                            issues.Add(OpIssue(i, "properties.button",
+                                "operations[" + i + "].properties['button'] " + visualError));
+                        }
+                        else
+                        {
+                            parsed.Button = button;
+                            targetProperties["button"] = button.ToDictionary();
+                        }
+                    }
+                    else
+                    {
+                        AlarmIndicatorStyleSpec alarmStyle;
+                        if (!VisualDesignStyling.TryParseAlarmIndicatorStyle(pair.Value, out alarmStyle, out visualError))
+                        {
+                            issues.Add(OpIssue(i, "properties.alarm_indicator_style",
+                                "operations[" + i + "].properties['alarm_indicator_style'] " + visualError));
+                        }
+                        else
+                        {
+                            parsed.AlarmIndicatorStyle = alarmStyle;
+                            targetProperties["alarm_indicator_style"] = alarmStyle.ToDictionary();
+                        }
+                    }
+
+                    continue;
+                }
+
                 string canonical;
                 if (!PropertyKinds.TryGetValue(supplied, out canonical))
                 {
@@ -1393,7 +1558,7 @@ namespace CitechMcp.Core.Graphics
                 }
                 else
                 {
-                    targetProperties[canonical] = pair.Value;
+                    targetProperties[canonical] = VisualWireValue(parsed, canonical, pair.Value);
                 }
             }
 
@@ -1405,6 +1570,14 @@ namespace CitechMcp.Core.Graphics
             {
                 issues.Add(OpIssue(i, "properties.touch",
                     "operations[" + i + "].properties supplies both 'touch_cicode' and 'touch'; they are mutually exclusive — pass only one (legacy 'touch_cicode' remains supported as touch.down)."));
+            }
+
+            // Ticket #52: borderless is shorthand for rectangle_style, so
+            // supplying both in one operation is ambiguous and fails fast.
+            if (seen.Contains("borderless") && seen.Contains("rectangle_style"))
+            {
+                issues.Add(OpIssue(i, "properties.borderless",
+                    "operations[" + i + "].properties supplies both 'borderless' and 'rectangle_style'; they are mutually exclusive — 'borderless: true' is shorthand for rectangle_style 'none' and 'borderless: false' for 'border'."));
             }
 
             if (parsed.DisplayStates != null && targetProperties.ContainsKey("display_value"))
@@ -1495,6 +1668,177 @@ namespace CitechMcp.Core.Graphics
                         issues.Add(OpIssue(i, "properties." + canonical,
                             "operations[" + i + "].properties['" + canonical + "'] must be a boolean."));
                         return false;
+                    }
+
+                    if (string.Equals(canonical, "filled", StringComparison.Ordinal))
+                    {
+                        parsed.Filled = ignored;
+                    }
+                    else if (string.Equals(canonical, "borderless", StringComparison.Ordinal))
+                    {
+                        parsed.Borderless = ignored;
+                        // Shorthand derivation (ADR-0021 §2): SquareV3-only
+                        // rectangle style none/border. Class gating happens
+                        // in the bridge on the live object class.
+                        parsed.RectangleStyleCode = ignored ? 0 : 1;
+                    }
+
+                    return true;
+
+                // Ticket #52 visual scalars (ADR-0021 §§1–3): every range
+                // below is spike-locked and validated offline so invalid
+                // values never reach Graphics Builder.
+                case "font":
+                    {
+                        string fontText = value as string;
+                        if (fontText == null || string.IsNullOrWhiteSpace(fontText))
+                        {
+                            issues.Add(OpIssue(i, "properties." + canonical,
+                                "operations[" + i + "].properties['font'] must be a non-empty string."));
+                            return false;
+                        }
+
+                        parsed.Font = fontText.Trim();
+                        return true;
+                    }
+
+                case "font_size":
+                    if (!TopologyToolArguments.TryToInt(value, out parsedInt) || parsedInt < 1 || parsedInt > 255)
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['font_size'] must be an integer between 1 and 255 (values above 255 truncate to 255 on save, ADR-0021 §1)."));
+                        return false;
+                    }
+
+                    parsed.FontSize = parsedInt;
+                    return true;
+
+                case "text_style":
+                    {
+                        int styleCode;
+                        string styleError;
+                        if (!VisualDesignStyling.TryParseTextStyle(value, out styleCode, out styleError))
+                        {
+                            issues.Add(OpIssue(i, "properties." + canonical,
+                                "operations[" + i + "].properties['text_style'] " + styleError));
+                            return false;
+                        }
+
+                        parsed.TextStyle = styleCode;
+                        return true;
+                    }
+
+                case "text_align":
+                    {
+                        int alignCode;
+                        string alignError;
+                        if (!VisualDesignStyling.TryParseTextAlign(value, out alignCode, out alignError))
+                        {
+                            issues.Add(OpIssue(i, "properties." + canonical,
+                                "operations[" + i + "].properties['text_align'] " + alignError));
+                            return false;
+                        }
+
+                        parsed.TextAlignCode = alignCode;
+                        return true;
+                    }
+
+                case "display_format":
+                    {
+                        string formatText = value as string;
+                        if (formatText == null)
+                        {
+                            issues.Add(OpIssue(i, "properties." + canonical,
+                                "operations[" + i + "].properties['display_format'] must be a string."));
+                            return false;
+                        }
+
+                        parsed.DisplayFormat = formatText;
+                        return true;
+                    }
+
+                case "line_width":
+                    if (!TopologyToolArguments.TryToInt(value, out parsedInt) || parsedInt < 1 || parsedInt > 32)
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['line_width'] must be an integer between 1 and 32 (0 fails live; there is no width-0 borderless path, ADR-0021 §2)."));
+                        return false;
+                    }
+
+                    parsed.LineWidth = parsedInt;
+                    return true;
+
+                case "line_style":
+                    {
+                        int code;
+                        string enumError;
+                        if (!VisualDesignStyling.TryParseLineStyle(value, out code, out enumError))
+                        {
+                            issues.Add(OpIssue(i, "properties." + canonical,
+                                "operations[" + i + "].properties['line_style'] " + enumError));
+                            return false;
+                        }
+
+                        parsed.LineStyleCode = code;
+                        return true;
+                    }
+
+                case "rectangle_style":
+                    {
+                        int code;
+                        string enumError;
+                        if (!VisualDesignStyling.TryParseRectangleStyle(value, out code, out enumError))
+                        {
+                            issues.Add(OpIssue(i, "properties." + canonical,
+                                "operations[" + i + "].properties['rectangle_style'] " + enumError));
+                            return false;
+                        }
+
+                        parsed.RectangleStyleCode = code;
+                        return true;
+                    }
+
+                case "ellipse_style":
+                    {
+                        int code;
+                        string enumError;
+                        if (!VisualDesignStyling.TryParseEllipseStyle(value, out code, out enumError))
+                        {
+                            issues.Add(OpIssue(i, "properties." + canonical,
+                                "operations[" + i + "].properties['ellipse_style'] " + enumError));
+                            return false;
+                        }
+
+                        parsed.EllipseStyleCode = code;
+                        return true;
+                    }
+
+                case "corner_radius":
+                    if (!TopologyToolArguments.TryToInt(value, out parsedInt) || parsedInt < 0 || parsedInt > 32)
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['corner_radius'] must be an integer between 0 and 32 (SquareV3 only, ADR-0021 §2)."));
+                        return false;
+                    }
+
+                    parsed.CornerRadius = parsedInt;
+                    return true;
+
+                case "angle":
+                    if (!TopologyToolArguments.TryToInt(value, out parsedInt) || parsedInt < 0 || parsedInt > 360)
+                    {
+                        issues.Add(OpIssue(i, "properties." + canonical,
+                            "operations[" + i + "].properties['" + canonical + "'] must be an integer between 0 and 360 (negative angles are stored verbatim by COM and must be rejected offline, ADR-0021 §3)."));
+                        return false;
+                    }
+
+                    if (string.Equals(canonical, "start_angle", StringComparison.Ordinal))
+                    {
+                        parsed.StartAngle = parsedInt;
+                    }
+                    else
+                    {
+                        parsed.EndAngle = parsedInt;
                     }
 
                     return true;
@@ -1708,6 +2052,64 @@ namespace CitechMcp.Core.Graphics
         /// "#RRGGBB" string for non-flashing TrueColor, or a
         /// { color, flash_color } object for flashing TrueColor.
         /// </summary>
+        /// <summary>Canonical ticket #52 visual block key, or null when the key is not one.</summary>
+        private static string NormalizeVisualBlockKey(string supplied)
+        {
+            string normalized = (supplied ?? string.Empty).Trim().ToLowerInvariant().Replace("-", "_");
+            switch (normalized)
+            {
+                case "button":
+                case "gradient":
+                case "effect_3d":
+                case "alarm_indicator_style":
+                    return normalized;
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// Normalized wire mirror for ticket #52 scalars: enum names and
+        /// the text-style bitmask are stored in their canonical wire
+        /// forms; every other scalar keeps its caller-supplied value.
+        /// </summary>
+        private static object VisualWireValue(ParsedOperation parsed, string canonical, object rawValue)
+        {
+            switch (canonical)
+            {
+                case "font":
+                    return parsed.Font;
+                case "font_size":
+                    return parsed.FontSize;
+                case "text_style":
+                    return parsed.TextStyle;
+                case "text_align":
+                    return VisualDesignStyling.TextAlignName(parsed.TextAlignCode ?? -1);
+                case "display_format":
+                    return parsed.DisplayFormat;
+                case "line_width":
+                    return parsed.LineWidth;
+                case "line_style":
+                    return VisualDesignStyling.LineStyleName(parsed.LineStyleCode ?? -1);
+                case "rectangle_style":
+                    return VisualDesignStyling.RectangleStyleName(parsed.RectangleStyleCode ?? -1);
+                case "borderless":
+                    return parsed.Borderless;
+                case "filled":
+                    return parsed.Filled;
+                case "corner_radius":
+                    return parsed.CornerRadius;
+                case "ellipse_style":
+                    return VisualDesignStyling.EllipseStyleName(parsed.EllipseStyleCode ?? -1);
+                case "start_angle":
+                    return parsed.StartAngle;
+                case "end_angle":
+                    return parsed.EndAngle;
+                default:
+                    return rawValue;
+            }
+        }
+
         private static object ColorWireValue(GraphicsColorValue color)
         {
             if (color == null) return null;
@@ -2168,6 +2570,40 @@ namespace CitechMcp.Core.Graphics
                             : "properties.symbol_set." + issue.Field,
                         issue.Message);
                     if (issue.StateIndex.HasValue) entry["state_index"] = issue.StateIndex.Value;
+                    if (issue.LibraryName != null) entry["library_name"] = issue.LibraryName;
+                    if (issue.SymbolName != null) entry["symbol_name"] = issue.SymbolName;
+                    entry["suggestions"] = SuggestionDictionaries(issue.Suggestions);
+                    issues.Add(entry);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Ticket #52 offline button-symbol pre-validation: when any
+        /// operation carries a button with a library/symbol, load the
+        /// cached catalog for the target Project once and check the
+        /// pair against the active Include chain. Misses fail with
+        /// <c>validation_failed</c> issues carrying ranked suggestions
+        /// — before the Snapshot Backup and any Builder contact.
+        /// </summary>
+        private void ValidateButtonsOffline(string projectName, List<ParsedOperation> operations, List<object> issues)
+        {
+            bool anyButtonSymbol = operations.Any(o => o.Button != null && o.Button.HasLibraryOrSymbol);
+            if (!anyButtonSymbol) return;
+
+            GraphicsLibraryCatalog catalog = new GraphicsLibraryService(_context).GetLibraryCatalog(projectName);
+            foreach (ParsedOperation parsed in operations)
+            {
+                if (parsed.Button == null || !parsed.Button.HasLibraryOrSymbol) continue;
+                string prefix = "operations[" + parsed.Index + "].properties.button";
+                var buttonIssues = new List<SymbolSetValidationIssue>();
+                VisualDesignStyling.ValidateButtonAgainstCatalog(
+                    parsed.Button, catalog != null ? catalog.Entries : null, prefix, buttonIssues);
+                foreach (SymbolSetValidationIssue issue in buttonIssues)
+                {
+                    Dictionary<string, object> entry = OpIssue(parsed.Index,
+                        "properties.button." + issue.Field,
+                        issue.Message);
                     if (issue.LibraryName != null) entry["library_name"] = issue.LibraryName;
                     if (issue.SymbolName != null) entry["symbol_name"] = issue.SymbolName;
                     entry["suggestions"] = SuggestionDictionaries(issue.Suggestions);
