@@ -146,6 +146,36 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberAttributeTextFontSize = "AttributeTextFontSize";
         private const string MemberAttributeTextOnColourEx = "AttributeTextOnColourEx";
         private const string MemberAttributeTextOffColourEx = "AttributeTextOffColourEx";
+        // Ticket #52 visual design lane (ADR-0021 §§1–5, spike-locked names).
+        private const string MemberAttributeTextStyle = "AttributeTextStyle";
+        private const string MemberAttributeTextJustification = "AttributeTextJustification";
+        private const string MemberPropertiesButtonPutEx = "PropertiesButtonPutEx";
+        private const string MemberAttributeLineWidth = "AttributeLineWidth";
+        private const string MemberAttributeLineStyle = "AttributeLineStyle";
+        private const string MemberAttributeRectangleStyle = "AttributeRectangleStyle";
+        private const string MemberAttributeCornerRadius = "AttributeCornerRadius";
+        private const string MemberAttributeGradientMode = "AttributeGradientMode";
+        private const string MemberAttributeGradientOnColour = "AttributeGradientOnColour";
+        private const string MemberAttributeGradientOffColour = "AttributeGradientOffColour";
+        private const string MemberAttribute3dEffects = "Attribute3dEffects";
+        private const string MemberAttribute3dEffectDepth = "Attribute3dEffectDepth";
+        private const string MemberAttributeShadowOnColourEx = "AttributeShadowOnColourEx";
+        private const string MemberAttributeShadowOffColourEx = "AttributeShadowOffColourEx";
+        private const string MemberAttributeHiLightOnColourEx = "AttributeHiLightOnColourEx";
+        private const string MemberAttributeHiLightOffColourEx = "AttributeHiLightOffColourEx";
+        private const string MemberAttributeLoLightOnColourEx = "AttributeLoLightOnColourEx";
+        private const string MemberAttributeLoLightOffColourEx = "AttributeLoLightOffColourEx";
+        private const string MemberAttributeEllipseStyle = "AttributeEllipseStyle";
+        private const string MemberAttributeStartAngle = "AttributeStartAngle";
+        private const string MemberAttributeEndAngle = "AttributeEndAngle";
+        private const string MemberAlarmIndicatorSetFrameColor = "AlarmIndicatorSetFrameColor";
+        private const string MemberAlarmIndicatorSetBorderWidth = "AlarmIndicatorSetBorderWidth";
+        private const string MemberAlarmIndicatorSetBorderPadding = "AlarmIndicatorSetBorderPadding";
+        private const string MemberAlarmIndicatorSetBorderIsInside = "AlarmIndicatorSetBorderIsInside";
+        private const string MemberAlarmIndicatorSetFlagEnabled = "AlarmIndicatorSetFlagEnabled";
+        private const string MemberAlarmIndicatorSetFlagLocation = "AlarmIndicatorSetFlagLocation";
+        private const string MemberAlarmIndicatorSetEquipHierarchy = "AlarmIndicatorSetEquipHierarchy";
+        private const string MemberAlarmIndicatorSetInclude = "AlarmIndicatorSetInclude";
         private const string MemberAlarmIndicatorGetEnabled = "AlarmIndicatorGetEnabled";
         private const string MemberAlarmIndicatorGetExpr = "AlarmIndicatorGetExpr";
         private const string MemberAlarmIndicatorGetFrameColor = "AlarmIndicatorGetFrameColor";
@@ -578,6 +608,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 obj.AccessGeneral = TryReadAccessGeneralOnSta(obj);
                 PopulateTransformationsOnSta(obj);
                 obj.Access = TryReadAccessOnSta(obj);
+                PopulateVisualDesignOnSta(obj);
             }
 
             // Structured static colours (ticket #44): decode the Ex pair
@@ -594,11 +625,22 @@ namespace CitechMcp.Server.GraphicsBuilder
                 obj.TextColor = TryReadPropertyIntOnSta(MemberAttributeTextColour, obj);
                 obj.TextFont = TryReadPropertyStringOnSta(MemberAttributeTextFont, obj);
                 obj.TextFontSize = TryReadPropertyIntOnSta(MemberAttributeTextFontSize, obj);
+                // Ticket #52 typography read-back (ADR-0021 §1): Text-only,
+                // inside the existing exact-Text gate above.
+                obj.TextStyle = TryReadPropertyIntOnSta(MemberAttributeTextStyle, obj);
+                obj.TextJustification = TryReadPropertyIntOnSta(MemberAttributeTextJustification, obj);
                 obj.TextOnColorEx = TryReadPropertyIntOnSta(MemberAttributeTextOnColourEx, obj);
                 obj.TextOffColorEx = TryReadPropertyIntOnSta(MemberAttributeTextOffColourEx, obj);
                 obj.TextColorValue = StructuredColor(obj.TextOnColorEx, obj.TextOffColorEx, obj.TextColor);
                 obj.DisplayValue = TryReadDisplayValueOnSta(obj);
                 obj.DisplayStates = TryReadDisplayStatesOnSta(obj, obj.DisplayValue);
+                // Numeric display format (ADR-0020 §3: slot 0 holds the
+                // format string under numeric type) — gated on type 3 so
+                // plain/on_off texts never probe TextGet here (ticket #52).
+                if (obj.DisplayValue != null && obj.DisplayValue.Type.HasValue && obj.DisplayValue.Type.Value == 3)
+                {
+                    obj.DisplayFormat = TryReadDisplayFormatOnSta(obj);
+                }
             }
 
             if (isButton)
@@ -615,6 +657,96 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 obj.SymbolSet = TryReadSymbolSetOnSta(obj);
             }
+        }
+
+        /// <summary>
+        /// Ticket #52 shape/effect read-back (ADR-0021 §§2–3), called
+        /// only inside the !isGenie lane: line width/style and fill are
+        /// read on every non-Genie class (property-gets degrade to null
+        /// on DISP_E via the TryRead helpers; RPC aborts inspection),
+        /// rectangle style + corner radius are SquareV3-only (put+get
+        /// fail live on Circle/Text/Button), gradient is
+        /// SquareV3/CircleV2, and ellipse arcs are CircleV2-only (get
+        /// fails on SquareV3). Defaults are carried verbatim on the DTO;
+        /// the inspect mapping omits them.
+        /// </summary>
+        private void PopulateVisualDesignOnSta(GraphicsPageObject obj)
+        {
+            string normalized = GraphicsAnimationCompatibility.NormalizeClass(obj.ObjectType);
+            bool isSquare = string.Equals(normalized, GraphicsAnimationCompatibility.ClassSquareV3, StringComparison.Ordinal);
+            bool isCircle = string.Equals(normalized, GraphicsAnimationCompatibility.ClassCircleV2, StringComparison.Ordinal);
+
+            obj.LineWidth = TryReadPropertyIntOnSta(MemberAttributeLineWidth, obj);
+            obj.LineStyleCode = TryReadPropertyIntOnSta(MemberAttributeLineStyle, obj);
+            int? setFill = TryReadPropertyIntOnSta(MemberAttributeSetFill, obj);
+            obj.Filled = setFill.HasValue ? (bool?)(setFill.Value != 0) : null;
+
+            if (isSquare)
+            {
+                obj.RectangleStyleCode = TryReadPropertyIntOnSta(MemberAttributeRectangleStyle, obj);
+                obj.CornerRadius = TryReadPropertyIntOnSta(MemberAttributeCornerRadius, obj);
+            }
+
+            if (isSquare || isCircle)
+            {
+                int? gradientMode = TryReadPropertyIntOnSta(MemberAttributeGradientMode, obj);
+                if (gradientMode.HasValue && gradientMode.Value != 0)
+                {
+                    int? on = TryReadPropertyIntOnSta(MemberAttributeGradientOnColour, obj);
+                    int? off = TryReadPropertyIntOnSta(MemberAttributeGradientOffColour, obj);
+                    obj.Gradient = new GradientStyleSpec
+                    {
+                        ModeCode = gradientMode.Value,
+                        Color = GraphicsColorValue.DecodeOnOff(on, off)
+                    };
+                }
+            }
+
+            int? effectStyle = TryReadPropertyIntOnSta(MemberAttribute3dEffects, obj);
+            if (effectStyle.HasValue && effectStyle.Value != 0)
+            {
+                var effect = new Effect3dSpec
+                {
+                    StyleCode = effectStyle.Value,
+                    Depth = TryReadPropertyIntOnSta(MemberAttribute3dEffectDepth, obj),
+                    ShadowColor = GraphicsColorValue.DecodeOnOff(
+                        TryReadPropertyIntOnSta(MemberAttributeShadowOnColourEx, obj),
+                        TryReadPropertyIntOnSta(MemberAttributeShadowOffColourEx, obj)),
+                    HighlightColor = GraphicsColorValue.DecodeOnOff(
+                        TryReadPropertyIntOnSta(MemberAttributeHiLightOnColourEx, obj),
+                        TryReadPropertyIntOnSta(MemberAttributeHiLightOffColourEx, obj)),
+                    LowlightColor = GraphicsColorValue.DecodeOnOff(
+                        TryReadPropertyIntOnSta(MemberAttributeLoLightOnColourEx, obj),
+                        TryReadPropertyIntOnSta(MemberAttributeLoLightOffColourEx, obj))
+                };
+                obj.Effect3d = effect;
+            }
+
+            if (isCircle)
+            {
+                obj.EllipseStyleCode = TryReadPropertyIntOnSta(MemberAttributeEllipseStyle, obj);
+                obj.StartAngle = TryReadPropertyIntOnSta(MemberAttributeStartAngle, obj);
+                obj.EndAngle = TryReadPropertyIntOnSta(MemberAttributeEndAngle, obj);
+            }
+        }
+
+        private string TryReadDisplayFormatOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(
+                    MemberPropertiesDisplayValueTextGet,
+                    (short)0, ComOut.Str());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+
+            string format = result != null ? ToStringOrNull(result.Out(1)) : null;
+            return string.IsNullOrEmpty(format) ? null : format;
         }
 
         private AlarmIndicatorProperties TryReadAlarmIndicatorOnSta(GraphicsPageObject obj)
@@ -2366,7 +2498,12 @@ namespace CitechMcp.Server.GraphicsBuilder
             "display_value", "display_value_type", "touch_cicode",
             "alarm_indicator", "alarm_indicator_enabled",
             "symbol_set", "fill_color_animation", "fill_level", "display_states",
-            "movement", "scaling", "rotation", "slider", "touch", "access"
+            "movement", "scaling", "rotation", "slider", "touch", "access",
+            // Ticket #52 visual styling keys (inline == set_properties).
+            "font", "font_size", "text_style", "text_align", "display_format",
+            "button", "line_width", "line_style", "rectangle_style", "borderless",
+            "filled", "corner_radius", "gradient", "effect_3d",
+            "ellipse_style", "start_angle", "end_angle", "alarm_indicator_style"
         };
 
         private static bool MutationHasInlineProperties(GraphicsPageMutation mutation)
@@ -2388,6 +2525,14 @@ namespace CitechMcp.Server.GraphicsBuilder
                 || mutation.Movement != null || mutation.Scaling != null
                 || mutation.Rotation != null || mutation.Slider != null
                 || mutation.Touch != null || mutation.Access != null) return true;
+            if (mutation.Font != null || mutation.FontSize.HasValue || mutation.TextStyle.HasValue
+                || mutation.TextAlignCode.HasValue || mutation.DisplayFormat != null
+                || mutation.Button != null || mutation.LineWidth.HasValue || mutation.LineStyleCode.HasValue
+                || mutation.RectangleStyleCode.HasValue || mutation.Borderless.HasValue
+                || mutation.Filled.HasValue || mutation.CornerRadius.HasValue
+                || mutation.Gradient != null || mutation.Effect3d != null
+                || mutation.EllipseStyleCode.HasValue || mutation.StartAngle.HasValue
+                || mutation.EndAngle.HasValue || mutation.AlarmIndicatorStyle != null) return true;
             if (!isSymbolSetPlacement && mutation.SymbolSet != null) return true;
             if (mutation.Properties != null)
             {
@@ -2465,7 +2610,25 @@ namespace CitechMcp.Server.GraphicsBuilder
                 Rotation = mutation.Rotation,
                 Slider = mutation.Slider,
                 Touch = mutation.Touch,
-                Access = mutation.Access
+                Access = mutation.Access,
+                Font = mutation.Font,
+                FontSize = mutation.FontSize,
+                TextStyle = mutation.TextStyle,
+                TextAlignCode = mutation.TextAlignCode,
+                DisplayFormat = mutation.DisplayFormat,
+                Button = mutation.Button,
+                LineWidth = mutation.LineWidth,
+                LineStyleCode = mutation.LineStyleCode,
+                RectangleStyleCode = mutation.RectangleStyleCode,
+                Borderless = mutation.Borderless,
+                Filled = mutation.Filled,
+                CornerRadius = mutation.CornerRadius,
+                Gradient = mutation.Gradient,
+                Effect3d = mutation.Effect3d,
+                EllipseStyleCode = mutation.EllipseStyleCode,
+                StartAngle = mutation.StartAngle,
+                EndAngle = mutation.EndAngle,
+                AlarmIndicatorStyle = mutation.AlarmIndicatorStyle
             };
 
             mutation.AnimationNumber = placedAn;
@@ -2565,6 +2728,13 @@ namespace CitechMcp.Server.GraphicsBuilder
                 MemberAttributeLineColour, MemberAttributeLineOnColourEx, MemberAttributeLineOffColourEx, isFill: false);
             ApplyStaticColorOnSta(mutation, "text_color", mutation.TextColorValue,
                 MemberAttributeTextColour, MemberAttributeTextOnColourEx, MemberAttributeTextOffColourEx, isFill: false);
+
+            // Ticket #52 visual design lane (ADR-0021 §§1–5): typography,
+            // styled buttons, shape styling/effects, ellipse arcs and
+            // full alarm-indicator styling. Runs after the static-colour
+            // lane so an explicit `filled` wins over the TrueColor-fill
+            // SetFill side effect above.
+            ApplyVisualDesignOnSta(mutation);
 
             // Symbol Set authoring + explicit-null clear (ticket #45,
             // ADR-0020 §4/§5): only exact class "Set" accepts symbol_set;
@@ -3229,6 +3399,648 @@ namespace CitechMcp.Server.GraphicsBuilder
                 {
                     PropertyPutOnSta(MemberAttributeSetFill, true);
                 }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Ticket #52 visual design writes (ADR-0021 §§1–5)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Apply ticket #52 visual styling to the currently selected
+        /// object. Typed DTO fields win; direct-bag callers are parsed
+        /// through the same Core validators (invalid direct values fail
+        /// <c>validation_failed</c> here, never reaching COM). Spike-locked
+        /// class gates (typography Text-only, button Button-only,
+        /// corner/rectangle SquareV3-only, gradient SquareV3/CircleV2,
+        /// ellipse CircleV2) fail <c>validation_failed</c> before any
+        /// visual put so the caller rolls back the .ctg Snapshot Backup.
+        /// Every COM failure rethrows RPC session loss unchanged.
+        /// </summary>
+        private void ApplyVisualDesignOnSta(GraphicsPageMutation mutation)
+        {
+            IReadOnlyDictionary<string, object> properties =
+                mutation.Properties ?? new Dictionary<string, object>();
+            IReadOnlyCollection<string> cleared =
+                mutation.ClearedProperties ?? new HashSet<string>();
+
+            // Direct-bag mutual exclusion (service path already rejects):
+            // both raw keys supplied in one operation is ambiguous.
+            object bagProbe;
+            if (properties.TryGetValue("borderless", out bagProbe) && bagProbe != null
+                && properties.TryGetValue("rectangle_style", out bagProbe) && bagProbe != null)
+            {
+                throw VisualValidationFailed(mutation, "borderless",
+                    "'borderless' and 'rectangle_style' are mutually exclusive — 'borderless' is shorthand for rectangle_style none/border.");
+            }
+
+            bool clearsGradient = ContainsClear(cleared, "gradient");
+            bool clearsEffect = ContainsClear(cleared, "effect_3d");
+
+            string font = mutation.Font ?? BagVisualString(properties, "font");
+            int? fontSize = mutation.FontSize ?? BagVisualInt(properties, "font_size");
+            int? textStyle = mutation.TextStyle;
+            if (!textStyle.HasValue && properties.TryGetValue("text_style", out bagProbe) && bagProbe != null)
+            {
+                int parsedStyle;
+                string styleError;
+                if (!VisualDesignStyling.TryParseTextStyle(bagProbe, out parsedStyle, out styleError))
+                {
+                    throw VisualValidationFailed(mutation, "text_style", styleError);
+                }
+
+                textStyle = parsedStyle;
+            }
+
+            int? textAlignCode = mutation.TextAlignCode;
+            if (!textAlignCode.HasValue && properties.TryGetValue("text_align", out bagProbe) && bagProbe != null)
+            {
+                int parsedAlign;
+                string alignError;
+                if (!VisualDesignStyling.TryParseTextAlign(bagProbe, out parsedAlign, out alignError))
+                {
+                    throw VisualValidationFailed(mutation, "text_align", alignError);
+                }
+
+                textAlignCode = parsedAlign;
+            }
+
+            string displayFormat = mutation.DisplayFormat ?? BagVisualString(properties, "display_format");
+            ButtonStyleSpec button = ResolveVisualButton(mutation);
+            int? lineWidth = mutation.LineWidth ?? BagVisualInt(properties, "line_width");
+            int? lineStyleCode = mutation.LineStyleCode ?? BagVisualEnumInt(properties, "line_style", VisualDesignStyling.TryParseLineStyle);
+            int? rectangleStyleCode = mutation.RectangleStyleCode ?? BagVisualEnumInt(properties, "rectangle_style", VisualDesignStyling.TryParseRectangleStyle);
+            bool? borderless = mutation.Borderless ?? BagVisualBool(properties, "borderless");
+            if (!rectangleStyleCode.HasValue && borderless.HasValue)
+            {
+                rectangleStyleCode = borderless.Value ? 0 : 1;
+            }
+
+            bool? filled = mutation.Filled ?? BagVisualBool(properties, "filled");
+            int? cornerRadius = mutation.CornerRadius ?? BagVisualInt(properties, "corner_radius");
+            GradientStyleSpec gradient = clearsGradient ? null : ResolveVisualGradient(mutation);
+            Effect3dSpec effect = clearsEffect ? null : ResolveVisualEffect(mutation);
+            int? ellipseStyleCode = mutation.EllipseStyleCode ?? BagVisualEnumInt(properties, "ellipse_style", VisualDesignStyling.TryParseEllipseStyle);
+            int? startAngle = mutation.StartAngle ?? BagVisualInt(properties, "start_angle");
+            int? endAngle = mutation.EndAngle ?? BagVisualInt(properties, "end_angle");
+            AlarmIndicatorStyleSpec alarmStyle = ResolveVisualAlarm(mutation);
+
+            bool anyTypography = font != null || fontSize.HasValue || textStyle.HasValue
+                || textAlignCode.HasValue || displayFormat != null;
+            bool anyEllipse = ellipseStyleCode.HasValue || startAngle.HasValue || endAngle.HasValue;
+            bool anyVisual = anyTypography || button != null || lineWidth.HasValue
+                || lineStyleCode.HasValue || rectangleStyleCode.HasValue || borderless.HasValue
+                || filled.HasValue || cornerRadius.HasValue || gradient != null
+                || effect != null || anyEllipse || alarmStyle != null
+                || clearsGradient || clearsEffect;
+            if (!anyVisual)
+            {
+                return;
+            }
+
+            // Offline range re-validation for direct DTO/bag callers that
+            // bypassed GraphicsMutationService (spike-locked bounds).
+            if (font != null && string.IsNullOrWhiteSpace(font))
+            {
+                throw VisualValidationFailed(mutation, "font", "'font' must be a non-empty string.");
+            }
+
+            if (fontSize.HasValue && (fontSize.Value < 1 || fontSize.Value > 255))
+            {
+                throw VisualValidationFailed(mutation, "font_size", "'font_size' must be between 1 and 255.");
+            }
+
+            if (textStyle.HasValue && (textStyle.Value < 0 || textStyle.Value > 15))
+            {
+                throw VisualValidationFailed(mutation, "text_style", "'text_style' must be between 0 and 15.");
+            }
+
+            if (textAlignCode.HasValue && (textAlignCode.Value < 0 || textAlignCode.Value > 2))
+            {
+                throw VisualValidationFailed(mutation, "text_align", "'text_align' code must be between 0 and 2.");
+            }
+
+            if (lineWidth.HasValue && (lineWidth.Value < 1 || lineWidth.Value > 32))
+            {
+                throw VisualValidationFailed(mutation, "line_width", "'line_width' must be between 1 and 32 (0 fails live, ADR-0021 §2).");
+            }
+
+            if (lineStyleCode.HasValue && (lineStyleCode.Value < 0 || lineStyleCode.Value > 4))
+            {
+                throw VisualValidationFailed(mutation, "line_style", "'line_style' code must be between 0 and 4.");
+            }
+
+            if (rectangleStyleCode.HasValue && (rectangleStyleCode.Value < 0 || rectangleStyleCode.Value > 3))
+            {
+                throw VisualValidationFailed(mutation, "rectangle_style", "'rectangle_style' code must be between 0 and 3.");
+            }
+
+            if (cornerRadius.HasValue && (cornerRadius.Value < 0 || cornerRadius.Value > 32))
+            {
+                throw VisualValidationFailed(mutation, "corner_radius", "'corner_radius' must be between 0 and 32.");
+            }
+
+            if (ellipseStyleCode.HasValue && (ellipseStyleCode.Value < 0 || ellipseStyleCode.Value > 2))
+            {
+                throw VisualValidationFailed(mutation, "ellipse_style", "'ellipse_style' code must be between 0 and 2.");
+            }
+
+            if (startAngle.HasValue && (startAngle.Value < 0 || startAngle.Value > 360))
+            {
+                throw VisualValidationFailed(mutation, "start_angle", "'start_angle' must be between 0 and 360 (negative angles are stored verbatim by COM, ADR-0021 §3).");
+            }
+
+            if (endAngle.HasValue && (endAngle.Value < 0 || endAngle.Value > 360))
+            {
+                throw VisualValidationFailed(mutation, "end_angle", "'end_angle' must be between 0 and 360.");
+            }
+
+            int an = TargetAnimationNumber(mutation);
+            string objectClass = SafeReadClassOnSta();
+
+            if (anyTypography)
+            {
+                ThrowIfVisualClassGate(an, objectClass, "font/font_size/text_style/text_align/display_format",
+                    GraphicsAnimationCompatibility.ClassText);
+            }
+
+            if (button != null)
+            {
+                ThrowIfVisualClassGate(an, objectClass, "button", GraphicsAnimationCompatibility.ClassButton);
+            }
+
+            if (rectangleStyleCode.HasValue || borderless.HasValue)
+            {
+                ThrowIfVisualClassGate(an, objectClass, "rectangle_style/borderless",
+                    GraphicsAnimationCompatibility.ClassSquareV3);
+            }
+
+            if (cornerRadius.HasValue)
+            {
+                ThrowIfVisualClassGate(an, objectClass, "corner_radius",
+                    GraphicsAnimationCompatibility.ClassSquareV3);
+            }
+
+            if (gradient != null || clearsGradient)
+            {
+                ThrowIfVisualClassGate(an, objectClass, "gradient",
+                    GraphicsAnimationCompatibility.ClassSquareV3, GraphicsAnimationCompatibility.ClassCircleV2);
+            }
+
+            if (anyEllipse)
+            {
+                ThrowIfVisualClassGate(an, objectClass, "ellipse_style/start_angle/end_angle",
+                    GraphicsAnimationCompatibility.ClassCircleV2);
+            }
+
+            // Typography (Text only, ADR-0021 §1).
+            if (font != null)
+            {
+                VisualPropertyPutOnSta(MemberAttributeTextFont, font, "font", an, objectClass);
+            }
+
+            if (fontSize.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeTextFontSize, (short)fontSize.Value, "font_size", an, objectClass);
+            }
+
+            if (textStyle.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeTextStyle, (short)textStyle.Value, "text_style", an, objectClass);
+            }
+
+            if (textAlignCode.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeTextJustification, (short)textAlignCode.Value, "text_align", an, objectClass);
+            }
+
+            if (displayFormat != null)
+            {
+                VisualInvokeOnSta(MemberPropertiesDisplayValueTextPut, "display_format", an, objectClass,
+                    (short)0, displayFormat);
+            }
+
+            // Styled button (Button only, ADR-0021 §5): direct RGB fills,
+            // default 0 when omitted. Inspect never reads fills back.
+            if (button != null)
+            {
+                VisualInvokeOnSta(MemberPropertiesButtonPutEx, "button", an, objectClass,
+                    (short)button.TypeCode,
+                    button.Text ?? string.Empty,
+                    button.Font ?? string.Empty,
+                    button.LibraryName ?? string.Empty,
+                    button.SymbolName ?? string.Empty,
+                    button.FillUpRgb,
+                    button.FillDownRgb);
+            }
+
+            // Shape styling (ADR-0021 §§2–3).
+            if (lineWidth.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeLineWidth, (short)lineWidth.Value, "line_width", an, objectClass);
+            }
+
+            if (lineStyleCode.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeLineStyle, (short)lineStyleCode.Value, "line_style", an, objectClass);
+            }
+
+            if (rectangleStyleCode.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeRectangleStyle, (short)rectangleStyleCode.Value, "rectangle_style", an, objectClass);
+            }
+
+            if (filled.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeSetFill, (short)(filled.Value ? 1 : 0), "filled", an, objectClass);
+            }
+
+            if (cornerRadius.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeCornerRadius, (short)cornerRadius.Value, "corner_radius", an, objectClass);
+            }
+
+            if (clearsGradient)
+            {
+                VisualPropertyPutOnSta(MemberAttributeGradientMode, (short)0, "gradient", an, objectClass);
+            }
+            else if (gradient != null)
+            {
+                VisualPropertyPutOnSta(MemberAttributeGradientMode, (short)gradient.ModeCode, "gradient", an, objectClass);
+                if (gradient.Color != null)
+                {
+                    VisualPropertyPutOnSta(MemberAttributeGradientOnColour, gradient.OnRgb, "gradient", an, objectClass);
+                    VisualPropertyPutOnSta(MemberAttributeGradientOffColour, gradient.OffRgb, "gradient", an, objectClass);
+                }
+                else if (gradient.OffColor != null)
+                {
+                    VisualPropertyPutOnSta(MemberAttributeGradientOffColour, gradient.OffColor.OnRgb, "gradient", an, objectClass);
+                }
+            }
+
+            if (clearsEffect)
+            {
+                VisualPropertyPutOnSta(MemberAttribute3dEffects, (short)0, "effect_3d", an, objectClass);
+            }
+            else if (effect != null)
+            {
+                VisualPropertyPutOnSta(MemberAttribute3dEffects, (short)effect.StyleCode, "effect_3d", an, objectClass);
+                if (effect.Depth.HasValue)
+                {
+                    VisualPropertyPutOnSta(MemberAttribute3dEffectDepth, (short)effect.Depth.Value, "effect_3d", an, objectClass);
+                }
+
+                if (effect.ShadowColor != null)
+                {
+                    VisualPropertyPutOnSta(MemberAttributeShadowOnColourEx, effect.ShadowColor.OnRgb, "effect_3d", an, objectClass);
+                    VisualPropertyPutOnSta(MemberAttributeShadowOffColourEx, effect.ShadowColor.OffRgb, "effect_3d", an, objectClass);
+                }
+
+                if (effect.HighlightColor != null)
+                {
+                    VisualPropertyPutOnSta(MemberAttributeHiLightOnColourEx, effect.HighlightColor.OnRgb, "effect_3d", an, objectClass);
+                    VisualPropertyPutOnSta(MemberAttributeHiLightOffColourEx, effect.HighlightColor.OffRgb, "effect_3d", an, objectClass);
+                }
+
+                if (effect.LowlightColor != null)
+                {
+                    VisualPropertyPutOnSta(MemberAttributeLoLightOnColourEx, effect.LowlightColor.OnRgb, "effect_3d", an, objectClass);
+                    VisualPropertyPutOnSta(MemberAttributeLoLightOffColourEx, effect.LowlightColor.OffRgb, "effect_3d", an, objectClass);
+                }
+            }
+
+            if (ellipseStyleCode.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeEllipseStyle, (short)ellipseStyleCode.Value, "ellipse_style", an, objectClass);
+            }
+
+            if (startAngle.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeStartAngle, (short)startAngle.Value, "start_angle", an, objectClass);
+            }
+
+            if (endAngle.HasValue)
+            {
+                VisualPropertyPutOnSta(MemberAttributeEndAngle, (short)endAngle.Value, "end_angle", an, objectClass);
+            }
+
+            // Full alarm-indicator styling (ADR-0021 §4): US-spelled
+            // AlarmIndicatorSetFrameColor (I4 direct RGB) plus the other
+            // Set* property-puts. Legacy alarm_indicator/_enabled lanes
+            // above stay untouched and backwards-compatible.
+            if (alarmStyle != null)
+            {
+                if (alarmStyle.FrameColor != null)
+                {
+                    VisualPropertyPutOnSta(MemberAlarmIndicatorSetFrameColor, alarmStyle.FrameColor.OnRgb, "alarm_indicator_style", an, objectClass);
+                }
+
+                if (alarmStyle.BorderWidth.HasValue)
+                {
+                    VisualPropertyPutOnSta(MemberAlarmIndicatorSetBorderWidth, (short)alarmStyle.BorderWidth.Value, "alarm_indicator_style", an, objectClass);
+                }
+
+                if (alarmStyle.BorderPadding.HasValue)
+                {
+                    VisualPropertyPutOnSta(MemberAlarmIndicatorSetBorderPadding, (short)alarmStyle.BorderPadding.Value, "alarm_indicator_style", an, objectClass);
+                }
+
+                if (alarmStyle.BorderIsInside.HasValue)
+                {
+                    VisualPropertyPutOnSta(MemberAlarmIndicatorSetBorderIsInside, alarmStyle.BorderIsInside.Value, "alarm_indicator_style", an, objectClass);
+                }
+
+                if (alarmStyle.FlagEnabled.HasValue)
+                {
+                    VisualPropertyPutOnSta(MemberAlarmIndicatorSetFlagEnabled, alarmStyle.FlagEnabled.Value, "alarm_indicator_style", an, objectClass);
+                }
+
+                if (alarmStyle.FlagLocation.HasValue)
+                {
+                    VisualPropertyPutOnSta(MemberAlarmIndicatorSetFlagLocation, (short)alarmStyle.FlagLocation.Value, "alarm_indicator_style", an, objectClass);
+                }
+
+                if (alarmStyle.EquipHierarchy.HasValue)
+                {
+                    VisualPropertyPutOnSta(MemberAlarmIndicatorSetEquipHierarchy, (short)alarmStyle.EquipHierarchy.Value, "alarm_indicator_style", an, objectClass);
+                }
+
+                if (alarmStyle.Include.HasValue)
+                {
+                    VisualPropertyPutOnSta(MemberAlarmIndicatorSetInclude, alarmStyle.Include.Value, "alarm_indicator_style", an, objectClass);
+                }
+            }
+        }
+
+        private delegate bool VisualEnumTryParse(object value, out int code, out string error);
+
+        private int? BagVisualEnumInt(IReadOnlyDictionary<string, object> properties, string key, VisualEnumTryParse parser)
+        {
+            object value;
+            if (properties == null || !properties.TryGetValue(key, out value) || value == null) return null;
+            int code;
+            string error;
+            if (!parser(value, out code, out error))
+            {
+                // mutation context is only used for AN/details; a null
+                // mutation-safe failure is built by the caller wrappers.
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Visual property '" + key + "' failed validation: " + error,
+                    new Dictionary<string, object>
+                    {
+                        { "property", key },
+                        { "reason", "invalid_visual_property" }
+                    });
+            }
+
+            return code;
+        }
+
+        private string BagVisualString(IReadOnlyDictionary<string, object> properties, string key)
+        {
+            object value;
+            if (properties == null || !properties.TryGetValue(key, out value) || value == null) return null;
+            string text = value as string;
+            if (text == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Visual property '" + key + "' must be a string.",
+                    new Dictionary<string, object>
+                    {
+                        { "property", key },
+                        { "reason", "invalid_visual_property" }
+                    });
+            }
+
+            return text;
+        }
+
+        private int? BagVisualInt(IReadOnlyDictionary<string, object> properties, string key)
+        {
+            object value;
+            if (properties == null || !properties.TryGetValue(key, out value) || value == null) return null;
+            int parsed;
+            if (!FillAndDisplayAnimationParser.TryParseInt(value, out parsed))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Visual property '" + key + "' must be an integer.",
+                    new Dictionary<string, object>
+                    {
+                        { "property", key },
+                        { "reason", "invalid_visual_property" }
+                    });
+            }
+
+            return parsed;
+        }
+
+        private bool? BagVisualBool(IReadOnlyDictionary<string, object> properties, string key)
+        {
+            object value;
+            if (properties == null || !properties.TryGetValue(key, out value) || value == null) return null;
+            bool parsed;
+            if (!VisualDesignStyling.TryParseBool(value, out parsed))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Visual property '" + key + "' must be a boolean.",
+                    new Dictionary<string, object>
+                    {
+                        { "property", key },
+                        { "reason", "invalid_visual_property" }
+                    });
+            }
+
+            return parsed;
+        }
+
+        private GradientStyleSpec ResolveVisualGradient(GraphicsPageMutation mutation)
+        {
+            if (mutation.Gradient != null)
+            {
+                GradientStyleSpec validated;
+                string error;
+                if (!VisualDesignStyling.ValidateGradient(mutation.Gradient, out validated, out error))
+                {
+                    throw VisualValidationFailed(mutation, "gradient", error);
+                }
+
+                return validated;
+            }
+
+            return ResolveBagAnimation(mutation, "gradient", delegate(object bag)
+            {
+                GradientStyleSpec dto;
+                string error;
+                if (!VisualDesignStyling.TryParseGradient(bag, out dto, out error))
+                {
+                    throw VisualValidationFailed(mutation, "gradient", error);
+                }
+
+                return dto;
+            });
+        }
+
+        private Effect3dSpec ResolveVisualEffect(GraphicsPageMutation mutation)
+        {
+            if (mutation.Effect3d != null)
+            {
+                Effect3dSpec validated;
+                string error;
+                if (!VisualDesignStyling.ValidateEffect3d(mutation.Effect3d, out validated, out error))
+                {
+                    throw VisualValidationFailed(mutation, "effect_3d", error);
+                }
+
+                return validated;
+            }
+
+            return ResolveBagAnimation(mutation, "effect_3d", delegate(object bag)
+            {
+                Effect3dSpec dto;
+                string error;
+                if (!VisualDesignStyling.TryParseEffect3d(bag, out dto, out error))
+                {
+                    throw VisualValidationFailed(mutation, "effect_3d", error);
+                }
+
+                return dto;
+            });
+        }
+
+        private ButtonStyleSpec ResolveVisualButton(GraphicsPageMutation mutation)
+        {
+            if (mutation.Button != null)
+            {
+                ButtonStyleSpec validated;
+                string error;
+                if (!VisualDesignStyling.ValidateButton(mutation.Button, out validated, out error))
+                {
+                    throw VisualValidationFailed(mutation, "button", error);
+                }
+
+                return validated;
+            }
+
+            return ResolveBagAnimation(mutation, "button", delegate(object bag)
+            {
+                ButtonStyleSpec dto;
+                string error;
+                if (!VisualDesignStyling.TryParseButton(bag, out dto, out error))
+                {
+                    throw VisualValidationFailed(mutation, "button", error);
+                }
+
+                return dto;
+            });
+        }
+
+        private AlarmIndicatorStyleSpec ResolveVisualAlarm(GraphicsPageMutation mutation)
+        {
+            if (mutation.AlarmIndicatorStyle != null)
+            {
+                AlarmIndicatorStyleSpec validated;
+                string error;
+                if (!VisualDesignStyling.ValidateAlarmIndicatorStyle(mutation.AlarmIndicatorStyle, out validated, out error))
+                {
+                    throw VisualValidationFailed(mutation, "alarm_indicator_style", error);
+                }
+
+                return validated;
+            }
+
+            return ResolveBagAnimation(mutation, "alarm_indicator_style", delegate(object bag)
+            {
+                AlarmIndicatorStyleSpec dto;
+                string error;
+                if (!VisualDesignStyling.TryParseAlarmIndicatorStyle(bag, out dto, out error))
+                {
+                    throw VisualValidationFailed(mutation, "alarm_indicator_style", error);
+                }
+
+                return dto;
+            });
+        }
+
+        private static ToolException VisualValidationFailed(GraphicsPageMutation mutation, string property, string message)
+        {
+            int an = mutation != null ? TargetAnimationNumber(mutation) : 0;
+            var details = new Dictionary<string, object>
+            {
+                { "property", property },
+                { "an", an },
+                { "animation_number", an },
+                { "reason", "invalid_visual_property" }
+            };
+            return new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Visual property '" + property + "' failed validation: " + message,
+                details);
+        }
+
+        private static ToolException VisualComValidationFailed(
+            string member, string property, int an, string objectClass, ComInvocationException ex)
+        {
+            var details = new Dictionary<string, object>
+            {
+                { "property", property },
+                { "member", member },
+                { "an", an },
+                { "animation_number", an },
+                { "object_class", objectClass },
+                { "hresult", "0x" + ex.HResultCode.ToString("X8") },
+                { "reason", "visual_property_rejected" }
+            };
+            return new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Object AN " + an + " (class '" + (objectClass ?? "unknown")
+                + "') rejected visual property '" + property + "' ('" + member
+                + "' failed with HRESULT 0x" + ex.HResultCode.ToString("X8")
+                + "); the batch was rolled back. Server reported: " + (ex.Description ?? ex.Message),
+                details);
+        }
+
+        private static void ThrowIfVisualClassGate(int an, string objectClass, string property, params string[] allowed)
+        {
+            string error = VisualDesignStyling.ClassGateError(an, objectClass, property, allowed);
+            if (error == null) return;
+            var details = new Dictionary<string, object>
+            {
+                { "property", property },
+                { "an", an },
+                { "animation_number", an },
+                { "object_class", objectClass != null ? objectClass.Trim() : null },
+                { "reason", "incompatible_visual_property_class" }
+            };
+            throw new ToolException(ToolErrorCode.ValidationFailed, error, details);
+        }
+
+        private void VisualPropertyPutOnSta(string member, object value, string property, int an, string objectClass)
+        {
+            try
+            {
+                PropertyPutOnSta(member, value);
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                throw VisualComValidationFailed(member, property, an, objectClass, ex);
+            }
+        }
+
+        private void VisualInvokeOnSta(string member, string property, int an, string objectClass, params object[] args)
+        {
+            try
+            {
+                InvokeOnSta(member, args);
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                throw VisualComValidationFailed(member, property, an, objectClass, ex);
             }
         }
 

@@ -152,6 +152,224 @@ namespace CitechMcp.Core.Seams
         /// Null on every other class and when the read failed.
         /// </summary>
         public SymbolSetProperties SymbolSet { get; set; }
+
+        // Ticket #52 visual design read-back (ADR-0021 §§1–5). Bridge
+        // populates inside !isGenie with class gates (corner_radius /
+        // rectangle_style SquareV3-only, gradient SquareV3/CircleV2,
+        // ellipse CircleV2, text_style/text_align Text); the inspect
+        // mapping omits defaults so un-styled objects stay compact.
+
+        /// <summary><c>AttributeTextStyle</c> bitmask read-back; Text-class only, null when unread.</summary>
+        public int? TextStyle { get; set; }
+
+        private int? _textJustification;
+
+        /// <summary><c>AttributeTextJustification</c> code (0=left/1=right/2=center); Text-class only.</summary>
+        public int? TextJustification
+        {
+            get { return _textJustification; }
+            set { _textJustification = value; }
+        }
+
+        /// <summary><c>text_align</c> wire name synced with <see cref="TextJustification"/>.</summary>
+        public string TextAlign
+        {
+            get { return _textJustification.HasValue ? VisualDesignStyling.TextAlignName(_textJustification.Value) : null; }
+            set
+            {
+                int code;
+                string ignored;
+                _textJustification = value != null && VisualDesignStyling.TryParseTextAlign(value, out code, out ignored)
+                    ? (int?)code
+                    : null;
+            }
+        }
+
+        /// <summary>Alias for <see cref="TextJustification"/>.</summary>
+        public int? TextAlignCode
+        {
+            get { return _textJustification; }
+            set { _textJustification = value; }
+        }
+
+        /// <summary>Numeric display format read-back (slot 0, numeric display type only); Text-class only.</summary>
+        public string DisplayFormat { get; set; }
+
+        /// <summary><c>AttributeLineWidth</c> read-back; non-Genie only.</summary>
+        public int? LineWidth { get; set; }
+
+        private string _lineStyle;
+        private int? _lineStyleCode;
+
+        public string LineStyle
+        {
+            get { return _lineStyle; }
+            set
+            {
+                _lineStyle = value == null ? null : value.Trim().ToLowerInvariant().Replace("-", "_");
+                int code;
+                string ignored;
+                if (_lineStyle != null && VisualDesignStyling.TryParseLineStyle(_lineStyle, out code, out ignored))
+                {
+                    _lineStyleCode = code;
+                }
+            }
+        }
+
+        public int? LineStyleCode
+        {
+            get { return _lineStyleCode; }
+            set
+            {
+                _lineStyleCode = value;
+                _lineStyle = value.HasValue ? VisualDesignStyling.LineStyleName(value.Value) : null;
+            }
+        }
+
+        private string _rectangleStyle;
+        private int? _rectangleStyleCode;
+
+        public string RectangleStyle
+        {
+            get { return _rectangleStyle; }
+            set
+            {
+                _rectangleStyle = value == null ? null : value.Trim().ToLowerInvariant().Replace("-", "_");
+                int code;
+                string ignored;
+                if (_rectangleStyle != null && VisualDesignStyling.TryParseRectangleStyle(_rectangleStyle, out code, out ignored))
+                {
+                    _rectangleStyleCode = code;
+                }
+            }
+        }
+
+        public int? RectangleStyleCode
+        {
+            get { return _rectangleStyleCode; }
+            set
+            {
+                _rectangleStyleCode = value;
+                _rectangleStyle = value.HasValue ? VisualDesignStyling.RectangleStyleName(value.Value) : null;
+            }
+        }
+
+        private bool? _filled;
+
+        /// <summary><c>AttributeSetFill</c> read-back as a boolean; non-Genie only.</summary>
+        public bool? Filled
+        {
+            get { return _filled; }
+            set { _filled = value; }
+        }
+
+        /// <summary>Alias for <see cref="Filled"/> (COM member naming).</summary>
+        public bool? SetFill
+        {
+            get { return _filled; }
+            set { _filled = value; }
+        }
+
+        /// <summary><c>AttributeCornerRadius</c> read-back; SquareV3 only.</summary>
+        public int? CornerRadius { get; set; }
+
+        private GradientStyleSpec _gradient;
+
+        /// <summary>Gradient read-back; SquareV3/CircleV2 only, null when unread/off.</summary>
+        public GradientStyleSpec Gradient
+        {
+            get { return _gradient; }
+            set { _gradient = value; }
+        }
+
+        /// <summary>Gradient mode code synced with <see cref="Gradient"/>.</summary>
+        public int? GradientModeCode
+        {
+            get { return _gradient != null ? (int?)_gradient.ModeCode : null; }
+            set
+            {
+                if (!value.HasValue)
+                {
+                    _gradient = null;
+                    return;
+                }
+
+                if (_gradient == null) _gradient = new GradientStyleSpec();
+                _gradient.ModeCode = value.Value;
+            }
+        }
+
+        /// <summary>Gradient mode wire name synced with <see cref="Gradient"/>.</summary>
+        public string GradientMode
+        {
+            get { return _gradient != null ? _gradient.Mode : null; }
+            set
+            {
+                if (value == null) return;
+                if (_gradient == null) _gradient = new GradientStyleSpec();
+                _gradient.Mode = value;
+            }
+        }
+
+        private Effect3dSpec _effect3d;
+
+        /// <summary>3D-effect read-back; non-Genie only, null when unread/none.</summary>
+        public Effect3dSpec Effect3d
+        {
+            get { return _effect3d; }
+            set { _effect3d = value; }
+        }
+
+        /// <summary>Effect style code synced with <see cref="Effect3d"/>.</summary>
+        public int? Effect3dStyleCode
+        {
+            get { return _effect3d != null ? (int?)_effect3d.StyleCode : null; }
+            set
+            {
+                if (!value.HasValue)
+                {
+                    _effect3d = null;
+                    return;
+                }
+
+                if (_effect3d == null) _effect3d = new Effect3dSpec();
+                _effect3d.StyleCode = value.Value;
+            }
+        }
+
+        private string _ellipseStyle;
+        private int? _ellipseStyleCode;
+
+        public string EllipseStyle
+        {
+            get { return _ellipseStyle; }
+            set
+            {
+                _ellipseStyle = value == null ? null : value.Trim().ToLowerInvariant().Replace("-", "_");
+                int code;
+                string ignored;
+                if (_ellipseStyle != null && VisualDesignStyling.TryParseEllipseStyle(_ellipseStyle, out code, out ignored))
+                {
+                    _ellipseStyleCode = code;
+                }
+            }
+        }
+
+        public int? EllipseStyleCode
+        {
+            get { return _ellipseStyleCode; }
+            set
+            {
+                _ellipseStyleCode = value;
+                _ellipseStyle = value.HasValue ? VisualDesignStyling.EllipseStyleName(value.Value) : null;
+            }
+        }
+
+        /// <summary><c>AttributeStartAngle</c> read-back; CircleV2 only.</summary>
+        public int? StartAngle { get; set; }
+
+        /// <summary><c>AttributeEndAngle</c> read-back; CircleV2 only.</summary>
+        public int? EndAngle { get; set; }
     }
 
     /// <summary>Alarm indicator read-back (<c>AlarmIndicatorGet*</c> property-gets, ADR 0015 Lane C).</summary>
@@ -176,6 +394,18 @@ namespace CitechMcp.Core.Seams
         public int? EquipHierarchy { get; set; }
 
         public bool? Include { get; set; }
+
+        /// <summary>Flag-location wire name for <see cref="FlagLocation"/> (ticket #52); null for unknown codes.</summary>
+        public string FlagLocationName
+        {
+            get { return FlagLocation.HasValue ? VisualDesignStyling.AlarmFlagLocationName(FlagLocation.Value) : null; }
+        }
+
+        /// <summary>Equip-hierarchy wire name for <see cref="EquipHierarchy"/> (ticket #52); null for unknown codes.</summary>
+        public string EquipHierarchyName
+        {
+            get { return EquipHierarchy.HasValue ? VisualDesignStyling.AlarmEquipHierarchyName(EquipHierarchy.Value) : null; }
+        }
     }
 
     /// <summary>

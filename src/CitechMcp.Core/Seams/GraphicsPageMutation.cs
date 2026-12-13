@@ -181,6 +181,174 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Typed <c>access</c> block (ticket #47): general metadata plus conditional disable.</summary>
         public AccessSpec Access { get; set; }
+
+        // ------------------------------------------------------------------
+        // Ticket #52 visual design styling (ADR-0021 §§1–5). Scalar fields
+        // are nullable ("not supplied"); enum name/code pairs stay in sync
+        // exactly like the #46 DTOs (setting either side updates both).
+        // ------------------------------------------------------------------
+
+        /// <summary><c>font</c> (non-empty string) → <c>AttributeTextFont</c>; Text-class only.</summary>
+        public string Font { get; set; }
+
+        /// <summary><c>font_size</c> 1..255 → <c>AttributeTextFontSize</c> (I2); Text-class only.</summary>
+        public int? FontSize { get; set; }
+
+        /// <summary><c>text_style</c> bitmask 0..15 → <c>AttributeTextStyle</c> (I2); Text-class only.</summary>
+        public int? TextStyle { get; set; }
+
+        private int? _textAlignCode;
+
+        /// <summary><c>text_align</c> code 0=left/1=right/2=center → <c>AttributeTextJustification</c>; Text-class only.</summary>
+        public int? TextAlignCode
+        {
+            get { return _textAlignCode; }
+            set { _textAlignCode = value; }
+        }
+
+        /// <summary><c>text_align</c> wire name (left/right/center), synced with <see cref="TextAlignCode"/>.</summary>
+        public string TextAlign
+        {
+            get { return _textAlignCode.HasValue ? VisualDesignStyling.TextAlignName(_textAlignCode.Value) : null; }
+            set
+            {
+                int code;
+                string ignored;
+                _textAlignCode = value != null && VisualDesignStyling.TryParseTextAlign(value, out code, out ignored)
+                    ? (int?)code
+                    : null;
+            }
+        }
+
+        /// <summary>Alias for <see cref="TextAlignCode"/> (COM <c>AttributeTextJustification</c> naming).</summary>
+        public int? TextJustification
+        {
+            get { return _textAlignCode; }
+            set { _textAlignCode = value; }
+        }
+
+        /// <summary><c>display_format</c> → <c>PropertiesDisplayValueTextPut(0, format)</c>; Text-class only.</summary>
+        public string DisplayFormat { get; set; }
+
+        /// <summary>Typed <c>button</c> block (ticket #52); Button-class only.</summary>
+        public ButtonStyleSpec Button { get; set; }
+
+        /// <summary><c>line_width</c> 1..32 → <c>AttributeLineWidth</c> (I2; 0 is rejected offline).</summary>
+        public int? LineWidth { get; set; }
+
+        private string _lineStyle;
+        private int? _lineStyleCode;
+
+        /// <summary><c>line_style</c> wire name (solid/dashed/dot/dash_dot/dash_dot_dot).</summary>
+        public string LineStyle
+        {
+            get { return _lineStyle; }
+            set
+            {
+                _lineStyle = value == null ? null : value.Trim().ToLowerInvariant().Replace("-", "_");
+                int code;
+                string ignored;
+                if (_lineStyle != null && VisualDesignStyling.TryParseLineStyle(_lineStyle, out code, out ignored))
+                {
+                    _lineStyleCode = code;
+                }
+            }
+        }
+
+        /// <summary><c>line_style</c> code 0..4 → <c>AttributeLineStyle</c> (I2).</summary>
+        public int? LineStyleCode
+        {
+            get { return _lineStyleCode; }
+            set
+            {
+                _lineStyleCode = value;
+                _lineStyle = value.HasValue ? VisualDesignStyling.LineStyleName(value.Value) : null;
+            }
+        }
+
+        private string _rectangleStyle;
+        private int? _rectangleStyleCode;
+
+        /// <summary><c>rectangle_style</c> wire name (none/border/extra_line/border_extra_line); SquareV3 only.</summary>
+        public string RectangleStyle
+        {
+            get { return _rectangleStyle; }
+            set
+            {
+                _rectangleStyle = value == null ? null : value.Trim().ToLowerInvariant().Replace("-", "_");
+                int code;
+                string ignored;
+                if (_rectangleStyle != null && VisualDesignStyling.TryParseRectangleStyle(_rectangleStyle, out code, out ignored))
+                {
+                    _rectangleStyleCode = code;
+                }
+            }
+        }
+
+        /// <summary><c>rectangle_style</c> code 0..3 → <c>AttributeRectangleStyle</c> (I2); SquareV3 only.</summary>
+        public int? RectangleStyleCode
+        {
+            get { return _rectangleStyleCode; }
+            set
+            {
+                _rectangleStyleCode = value;
+                _rectangleStyle = value.HasValue ? VisualDesignStyling.RectangleStyleName(value.Value) : null;
+            }
+        }
+
+        /// <summary><c>borderless</c> shorthand: true → <c>AttributeRectangleStyle</c> 0 (none), false → 1 (border); SquareV3 only, mutually exclusive with <c>rectangle_style</c>.</summary>
+        public bool? Borderless { get; set; }
+
+        /// <summary><c>filled</c> → <c>AttributeSetFill</c> ((short)(filled ? 1 : 0)).</summary>
+        public bool? Filled { get; set; }
+
+        /// <summary><c>corner_radius</c> 0..32 → <c>AttributeCornerRadius</c> (I2); SquareV3 only.</summary>
+        public int? CornerRadius { get; set; }
+
+        /// <summary>Typed <c>gradient</c> block (ticket #52); SquareV3/CircleV2 only. Explicit-null clear rides on <see cref="ClearedProperties"/>.</summary>
+        public GradientStyleSpec Gradient { get; set; }
+
+        /// <summary>Typed <c>effect_3d</c> block (ticket #52). Explicit-null clear rides on <see cref="ClearedProperties"/>.</summary>
+        public Effect3dSpec Effect3d { get; set; }
+
+        private string _ellipseStyle;
+        private int? _ellipseStyleCode;
+
+        /// <summary><c>ellipse_style</c> wire name (normal/pie/arc); CircleV2 only.</summary>
+        public string EllipseStyle
+        {
+            get { return _ellipseStyle; }
+            set
+            {
+                _ellipseStyle = value == null ? null : value.Trim().ToLowerInvariant().Replace("-", "_");
+                int code;
+                string ignored;
+                if (_ellipseStyle != null && VisualDesignStyling.TryParseEllipseStyle(_ellipseStyle, out code, out ignored))
+                {
+                    _ellipseStyleCode = code;
+                }
+            }
+        }
+
+        /// <summary><c>ellipse_style</c> code 0..2 → <c>AttributeEllipseStyle</c> (I2); CircleV2 only.</summary>
+        public int? EllipseStyleCode
+        {
+            get { return _ellipseStyleCode; }
+            set
+            {
+                _ellipseStyleCode = value;
+                _ellipseStyle = value.HasValue ? VisualDesignStyling.EllipseStyleName(value.Value) : null;
+            }
+        }
+
+        /// <summary><c>start_angle</c> 0..360 → <c>AttributeStartAngle</c> (I2); CircleV2 only (negatives rejected offline — COM stores -1 verbatim).</summary>
+        public int? StartAngle { get; set; }
+
+        /// <summary><c>end_angle</c> 0..360 → <c>AttributeEndAngle</c> (I2); CircleV2 only.</summary>
+        public int? EndAngle { get; set; }
+
+        /// <summary>Typed <c>alarm_indicator_style</c> block (ticket #52); legacy <c>alarm_indicator</c>/<c>alarm_indicator_enabled</c> stay backwards-compatible.</summary>
+        public AlarmIndicatorStyleSpec AlarmIndicatorStyle { get; set; }
     }
 
     /// <summary>Outcome of one applied operation in a mutation batch.</summary>

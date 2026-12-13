@@ -1071,6 +1071,12 @@ namespace CitechMcp.Core.Graphics
                 if (obj.TextOnColorEx.HasValue) entry["text_on_color_ex"] = obj.TextOnColorEx.Value;
                 if (obj.TextOffColorEx.HasValue) entry["text_off_color_ex"] = obj.TextOffColorEx.Value;
                 if (obj.DisplayValue != null) entry["display_value"] = DisplayValueToDictionary(obj.DisplayValue);
+                // Ticket #52 compact visual read-back: non-default fields
+                // only (text_style 0 / text_align left / line_width 1 /
+                // line_style solid / corner_radius 0 / gradient off /
+                // effect_3d none / ellipse normal with 0/0 angles are all
+                // omitted) so un-styled objects stay compact.
+                AddVisualDesignEntries(entry, obj);
                 // Ticket #46 gated animation read-back: emitted only when
                 // the bridge populated the DTO (un-animated objects stay
                 // compact); fill_level/display_states are additionally
@@ -1182,6 +1188,119 @@ namespace CitechMcp.Core.Graphics
             }
 
             return entry;
+        }
+
+        /// <summary>
+        /// Additive ticket #52 inspect fields (ADR-0021 §5): emits only
+        /// non-default visual styling so un-styled objects stay compact
+        /// and V1–V3.1 callers are unaffected. Class gating happened in
+        /// the bridge on the live object class; the mapping trusts the
+        /// DTO values it is handed.
+        /// </summary>
+        private static void AddVisualDesignEntries(Dictionary<string, object> entry, GraphicsPageObject obj)
+        {
+            if (obj.TextStyle.HasValue && obj.TextStyle.Value != 0)
+            {
+                entry["text_style"] = obj.TextStyle.Value;
+            }
+
+            if (obj.TextAlignCode.HasValue && obj.TextAlignCode.Value != 0)
+            {
+                string align = VisualDesignStyling.TextAlignName(obj.TextAlignCode.Value);
+                if (align != null) entry["text_align"] = align;
+            }
+
+            if (!string.IsNullOrEmpty(obj.DisplayFormat))
+            {
+                entry["display_format"] = obj.DisplayFormat;
+            }
+
+            if (obj.LineWidth.HasValue && obj.LineWidth.Value != 1)
+            {
+                entry["line_width"] = obj.LineWidth.Value;
+            }
+
+            if (obj.LineStyleCode.HasValue && obj.LineStyleCode.Value != 0)
+            {
+                string lineStyle = VisualDesignStyling.LineStyleName(obj.LineStyleCode.Value);
+                if (lineStyle != null) entry["line_style"] = lineStyle;
+            }
+
+            if (obj.RectangleStyleCode.HasValue && obj.RectangleStyleCode.Value != 0)
+            {
+                string rectangleStyle = VisualDesignStyling.RectangleStyleName(obj.RectangleStyleCode.Value);
+                if (rectangleStyle != null) entry["rectangle_style"] = rectangleStyle;
+            }
+
+            if (obj.Filled.HasValue && obj.Filled.Value)
+            {
+                entry["filled"] = true;
+            }
+
+            if (obj.CornerRadius.HasValue && obj.CornerRadius.Value != 0)
+            {
+                entry["corner_radius"] = obj.CornerRadius.Value;
+            }
+
+            if (obj.Gradient != null && obj.Gradient.ModeCode != 0)
+            {
+                var gradient = new Dictionary<string, object>
+                {
+                    { "mode", VisualDesignStyling.GradientModeName(obj.Gradient.ModeCode) }
+                };
+                if (obj.Gradient.Color != null)
+                {
+                    gradient["color"] = FillAndDisplayAnimationWire.ColorValue(obj.Gradient.Color);
+                }
+
+                if (obj.Gradient.OffColor != null)
+                {
+                    gradient["flash_color"] = FillAndDisplayAnimationWire.ColorValue(obj.Gradient.OffColor);
+                }
+
+                entry["gradient"] = gradient;
+            }
+
+            if (obj.Effect3d != null && obj.Effect3d.StyleCode != 0)
+            {
+                var effect = new Dictionary<string, object>
+                {
+                    { "style", VisualDesignStyling.EffectStyleName(obj.Effect3d.StyleCode) }
+                };
+                if (obj.Effect3d.Depth.HasValue) effect["depth"] = obj.Effect3d.Depth.Value;
+                if (obj.Effect3d.ShadowColor != null)
+                {
+                    effect["shadow_color"] = FillAndDisplayAnimationWire.ColorValue(obj.Effect3d.ShadowColor);
+                }
+
+                if (obj.Effect3d.HighlightColor != null)
+                {
+                    effect["highlight_color"] = FillAndDisplayAnimationWire.ColorValue(obj.Effect3d.HighlightColor);
+                }
+
+                if (obj.Effect3d.LowlightColor != null)
+                {
+                    effect["lowlight_color"] = FillAndDisplayAnimationWire.ColorValue(obj.Effect3d.LowlightColor);
+                }
+
+                entry["effect_3d"] = effect;
+            }
+
+            if (obj.EllipseStyleCode.HasValue && obj.EllipseStyleCode.Value != 0)
+            {
+                string ellipseStyle = VisualDesignStyling.EllipseStyleName(obj.EllipseStyleCode.Value);
+                if (ellipseStyle != null) entry["ellipse_style"] = ellipseStyle;
+            }
+
+            if (obj.StartAngle.HasValue && obj.StartAngle.Value != 0)
+            {
+                entry["start_angle"] = obj.StartAngle.Value;
+            }
+
+            if (obj.EndAngle.HasValue && obj.EndAngle.Value != 0)
+            {
+                entry["end_angle"] = obj.EndAngle.Value;
+            }
         }
 
         private static Dictionary<string, object> ButtonToDictionary(ButtonProperties button)
