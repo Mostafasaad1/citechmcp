@@ -232,9 +232,29 @@ namespace CitechMcp.Tests
                     session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}");
                     JObject list = session.WaitForId(2);
                     JArray resources = (JArray)list["result"]["resources"];
-                    Assert.Single(resources);
-                    Assert.Equal("citech://projects/ProjA/hmi-guidelines", (string)resources[0]["uri"]);
-                    Assert.Equal("text/markdown", (string)resources[0]["mimeType"]);
+                    // Ticket #51: the built-in guide is always advertised
+                    // alongside any per-Project hmi-guidelines resources.
+                    Assert.Equal(2, resources.Count);
+                    JObject projAGuide = null;
+                    JObject builtInGuide = null;
+                    foreach (JObject resource in resources)
+                    {
+                        if ((string)resource["uri"] == "citech://projects/ProjA/hmi-guidelines") projAGuide = resource;
+                        if ((string)resource["uri"] == "citech://guides/hmi-design") builtInGuide = resource;
+                    }
+
+                    Assert.NotNull(projAGuide);
+                    Assert.Equal("text/markdown", (string)projAGuide["mimeType"]);
+                    Assert.NotNull(builtInGuide);
+                    Assert.Equal("CitechMCP HMI Design Guide", (string)builtInGuide["name"]);
+                    Assert.Equal("text/markdown", (string)builtInGuide["mimeType"]);
+
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://guides/hmi-design\"}}");
+                    JObject guideRead = session.WaitForId(6);
+                    string guideText = (string)guideRead["result"]["contents"][0]["text"];
+                    Assert.Contains("#0F172A", guideText);
+                    Assert.Contains("ISA-101", guideText);
+                    Assert.Equal("text/markdown", (string)guideRead["result"]["contents"][0]["mimeType"]);
 
                     session.Send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://projects/ProjA/hmi-guidelines\"}}");
                     JObject read = session.WaitForId(3);
@@ -367,8 +387,10 @@ namespace CitechMcp.Tests
                     session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\",\"params\":{}}");
                     JObject list = session.WaitForId(2);
                     JArray resources = (JArray)list["result"]["resources"];
-                    Assert.Single(resources);
-                    Assert.Equal("citech://projects/ProjA/hmi-guidelines", (string)resources[0]["uri"]);
+                    // Ticket #51: built-in guide + the one Project guideline.
+                    Assert.Equal(2, resources.Count);
+                    Assert.Contains(resources, resource =>
+                        (string)resource["uri"] == "citech://projects/ProjA/hmi-guidelines");
 
                     string[] traversalUris =
                     {

@@ -14,6 +14,15 @@
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
+  <!-- Ticket #51 (ADR-0021): built-in HMI design guide MCP resource.
+       Source of truth is docs/agents/hmi-design-guide.md at the repo root. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\docs\agents\hmi-design-guide.md">
+      <Link>HmiDesignGuide.md</Link>
+      <LogicalName>CitechMcp.Core.HmiDesignGuide.md</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3">
       <PrivateAssets>all</PrivateAssets>

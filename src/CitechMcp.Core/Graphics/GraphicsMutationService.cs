@@ -132,6 +132,12 @@ namespace CitechMcp.Core.Graphics
             public Dictionary<string, string> Substitutions;
             public int? AnimationNumber;
             public List<int> AnimationNumbers;
+            public string Ref;
+            public string TargetRef;
+            public List<object> TargetRefs;
+            public bool HasInlineProperties;
+            public Dictionary<string, object> InlineProperties;
+            public HashSet<string> InlineClearedProperties;
             public Dictionary<string, object> Properties;
             public HashSet<string> ClearedProperties;
             public GraphicsColorValue FillColorValue;
@@ -154,6 +160,18 @@ namespace CitechMcp.Core.Graphics
                 {
                     Operation = Kind,
                     AnimationNumber = AnimationNumber,
+                    Ref = Ref,
+                    TargetRef = TargetRef,
+                    TargetRefs = TargetRefs != null
+                        ? (IReadOnlyList<object>)new List<object>(TargetRefs)
+                        : new List<object>(),
+                    HasInlineProperties = HasInlineProperties,
+                    InlineProperties = InlineProperties != null
+                        ? (IReadOnlyDictionary<string, object>)new Dictionary<string, object>(InlineProperties, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase),
+                    InlineClearedProperties = InlineClearedProperties != null
+                        ? (IReadOnlyCollection<string>)new HashSet<string>(InlineClearedProperties, StringComparer.OrdinalIgnoreCase)
+                        : new HashSet<string>(StringComparer.OrdinalIgnoreCase),
                     TargetAnimationNumbers = AnimationNumbers != null
                         ? (IReadOnlyList<int>)new List<int>(AnimationNumbers)
                         : new List<int>(),
@@ -347,6 +365,11 @@ namespace CitechMcp.Core.Graphics
                         { "ans", result.AnimationNumbers != null ? result.AnimationNumbers.Cast<object>().ToList() : new List<object>() },
                         { "object_type", result.ObjectType }
                     };
+                    if (parsed != null && parsed.Ref != null)
+                    {
+                        entry["ref"] = parsed.Ref;
+                    }
+
                     applied.Add(entry);
                 }
 
@@ -362,8 +385,59 @@ namespace CitechMcp.Core.Graphics
                     { "saved", batchResult.Saved },
                     { "warnings", wiringWarnings }
                 };
+                Dictionary<string, object> refsEnvelope = BuildRefsEnvelope(batchResult, operations);
+                if (refsEnvelope.Count > 0)
+                {
+                    data["refs"] = refsEnvelope;
+                }
+
                 return ToolResult.Success(data, envelopeWarnings);
             }
+        }
+
+        /// <summary>
+        /// Build the <c>refs</c> envelope map (ticket #51): defined ref
+        /// names (definition order, defining case preserved) to placed
+        /// **AN**s. Bridge <see cref="GraphicsMutationBatchResult.ResolvedRefs"/>
+        /// wins; a per-operation result AN is the fallback for bridges
+        /// that predate the field.
+        /// </summary>
+        private static Dictionary<string, object> BuildRefsEnvelope(
+            GraphicsMutationBatchResult batchResult, List<ParsedOperation> operations)
+        {
+            var refs = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (ParsedOperation parsed in operations)
+            {
+                if (parsed.Ref == null) continue;
+                int an;
+                if (batchResult.ResolvedRefs != null
+                    && batchResult.ResolvedRefs.TryGetValue(parsed.Ref, out an))
+                {
+                    refs[parsed.Ref] = an;
+                    continue;
+                }
+
+                GraphicsMutationResult result = null;
+                foreach (GraphicsMutationResult candidate in batchResult.Results)
+                {
+                    if (candidate.OperationIndex == parsed.Index) { result = candidate; break; }
+                }
+
+                if (result != null && result.AnimationNumber.HasValue)
+                {
+                    refs[parsed.Ref] = result.AnimationNumber.Value;
+                }
+            }
+
+            if (batchResult.ResolvedRefs != null)
+            {
+                foreach (KeyValuePair<string, int> pair in batchResult.ResolvedRefs)
+                {
+                    if (!refs.ContainsKey(pair.Key)) refs[pair.Key] = pair.Value;
+                }
+            }
+
+            return refs;
         }
 
         // ------------------------------------------------------------------
@@ -411,6 +485,9 @@ namespace CitechMcp.Core.Graphics
                     Kind = kind.ToLowerInvariant(),
                     Substitutions = new Dictionary<string, string>(StringComparer.Ordinal),
                     AnimationNumbers = new List<int>(),
+                    TargetRefs = new List<object>(),
+                    InlineProperties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase),
+                    InlineClearedProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
                     Properties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase),
                     ClearedProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 };
@@ -439,14 +516,180 @@ namespace CitechMcp.Core.Graphics
                 }
             }
 
+            ValidateRefHandles(operations, issues);
             return operations;
+        }
+
+        private static bool IsPlacementKind(string kind)
+        {
+            return string.Equals(kind, "place_genie", StringComparison.Ordinal)
+                || string.Equals(kind, "place_symbol", StringComparison.Ordinal)
+                || string.Equals(kind, "place_symbol_set", StringComparison.Ordinal)
+                || string.Equals(kind, "place_primitive", StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Ref-name syntax (ticket #51, ADR-0021):
+        /// <c>^[A-Za-z_][A-Za-z0-9_-]{0,63}$</c> — 1..64 chars, never a
+        /// leading <c>$</c>. Input must already be trimmed by the caller
+        /// for definitions; target remainders are checked untrimmed so a
+        /// space inside <c>"$ card"</c> fails.
+        /// </summary>
+        private static bool IsValidRefName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.Length > 64) return false;
+            char first = name[0];
+            if (!char.IsLetter(first) && first != '_') return false;
+            for (int i = 1; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (!char.IsLetterOrDigit(c) && c != '_' && c != '-') return false;
+            }
+
+            return true;
+        }
+
+        private static void ParseRefField(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            object value;
+            if (!TryGetCaseInsensitiveValue(raw, "ref", out value)) return;
+            string text = value as string;
+            string trimmed = text != null ? text.Trim() : null;
+            if (trimmed == null || !IsValidRefName(trimmed))
+            {
+                issues.Add(OpIssue(parsed.Index, "ref",
+                    "operations[" + parsed.Index + "].ref must be a string matching ^[A-Za-z_][A-Za-z0-9_-]{0,63}$ "
+                    + "(1-64 chars, starting with a letter or underscore, no leading '$'); got '"
+                    + (value != null ? Convert.ToString(value, CultureInfo.InvariantCulture) : "(null)") + "'."));
+                return;
+            }
+
+            parsed.Ref = trimmed;
+        }
+
+        /// <summary>
+        /// Cross-operation $ref validation (ticket #51): definitions
+        /// must be unique (case-insensitive) and every target must name
+        /// a ref defined by an earlier operation in the same batch.
+        /// Duplicate, forward, self, and unknown references fail here
+        /// with zero Builder calls.
+        /// </summary>
+        private static void ValidateRefHandles(List<ParsedOperation> operations, List<object> issues)
+        {
+            var definitions = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (ParsedOperation parsed in operations)
+            {
+                if (parsed.Ref == null) continue;
+                int firstIndex;
+                if (definitions.TryGetValue(parsed.Ref, out firstIndex))
+                {
+                    issues.Add(OpIssue(parsed.Index, "ref",
+                        "operations[" + parsed.Index + "].ref '" + parsed.Ref
+                        + "' duplicates the ref already defined at operations[" + firstIndex
+                        + "] (ref names are unique case-insensitively within a batch)."));
+                }
+                else
+                {
+                    definitions[parsed.Ref] = parsed.Index;
+                }
+            }
+
+            foreach (ParsedOperation parsed in operations)
+            {
+                if (parsed.TargetRef != null)
+                {
+                    ValidateTargetRef(parsed, parsed.TargetRef, "an", definitions, issues);
+                }
+
+                if (parsed.TargetRefs != null)
+                {
+                    foreach (object entry in parsed.TargetRefs)
+                    {
+                        string refName = entry as string;
+                        if (refName != null)
+                        {
+                            ValidateTargetRef(parsed, refName, "ans", definitions, issues);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void ValidateTargetRef(
+            ParsedOperation parsed, string refName, string field,
+            Dictionary<string, int> definitions, List<object> issues)
+        {
+            int definedAt;
+            if (!definitions.TryGetValue(refName, out definedAt))
+            {
+                issues.Add(OpIssue(parsed.Index, field,
+                    "operations[" + parsed.Index + "]." + field + " references '$" + refName
+                    + "', which no earlier operation in this batch defines with 'ref'; define it on a placement before use."));
+                return;
+            }
+
+            if (definedAt >= parsed.Index)
+            {
+                string relation = definedAt == parsed.Index
+                    ? "refers to its own 'ref'"
+                    : "is defined later at operations[" + definedAt + "]";
+                issues.Add(OpIssue(parsed.Index, field,
+                    "operations[" + parsed.Index + "]." + field + " references '$" + refName + "', which " + relation
+                    + "; $ref targets must be defined by an earlier operation in the same batch (forward/self references are rejected)."));
+            }
+        }
+
+        /// <summary>
+        /// Parse the <c>an</c> target of a <c>set_properties</c> operation:
+        /// a numeric AN (legacy shape, numeric strings tolerated exactly
+        /// as before) or a <c>"$ref_name"</c> symbolic target (ticket #51).
+        /// </summary>
+        private static void ParseSingleTargetAn(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            int i = parsed.Index;
+            object value;
+            if (!TryGetCaseInsensitiveValue(raw, "an", out value) || value == null)
+            {
+                issues.Add(OpIssue(i, "an",
+                    "operations[" + i + "].an must be an integer between 1 and " + MaxAnimationNumber + "."));
+                return;
+            }
+
+            string text = value as string;
+            if (text != null)
+            {
+                string trimmed = text.Trim();
+                if (trimmed.StartsWith("$", StringComparison.Ordinal))
+                {
+                    string refName = trimmed.Substring(1);
+                    if (!IsValidRefName(refName))
+                    {
+                        issues.Add(OpIssue(i, "an",
+                            "operations[" + i + "].an '" + text + "' is a malformed $ref target; expected '$' followed by a ref name matching ^[A-Za-z_][A-Za-z0-9_-]{0,63}$."));
+                        return;
+                    }
+
+                    parsed.TargetRef = refName;
+                    return;
+                }
+            }
+
+            int parsedInt;
+            if (!TopologyToolArguments.TryToInt(value, out parsedInt) || parsedInt < 1 || parsedInt > MaxAnimationNumber)
+            {
+                issues.Add(OpIssue(i, "an",
+                    "operations[" + i + "].an must be an integer between 1 and " + MaxAnimationNumber + "."));
+                return;
+            }
+
+            parsed.AnimationNumber = parsedInt;
         }
 
         private static void ParsePlacedLibraryItem(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, bool isGenie)
         {
             int i = parsed.Index;
             string itemField = isGenie ? "genie_name" : "symbol_name";
-            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "library_name", itemField, "x", "y", "width", "height", "substitutions", "library_project_name" });
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "library_name", itemField, "x", "y", "width", "height", "substitutions", "library_project_name", "ref", "properties" });
             parsed.LibraryName = RequiredSingleSegmentString(parsed, raw, issues, "library_name");
             parsed.ItemName = RequiredSingleSegmentString(parsed, raw, issues, itemField);
             parsed.LibraryProjectName = null; // Genies: resolved from the probed schema; Symbols: bridge falls back to the target Project.
@@ -533,6 +776,9 @@ namespace CitechMcp.Core.Graphics
                 parsed.Properties["substitutions"] =
                     parsed.Substitutions.Cast<KeyValuePair<string, string>>().ToDictionary(p => (object)p.Key, p => (object)p.Value);
             }
+
+            ParseRefField(parsed, raw, issues);
+            ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
         }
 
         /// <summary>
@@ -544,7 +790,7 @@ namespace CitechMcp.Core.Graphics
         /// </summary>
         private static void ParsePlaceSymbolSet(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
         {
-            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "x", "y", "mode", "expressions", "symbols" });
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "x", "y", "mode", "expressions", "symbols", "ref", "properties" });
             parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
             parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
 
@@ -574,12 +820,14 @@ namespace CitechMcp.Core.Graphics
             }
 
             MirrorCommonProperties(parsed);
+            ParseRefField(parsed, raw, issues);
+            ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: true);
         }
 
         private static void ParsePrimitive(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
         {
             int i = parsed.Index;
-            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "primitive_type", "x", "y", "width", "height", "text" });
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "primitive_type", "x", "y", "width", "height", "text", "ref", "properties" });
             string type = RequiredWireString(parsed, raw, issues, "primitive_type");
             PrimitiveDefaults defaults = new PrimitiveDefaults(100, 50);
             bool knownType = type != null && PrimitiveKinds.TryGetValue(type, out defaults);
@@ -635,13 +883,15 @@ namespace CitechMcp.Core.Graphics
             MirrorCommonProperties(parsed);
             if (parsed.Text != null) parsed.Properties["text"] = parsed.Text;
             parsed.Properties["primitive_type"] = parsed.PrimitiveType;
+            ParseRefField(parsed, raw, issues);
+            ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
         }
 
         private static void ParseSetProperties(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
         {
             int i = parsed.Index;
             RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "an", "properties" });
-            parsed.AnimationNumber = RequiredInt(parsed, raw, issues, "an", 1, MaxAnimationNumber);
+            ParseSingleTargetAn(parsed, raw, issues);
 
             object propsValue;
             if (!TryGetCaseInsensitiveValue(raw, "properties", out propsValue) || propsValue == null)
@@ -657,6 +907,59 @@ namespace CitechMcp.Core.Graphics
                 return;
             }
 
+            ParsePropertyEntries(parsed, props, issues, parsed.Properties, parsed.ClearedProperties,
+                isInline: false, rejectSymbolSetInline: false);
+        }
+
+        /// <summary>
+        /// Inline <c>properties</c> on a placement operation (ticket #51):
+        /// the exact <c>set_properties</c> parser/allow-list/colour codec/
+        /// animation parsers/mutual exclusions, minus duplicate
+        /// coordinates (<c>x</c>/<c>y</c> are already the top-level
+        /// placement fields) and, for <c>place_symbol_set</c>, minus
+        /// <c>symbol_set</c> (already the top-level mode/expressions/
+        /// symbols block). Parsed entries land on the inline bags and
+        /// mirror into the main Properties/ClearedProperties bags; typed
+        /// colour/animation values ride on the shared DTO fields.
+        /// </summary>
+        private static void ParseInlineProperties(
+            ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues, bool rejectSymbolSet)
+        {
+            int i = parsed.Index;
+            object propsValue;
+            if (!TryGetCaseInsensitiveValue(raw, "properties", out propsValue)) return;
+
+            parsed.HasInlineProperties = true;
+            Dictionary<string, object> props = propsValue != null
+                ? TopologyToolArguments.AsDictionary(propsValue)
+                : null;
+            if (props == null || props.Count == 0)
+            {
+                issues.Add(OpIssue(i, "properties",
+                    "operations[" + i + "].properties must be a non-empty object using the set_properties allow-list."));
+                return;
+            }
+
+            ParsePropertyEntries(parsed, props, issues, parsed.InlineProperties, parsed.InlineClearedProperties,
+                isInline: true, rejectSymbolSetInline: rejectSymbolSet);
+
+            foreach (KeyValuePair<string, object> pair in parsed.InlineProperties)
+            {
+                parsed.Properties[pair.Key] = pair.Value;
+            }
+
+            foreach (string cleared in parsed.InlineClearedProperties)
+            {
+                parsed.ClearedProperties.Add(cleared);
+            }
+        }
+
+        private static void ParsePropertyEntries(
+            ParsedOperation parsed, Dictionary<string, object> props, List<object> issues,
+            Dictionary<string, object> targetProperties, HashSet<string> targetCleared,
+            bool isInline, bool rejectSymbolSetInline)
+        {
+            int i = parsed.Index;
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (KeyValuePair<string, object> pair in props)
             {
@@ -676,9 +979,17 @@ namespace CitechMcp.Core.Graphics
                         continue;
                     }
 
+                    if (isInline && rejectSymbolSetInline
+                        && string.Equals(animationKey, GraphicsAnimationCompatibility.CategorySymbolSet, StringComparison.Ordinal))
+                    {
+                        issues.Add(OpIssue(i, "properties.symbol_set",
+                            "operations[" + i + "].properties must not contain 'symbol_set' on a place_symbol_set operation; the Symbol Set binding is already supplied by the top-level mode/expressions/symbols fields."));
+                        continue;
+                    }
+
                     if (pair.Value == null)
                     {
-                        parsed.ClearedProperties.Add(animationKey);
+                        targetCleared.Add(animationKey);
                         continue;
                     }
 
@@ -689,7 +1000,7 @@ namespace CitechMcp.Core.Graphics
                         if (SymbolSetAnimation.TryParseBlock(pair.Value, "properties.symbol_set", out binding, symbolIssues))
                         {
                             parsed.SymbolSet = binding;
-                            parsed.Properties[animationKey] = binding.ToDictionary();
+                            targetProperties[animationKey] = binding.ToDictionary();
                         }
                         else
                         {
@@ -705,7 +1016,7 @@ namespace CitechMcp.Core.Graphics
                     if (IsTransformTouchAccessCategory(animationKey))
                     {
                         string parseError;
-                        if (!TryParseTransformTouchAccess(parsed, animationKey, pair.Value, out parseError))
+                        if (!TryParseTransformTouchAccess(parsed, animationKey, pair.Value, targetProperties, out parseError))
                         {
                             issues.Add(OpIssue(i, "properties." + animationKey,
                                 "operations[" + i + "].properties['" + animationKey + "'] " + parseError));
@@ -714,7 +1025,7 @@ namespace CitechMcp.Core.Graphics
                         continue;
                     }
 
-                    if (!TryParseAnimationProperty(parsed, issues, animationKey, pair.Value))
+                    if (!TryParseAnimationProperty(parsed, issues, animationKey, pair.Value, targetProperties))
                     {
                         continue;
                     }
@@ -739,6 +1050,16 @@ namespace CitechMcp.Core.Graphics
                     continue;
                 }
 
+                if (isInline
+                    && (string.Equals(canonical, "x", StringComparison.Ordinal)
+                        || string.Equals(canonical, "y", StringComparison.Ordinal)))
+                {
+                    issues.Add(OpIssue(i, "properties." + canonical,
+                        "operations[" + i + "].properties must not contain '" + canonical
+                        + "' inside inline placement properties: coordinates are already supplied as the top-level placement fields to avoid ambiguity."));
+                    continue;
+                }
+
                 if (!ValidatePropertyValue(parsed, issues, canonical, pair.Value))
                 {
                     continue;
@@ -750,11 +1071,11 @@ namespace CitechMcp.Core.Graphics
                     // integer; TrueColor becomes "#RRGGBB" (or the
                     // {color, flash_color} object when flashing). The
                     // typed GraphicsColorValue rides on the DTO as well.
-                    parsed.Properties[canonical] = ColorWireValue(ColorValueFor(parsed, canonical));
+                    targetProperties[canonical] = ColorWireValue(ColorValueFor(parsed, canonical));
                 }
                 else
                 {
-                    parsed.Properties[canonical] = pair.Value;
+                    targetProperties[canonical] = pair.Value;
                 }
             }
 
@@ -768,13 +1089,13 @@ namespace CitechMcp.Core.Graphics
                     "operations[" + i + "].properties supplies both 'touch_cicode' and 'touch'; they are mutually exclusive — pass only one (legacy 'touch_cicode' remains supported as touch.down)."));
             }
 
-            if (parsed.DisplayStates != null && parsed.Properties.ContainsKey("display_value"))
+            if (parsed.DisplayStates != null && targetProperties.ContainsKey("display_value"))
             {
                 issues.Add(OpIssue(i, "properties.display_states",
                     "operations[" + i + "].properties supplies both 'display_value' and 'display_states'; pass only one display binding per operation."));
             }
 
-            if (parsed.Properties.ContainsKey("display_value_type") && !parsed.Properties.ContainsKey("display_value"))
+            if (targetProperties.ContainsKey("display_value_type") && !targetProperties.ContainsKey("display_value"))
             {
                 issues.Add(OpIssue(i, "properties.display_value_type",
                     "operations[" + i + "].properties.display_value_type requires 'display_value' in the same operation."));
@@ -879,7 +1200,9 @@ namespace CitechMcp.Core.Graphics
         /// normalized wire mirror in the Properties bag (ticket #47).
         /// Returns false with a validation message on any parse failure.
         /// </summary>
-        private static bool TryParseTransformTouchAccess(ParsedOperation parsed, string animationKey, object value, out string error)
+        private static bool TryParseTransformTouchAccess(
+            ParsedOperation parsed, string animationKey, object value,
+            Dictionary<string, object> targetProperties, out string error)
         {
             error = null;
             switch (animationKey)
@@ -888,42 +1211,42 @@ namespace CitechMcp.Core.Graphics
                     MovementAnimationSpec movement;
                     if (!TransformTouchAccessParser.TryParseMovement(value, out movement, out error)) return false;
                     parsed.Movement = movement;
-                    parsed.Properties["movement"] = TransformTouchAccessParser.MovementToWire(movement);
+                    targetProperties["movement"] = TransformTouchAccessParser.MovementToWire(movement);
                     return true;
 
                 case GraphicsAnimationCompatibility.CategoryScaling:
                     ScalingAnimationSpec scaling;
                     if (!TransformTouchAccessParser.TryParseScaling(value, out scaling, out error)) return false;
                     parsed.Scaling = scaling;
-                    parsed.Properties["scaling"] = TransformTouchAccessParser.ScalingToWire(scaling);
+                    targetProperties["scaling"] = TransformTouchAccessParser.ScalingToWire(scaling);
                     return true;
 
                 case GraphicsAnimationCompatibility.CategoryRotation:
                     TransformationAxisSpec rotation;
                     if (!TransformTouchAccessParser.TryParseRotation(value, out rotation, out error)) return false;
                     parsed.Rotation = rotation;
-                    parsed.Properties["rotation"] = TransformTouchAccessParser.RotationToWire(rotation);
+                    targetProperties["rotation"] = TransformTouchAccessParser.RotationToWire(rotation);
                     return true;
 
                 case GraphicsAnimationCompatibility.CategorySlider:
                     SliderAnimationSpec slider;
                     if (!TransformTouchAccessParser.TryParseSlider(value, out slider, out error)) return false;
                     parsed.Slider = slider;
-                    parsed.Properties["slider"] = TransformTouchAccessParser.SliderToWire(slider);
+                    targetProperties["slider"] = TransformTouchAccessParser.SliderToWire(slider);
                     return true;
 
                 case GraphicsAnimationCompatibility.CategoryTouch:
                     MultiTouchSpec touch;
                     if (!TransformTouchAccessParser.TryParseTouch(value, out touch, out error)) return false;
                     parsed.Touch = touch;
-                    parsed.Properties["touch"] = TransformTouchAccessParser.TouchToWire(touch);
+                    targetProperties["touch"] = TransformTouchAccessParser.TouchToWire(touch);
                     return true;
 
                 case GraphicsAnimationCompatibility.CategoryAccess:
                     AccessSpec access;
                     if (!TransformTouchAccessParser.TryParseAccess(value, out access, out error)) return false;
                     parsed.Access = access;
-                    parsed.Properties["access"] = TransformTouchAccessParser.AccessToWire(access);
+                    targetProperties["access"] = TransformTouchAccessParser.AccessToWire(access);
                     return true;
 
                 default:
@@ -937,7 +1260,8 @@ namespace CitechMcp.Core.Graphics
         /// typed DTO (ticket #46, ADR-0020 §1/§3).
         /// </summary>
         private static bool TryParseAnimationProperty(
-            ParsedOperation parsed, List<object> issues, string animationKey, object value)
+            ParsedOperation parsed, List<object> issues, string animationKey, object value,
+            Dictionary<string, object> targetProperties)
         {
             int i = parsed.Index;
             string error;
@@ -952,7 +1276,7 @@ namespace CitechMcp.Core.Graphics
                 }
 
                 parsed.FillColorAnimation = dto;
-                parsed.Properties[animationKey] = dto;
+                targetProperties[animationKey] = dto;
                 return true;
             }
 
@@ -967,7 +1291,7 @@ namespace CitechMcp.Core.Graphics
                 }
 
                 parsed.FillLevel = dto;
-                parsed.Properties[animationKey] = dto;
+                targetProperties[animationKey] = dto;
                 return true;
             }
 
@@ -982,7 +1306,7 @@ namespace CitechMcp.Core.Graphics
                 }
 
                 parsed.DisplayStates = dto;
-                parsed.Properties[animationKey] = dto;
+                targetProperties[animationKey] = dto;
                 return true;
             }
 
@@ -1060,9 +1384,34 @@ namespace CitechMcp.Core.Graphics
             }
 
             var seen = new HashSet<int>();
+            var seenRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int position = 0;
             foreach (object item in enumerable)
             {
+                string text = item as string;
+                string trimmed = text != null ? text.Trim() : null;
+                if (trimmed != null && trimmed.StartsWith("$", StringComparison.Ordinal))
+                {
+                    string refName = trimmed.Substring(1);
+                    if (!IsValidRefName(refName))
+                    {
+                        issues.Add(OpIssue(i, "ans",
+                            "operations[" + i + "].ans[" + position + "] '" + text + "' is a malformed $ref target; expected '$' followed by a ref name matching ^[A-Za-z_][A-Za-z0-9_-]{0,63}$."));
+                    }
+                    else if (!seenRefs.Add(refName))
+                    {
+                        issues.Add(OpIssue(i, "ans",
+                            "operations[" + i + "].ans contains $ref '" + refName + "' more than once."));
+                    }
+                    else
+                    {
+                        parsed.TargetRefs.Add(refName);
+                    }
+
+                    position++;
+                    continue;
+                }
+
                 int an;
                 if (!TopologyToolArguments.TryToInt(item, out an) || an < 1 || an > MaxAnimationNumber)
                 {
@@ -1077,17 +1426,20 @@ namespace CitechMcp.Core.Graphics
                 else
                 {
                     parsed.AnimationNumbers.Add(an);
+                    parsed.TargetRefs.Add(an);
                 }
 
                 position++;
             }
 
-            if (parsed.AnimationNumbers.Count == 0 && issues.Count == 0)
+            if (parsed.TargetRefs.Count == 0 && issues.Count == 0)
             {
                 issues.Add(OpIssue(i, "ans", "operations[" + i + "].ans must be a non-empty array."));
             }
 
-            parsed.Properties["ans"] = parsed.AnimationNumbers.Cast<object>().ToList();
+            parsed.Properties["ans"] = parsed.TargetRefs
+                .Select(entry => entry is string ? (object)("$" + entry) : entry)
+                .ToList();
         }
 
         // ------------------------------------------------------------------
@@ -1472,10 +1824,26 @@ namespace CitechMcp.Core.Graphics
                     {
                         ScanExpression(parsed.Index, "substitutions." + pair.Key, pair.Value, tagNames, equipmentNames, warnings, seen);
                     }
+
+                    if (parsed.HasInlineProperties)
+                    {
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                    }
                 }
                 else if (string.Equals(parsed.Kind, "place_symbol_set", StringComparison.Ordinal))
                 {
                     ScanSymbolSetExpressions(parsed, "expressions", tagNames, equipmentNames, warnings, seen);
+                    if (parsed.HasInlineProperties)
+                    {
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                    }
+                }
+                else if (IsPlacementKind(parsed.Kind))
+                {
+                    if (parsed.HasInlineProperties)
+                    {
+                        ScanInlinePropertyExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+                    }
                 }
                 else if (string.Equals(parsed.Kind, "set_properties", StringComparison.Ordinal))
                 {
@@ -1493,68 +1861,110 @@ namespace CitechMcp.Core.Graphics
                         ScanSymbolSetExpressions(parsed, "symbol_set.expressions", tagNames, equipmentNames, warnings, seen);
                     }
 
-                    // Ticket #46: animation expressions (ADR 0004) warn
-                    // non-blocking exactly like the legacy fields above.
-                    if (parsed.FillColorAnimation != null && parsed.FillColorAnimation.Expressions != null)
-                    {
-                        foreach (string expression in parsed.FillColorAnimation.Expressions)
-                        {
-                            ScanExpression(parsed.Index, "fill_color_animation", expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
-                        }
-                    }
-
-                    if (parsed.FillLevel != null)
-                    {
-                        ScanExpression(parsed.Index, "fill_level", parsed.FillLevel.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
-                    }
-
-                    if (parsed.DisplayStates != null && parsed.DisplayStates.Expressions != null)
-                    {
-                        foreach (string expression in parsed.DisplayStates.Expressions)
-                        {
-                            ScanExpression(parsed.Index, "display_states", expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
-                        }
-                    }
-
-                    // Ticket #47: every new animation expression runs
-                    // through the same ADR-0004 PlainTokenReference scan
-                    // (non-blocking warnings[]).
-                    if (parsed.Movement != null)
-                    {
-                        ScanAxis(parsed, "movement.horizontal", parsed.Movement.Horizontal, tagNames, equipmentNames, warnings, seen);
-                        ScanAxis(parsed, "movement.vertical", parsed.Movement.Vertical, tagNames, equipmentNames, warnings, seen);
-                    }
-
-                    if (parsed.Scaling != null)
-                    {
-                        ScanAxis(parsed, "scaling.horizontal", parsed.Scaling.Horizontal, tagNames, equipmentNames, warnings, seen);
-                        ScanAxis(parsed, "scaling.vertical", parsed.Scaling.Vertical, tagNames, equipmentNames, warnings, seen);
-                    }
-
-                    ScanAxis(parsed, "rotation", parsed.Rotation, tagNames, equipmentNames, warnings, seen);
-
-                    if (parsed.Slider != null)
-                    {
-                        ScanAxis(parsed, "slider.horizontal", parsed.Slider.Horizontal, tagNames, equipmentNames, warnings, seen);
-                        ScanAxis(parsed, "slider.vertical", parsed.Slider.Vertical, tagNames, equipmentNames, warnings, seen);
-                        ScanAxis(parsed, "slider.rotational", parsed.Slider.Rotational, tagNames, equipmentNames, warnings, seen);
-                    }
-
-                    if (parsed.Touch != null)
-                    {
-                        ScanTouchAction(parsed, "touch.down", parsed.Touch.Down, tagNames, equipmentNames, warnings, seen);
-                        ScanTouchAction(parsed, "touch.up", parsed.Touch.Up, tagNames, equipmentNames, warnings, seen);
-                        ScanTouchAction(parsed, "touch.repeat", parsed.Touch.Repeat, tagNames, equipmentNames, warnings, seen);
-                    }
-
-                    if (parsed.Access != null && parsed.Access.Disable != null)
-                    {
-                        ScanExpression(parsed.Index, "access.disable", parsed.Access.Disable.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
-                    }
+                    ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen);
                 }
             }
 
             return warnings;
+        }
+
+        /// <summary>
+        /// Inline-placement expression scan (ticket #51): the same
+        /// ADR-0004 PlainTokenReference warnings as <c>set_properties</c>,
+        /// sourced from the inline bags. A <c>place_symbol_set</c> inline
+        /// block never re-scans the placement Symbol Set expressions
+        /// (already scanned under <c>"expressions"</c>).
+        /// </summary>
+        private static void ScanInlinePropertyExpressions(
+            ParsedOperation parsed,
+            HashSet<string> tagNames,
+            HashSet<string> equipmentNames,
+            List<object> warnings,
+            HashSet<string> seen)
+        {
+            foreach (string field in new[] { "display_value", "touch_cicode", "alarm_indicator" })
+            {
+                object value;
+                if (parsed.InlineProperties != null && parsed.InlineProperties.TryGetValue(field, out value))
+                {
+                    ScanExpression(parsed.Index, field, value as string ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                }
+            }
+
+            if (parsed.SymbolSet != null
+                && !string.Equals(parsed.Kind, "place_symbol_set", StringComparison.Ordinal))
+            {
+                ScanSymbolSetExpressions(parsed, "symbol_set.expressions", tagNames, equipmentNames, warnings, seen);
+            }
+
+            ScanAnimationExpressions(parsed, tagNames, equipmentNames, warnings, seen);
+        }
+
+        /// <summary>All structured-animation expression scans (#46/#47), shared by set_properties and inline placements.</summary>
+        private static void ScanAnimationExpressions(
+            ParsedOperation parsed,
+            HashSet<string> tagNames,
+            HashSet<string> equipmentNames,
+            List<object> warnings,
+            HashSet<string> seen)
+        {
+            // Ticket #46: animation expressions (ADR 0004) warn
+            // non-blocking exactly like the legacy fields.
+            if (parsed.FillColorAnimation != null && parsed.FillColorAnimation.Expressions != null)
+            {
+                foreach (string expression in parsed.FillColorAnimation.Expressions)
+                {
+                    ScanExpression(parsed.Index, "fill_color_animation", expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                }
+            }
+
+            if (parsed.FillLevel != null)
+            {
+                ScanExpression(parsed.Index, "fill_level", parsed.FillLevel.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+            }
+
+            if (parsed.DisplayStates != null && parsed.DisplayStates.Expressions != null)
+            {
+                foreach (string expression in parsed.DisplayStates.Expressions)
+                {
+                    ScanExpression(parsed.Index, "display_states", expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                }
+            }
+
+            // Ticket #47: every new animation expression runs through
+            // the same ADR-0004 PlainTokenReference scan.
+            if (parsed.Movement != null)
+            {
+                ScanAxis(parsed, "movement.horizontal", parsed.Movement.Horizontal, tagNames, equipmentNames, warnings, seen);
+                ScanAxis(parsed, "movement.vertical", parsed.Movement.Vertical, tagNames, equipmentNames, warnings, seen);
+            }
+
+            if (parsed.Scaling != null)
+            {
+                ScanAxis(parsed, "scaling.horizontal", parsed.Scaling.Horizontal, tagNames, equipmentNames, warnings, seen);
+                ScanAxis(parsed, "scaling.vertical", parsed.Scaling.Vertical, tagNames, equipmentNames, warnings, seen);
+            }
+
+            ScanAxis(parsed, "rotation", parsed.Rotation, tagNames, equipmentNames, warnings, seen);
+
+            if (parsed.Slider != null)
+            {
+                ScanAxis(parsed, "slider.horizontal", parsed.Slider.Horizontal, tagNames, equipmentNames, warnings, seen);
+                ScanAxis(parsed, "slider.vertical", parsed.Slider.Vertical, tagNames, equipmentNames, warnings, seen);
+                ScanAxis(parsed, "slider.rotational", parsed.Slider.Rotational, tagNames, equipmentNames, warnings, seen);
+            }
+
+            if (parsed.Touch != null)
+            {
+                ScanTouchAction(parsed, "touch.down", parsed.Touch.Down, tagNames, equipmentNames, warnings, seen);
+                ScanTouchAction(parsed, "touch.up", parsed.Touch.Up, tagNames, equipmentNames, warnings, seen);
+                ScanTouchAction(parsed, "touch.repeat", parsed.Touch.Repeat, tagNames, equipmentNames, warnings, seen);
+            }
+
+            if (parsed.Access != null && parsed.Access.Disable != null)
+            {
+                ScanExpression(parsed.Index, "access.disable", parsed.Access.Disable.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+            }
         }
 
         private static void ScanAxis(

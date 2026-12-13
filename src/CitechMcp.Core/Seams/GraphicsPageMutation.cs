@@ -22,6 +22,9 @@ namespace CitechMcp.Core.Seams
             Properties = new Dictionary<string, object>();
             Substitutions = new Dictionary<string, string>();
             TargetAnimationNumbers = new List<int>();
+            TargetRefs = new List<object>();
+            InlineProperties = new Dictionary<string, object>(System.StringComparer.OrdinalIgnoreCase);
+            InlineClearedProperties = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
             ClearedProperties = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
         }
 
@@ -33,6 +36,60 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Every <b>AN</b> a <c>delete_objects</c> operation removes, in caller order.</summary>
         public IReadOnlyList<int> TargetAnimationNumbers { get; set; }
+
+        /// <summary>
+        /// Intra-batch symbolic handle defined by a placement operation
+        /// (ticket #51, ADR-0021): a name matching
+        /// <c>^[A-Za-z_][A-Za-z0-9_-]{0,63}$</c> (without the leading
+        /// <c>$</c>). Later operations in the same batch reference it as
+        /// <c>"$name"</c>; the resolved <b>AN</b> comes back on
+        /// <see cref="GraphicsMutationBatchResult.ResolvedRefs"/>.
+        /// </summary>
+        public string Ref { get; set; }
+
+        /// <summary>
+        /// Symbolic handle targeted by a single-**AN** operation such as
+        /// <c>set_properties</c> (ticket #51): the ref name without the
+        /// leading <c>$</c>, resolved against <see cref="Ref"/> definitions
+        /// from earlier operations in the same batch. Null when the
+        /// operation targets a numeric <see cref="AnimationNumber"/>.
+        /// </summary>
+        public string TargetRef { get; set; }
+
+        /// <summary>
+        /// Ordered mixed targets for multi-**AN** operations such as
+        /// <c>delete_objects</c> (ticket #51): each entry is either a
+        /// boxed <see cref="int"/> **AN** or a <see cref="string"/> ref
+        /// name (without the leading <c>$</c>), in caller order. Empty
+        /// when the operation carries no symbolic/mixed targets (numeric
+        /// ANs then ride on <see cref="TargetAnimationNumbers"/> alone).
+        /// Future V3.2 ops (<c>arrange_objects</c>, <c>group_objects</c>)
+        /// reuse this same list shape.
+        /// </summary>
+        public IReadOnlyList<object> TargetRefs { get; set; }
+
+        /// <summary>
+        /// True when a placement operation carries inline
+        /// <c>properties</c> (ticket #51) to apply to the newly placed
+        /// object immediately after placement, through the same property
+        /// path as <c>set_properties</c>.
+        /// </summary>
+        public bool HasInlineProperties { get; set; }
+
+        /// <summary>
+        /// Inline <c>properties</c> supplied on a placement operation
+        /// (ticket #51), keyed by the exact <c>set_properties</c>
+        /// allow-list names. Typed colour/animation values ride on the
+        /// typed fields of this DTO; this bag mirrors the wire shape.
+        /// </summary>
+        public IReadOnlyDictionary<string, object> InlineProperties { get; set; }
+
+        /// <summary>
+        /// Inline animation keys supplied explicitly as JSON <c>null</c>
+        /// on a placement (ticket #51): cleared on the newly placed
+        /// object exactly like a <c>set_properties</c> clear.
+        /// </summary>
+        public IReadOnlyCollection<string> InlineClearedProperties { get; set; }
 
         /// <summary><b>Project</b> containing the source library (resolved for Genies via the probed schema; the target **Project** for Symbols).</summary>
         public string LibraryProjectName { get; set; }
@@ -163,10 +220,19 @@ namespace CitechMcp.Core.Seams
         public GraphicsMutationBatchResult()
         {
             Results = new List<GraphicsMutationResult>();
+            ResolvedRefs = new Dictionary<string, int>(System.StringComparer.OrdinalIgnoreCase);
         }
 
         /// <summary>Per-operation results in batch order.</summary>
         public IReadOnlyList<GraphicsMutationResult> Results { get; set; }
+
+        /// <summary>
+        /// Symbolic <c>ref</c> handles defined by placements in this
+        /// batch mapped to their newly placed **AN** (ticket #51,
+        /// ADR-0021); keys preserve the defining case, matching is
+        /// case-insensitive. Empty when no placement defined a ref.
+        /// </summary>
+        public IReadOnlyDictionary<string, int> ResolvedRefs { get; set; }
 
         /// <summary>True when the page was persisted with <c>PageSave</c> after the last operation.</summary>
         public bool Saved { get; set; }

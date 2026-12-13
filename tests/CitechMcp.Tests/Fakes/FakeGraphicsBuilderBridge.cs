@@ -242,6 +242,9 @@ namespace CitechMcp.Tests.Fakes
             ActivePage = pageName;
             var results = new List<GraphicsMutationResult>();
             var applied = new List<int>();
+            // Ticket #51: per-batch ref -> AN map (definitions are
+            // case-insensitive; keys preserve the defining case).
+            var resolvedRefs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < mutations.Count; i++)
             {
                 GraphicsPageMutation mutation = mutations[i];
@@ -265,24 +268,30 @@ namespace CitechMcp.Tests.Fakes
                 string operation = mutation != null ? mutation.Operation : null;
                 if (operation == "delete_objects")
                 {
-                    if (mutation.TargetAnimationNumbers != null)
-                    {
-                        result.AnimationNumbers = new List<int>(mutation.TargetAnimationNumbers);
-                    }
-
+                    result.AnimationNumbers = ResolveDeleteTargets(mutation, resolvedRefs, i);
                     result.ObjectType = null;
                 }
                 else if (operation == "set_properties")
                 {
-                    int target = mutation.AnimationNumber ?? 0;
+                    int target = ResolveSetTarget(mutation, resolvedRefs, i);
                     result.AnimationNumbers = new List<int> { target };
                     result.ObjectType = "Genie";
                 }
                 else
                 {
-                    result.AnimationNumbers = new List<int> { NextAnimationNumber++ };
+                    int placedAn = NextAnimationNumber++;
+                    result.AnimationNumbers = new List<int> { placedAn };
                     // Ticket #45: DrawSymbolSet places a "Set"-class object.
                     result.ObjectType = operation == "place_symbol_set" ? "Set" : operation;
+                    if (mutation != null && !string.IsNullOrEmpty(mutation.Ref))
+                    {
+                        resolvedRefs[mutation.Ref.Trim()] = placedAn;
+                    }
+
+                    if (mutation != null && FakeHasInlineProperties(mutation))
+                    {
+                        mutation.AnimationNumber = placedAn;
+                    }
                 }
 
                 results.Add(result);
@@ -299,7 +308,86 @@ namespace CitechMcp.Tests.Fakes
                 throw BatchFailureFor(new List<int>(applied), null, "verify");
             }
 
-            return new GraphicsMutationBatchResult { Results = results, Saved = true };
+            return new GraphicsMutationBatchResult
+            {
+                Results = results,
+                Saved = true,
+                ResolvedRefs = new Dictionary<string, int>(resolvedRefs, StringComparer.OrdinalIgnoreCase)
+            };
+        }
+
+        private static bool FakeHasInlineProperties(GraphicsPageMutation mutation)
+        {
+            return mutation.HasInlineProperties
+                || (mutation.InlineProperties != null && mutation.InlineProperties.Count > 0)
+                || (mutation.InlineClearedProperties != null && mutation.InlineClearedProperties.Count > 0);
+        }
+
+        private static int ResolveRefForFake(string refName, Dictionary<string, int> resolvedRefs, int operationIndex)
+        {
+            string name = (refName ?? string.Empty).Trim();
+            if (name.StartsWith("$", StringComparison.Ordinal)) name = name.Substring(1);
+            int an;
+            if (!resolvedRefs.TryGetValue(name, out an))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation at index " + operationIndex + " references '$" + name
+                    + "', which no earlier operation in this batch defined with 'ref'.",
+                    new Dictionary<string, object>
+                    {
+                        { "operation_index", operationIndex },
+                        { "ref", name },
+                        { "reason", "unknown_ref" }
+                    });
+            }
+
+            return an;
+        }
+
+        private static int ResolveSetTarget(
+            GraphicsPageMutation mutation, Dictionary<string, int> resolvedRefs, int operationIndex)
+        {
+            if (mutation == null) return 0;
+            if (!string.IsNullOrEmpty(mutation.TargetRef))
+            {
+                int resolved = ResolveRefForFake(mutation.TargetRef, resolvedRefs, operationIndex);
+                mutation.AnimationNumber = resolved;
+                return resolved;
+            }
+
+            return mutation.AnimationNumber ?? 0;
+        }
+
+        private static List<int> ResolveDeleteTargets(
+            GraphicsPageMutation mutation, Dictionary<string, int> resolvedRefs, int operationIndex)
+        {
+            var targets = new List<int>();
+            if (mutation == null) return targets;
+            if (mutation.TargetRefs != null && mutation.TargetRefs.Count > 0)
+            {
+                foreach (object entry in mutation.TargetRefs)
+                {
+                    string refName = entry as string;
+                    if (refName != null)
+                    {
+                        targets.Add(ResolveRefForFake(refName, resolvedRefs, operationIndex));
+                    }
+                    else if (entry != null)
+                    {
+                        targets.Add(Convert.ToInt32(entry, System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                }
+
+                return targets;
+            }
+
+            if (mutation.TargetAnimationNumbers != null)
+            {
+                targets.AddRange(mutation.TargetAnimationNumbers);
+            }
+
+            return targets;
         }
 
         private GraphicsMutationBatchException BatchFailureFor(List<int> applied, int? failedIndex, string phase)

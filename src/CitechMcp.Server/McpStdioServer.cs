@@ -154,6 +154,14 @@ namespace CitechMcp.Server
         private ValueTask<ListResourcesResult> ListResources(RequestContext<ListResourcesRequestParams> context, CancellationToken cancellationToken)
         {
             List<Resource> resources = new List<Resource>();
+            // Ticket #51 (ADR-0021): built-in design guide, always advertised.
+            resources.Add(new Resource
+            {
+                Name = HmiDesignGuide.Name,
+                Uri = HmiDesignGuide.Uri,
+                MimeType = HmiDesignGuide.MimeType,
+                Description = HmiDesignGuide.Description
+            });
             string userRoot = ResolveUserRootPathOrNull();
             foreach (string projectName in HmiGuidelines.ListProjectsWithGuidelines(userRoot))
             {
@@ -174,13 +182,29 @@ namespace CitechMcp.Server
             ReadResourceRequestParams parameters = context.Params;
             string uri = parameters != null ? parameters.Uri : null;
 
+            if (HmiDesignGuide.IsGuideUri(uri))
+            {
+                return new ValueTask<ReadResourceResult>(new ReadResourceResult
+                {
+                    Contents = new List<ResourceContents>
+                    {
+                        new TextResourceContents
+                        {
+                            Uri = uri,
+                            MimeType = HmiDesignGuide.MimeType,
+                            Text = HmiDesignGuide.GetContent()
+                        }
+                    }
+                });
+            }
+
             string projectName;
             string content;
             if (!HmiGuidelines.TryParseProjectName(uri, out projectName)
                 || !HmiGuidelines.TryReadGuidelines(ResolveUserRootPathOrNull(), projectName, out content))
             {
                 throw new McpProtocolException(
-                    "Resource '" + (uri ?? string.Empty) + "' was not found. Only citech://projects/{project_name}/hmi-guidelines resources with an existing hmi-guidelines.md are advertised.",
+                    "Resource '" + (uri ?? string.Empty) + "' was not found. Only citech://guides/hmi-design and citech://projects/{project_name}/hmi-guidelines resources with an existing hmi-guidelines.md are advertised.",
                     McpErrorCode.InvalidParams);
             }
 

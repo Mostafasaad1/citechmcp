@@ -2006,6 +2006,9 @@ namespace CitechMcp.Server.GraphicsBuilder
 
             var results = new List<GraphicsMutationResult>();
             var applied = new List<int>();
+            // Ticket #51: per-batch ref -> AN map, mutated on the STA
+            // thread by placements and read by later operations.
+            var resolvedRefs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < mutations.Count; i++)
             {
                 int index = i;
@@ -2024,7 +2027,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                     ThrowIfModalDialog();
                     GraphicsMutationResult result = RunSta<GraphicsMutationResult>("ApplyMutation", _pageTimeout, delegate
                     {
-                        return ExecuteMutationOnSta(projectName, pageName, mutation, index);
+                        return ExecuteMutationOnSta(projectName, pageName, mutation, index, resolvedRefs);
                     });
                     results.Add(result);
                     applied.Add(index);
@@ -2083,7 +2086,12 @@ namespace CitechMcp.Server.GraphicsBuilder
                     new List<int>(applied), null, "verify", tex.Code, tex.Message, tex.Details);
             }
 
-            return new GraphicsMutationBatchResult { Results = results, Saved = true };
+            return new GraphicsMutationBatchResult
+            {
+                Results = results,
+                Saved = true,
+                ResolvedRefs = new Dictionary<string, int>(resolvedRefs, StringComparer.OrdinalIgnoreCase)
+            };
         }
 
         private static ToolException VerificationFailure(string projectName, string pageName, GraphicsMutationResult result, int an, bool expectedPresent)
@@ -2109,7 +2117,9 @@ namespace CitechMcp.Server.GraphicsBuilder
         // member evidence in ADR 0008)
         // ------------------------------------------------------------------
 
-        private GraphicsMutationResult ExecuteMutationOnSta(string projectName, string pageName, GraphicsPageMutation mutation, int operationIndex)
+        private GraphicsMutationResult ExecuteMutationOnSta(
+            string projectName, string pageName, GraphicsPageMutation mutation, int operationIndex,
+            Dictionary<string, int> resolvedRefs)
         {
             string operation = mutation.Operation ?? string.Empty;
             switch (operation)
@@ -2132,7 +2142,11 @@ namespace CitechMcp.Server.GraphicsBuilder
                         }
                     }
 
-                    return PlacementResult(operationIndex, operation, ReadAnimationNumberOnSta(), ReadClassOnSta());
+                    int genieAn = ReadAnimationNumberOnSta();
+                    string genieClass = ReadClassOnSta();
+                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, genieAn);
+                    RegisterResolvedRef(resolvedRefs, mutation, genieAn);
+                    return PlacementResult(operationIndex, operation, genieAn, genieClass);
 
                 case "place_symbol":
                     InvokeOnSta(
@@ -2144,7 +2158,11 @@ namespace CitechMcp.Server.GraphicsBuilder
                         true,
                         (short)(mutation.X ?? 0),
                         (short)(mutation.Y ?? 0));
-                    return PlacementResult(operationIndex, operation, ReadAnimationNumberOnSta(), ReadClassOnSta());
+                    int symbolAn = ReadAnimationNumberOnSta();
+                    string symbolClass = ReadClassOnSta();
+                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, symbolAn);
+                    RegisterResolvedRef(resolvedRefs, mutation, symbolAn);
+                    return PlacementResult(operationIndex, operation, symbolAn, symbolClass);
 
                 case "place_symbol_set":
                     // Ticket #45 (ADR-0020 §4/§5): DrawSymbolSet places
@@ -2166,14 +2184,20 @@ namespace CitechMcp.Server.GraphicsBuilder
                     string placedClass = ReadClassOnSta();
                     GraphicsAnimationCompatibility.ThrowIfIncompatible(placedAn, placedClass, GraphicsAnimationCompatibility.CategorySymbolSet);
                     ApplySymbolSetBindingOnSta(placeBinding, placedAn);
+                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, placedAn);
+                    RegisterResolvedRef(resolvedRefs, mutation, placedAn);
                     return PlacementResult(operationIndex, operation, placedAn, placedClass);
 
                 case "place_primitive":
                     ExecutePrimitiveOnSta(mutation);
-                    return PlacementResult(operationIndex, operation, ReadAnimationNumberOnSta(), ReadClassOnSta());
+                    int primitiveAn = ReadAnimationNumberOnSta();
+                    string primitiveClass = ReadClassOnSta();
+                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, primitiveAn);
+                    RegisterResolvedRef(resolvedRefs, mutation, primitiveAn);
+                    return PlacementResult(operationIndex, operation, primitiveAn, primitiveClass);
 
                 case "set_properties":
-                    int targetAn = mutation.AnimationNumber ?? BagInt(mutation.Properties, "an", 0);
+                    int targetAn = ResolveSetPropertiesTargetOnSta(mutation, operationIndex, resolvedRefs);
                     InvokeOnSta(MemberPageSelectObject, (short)targetAn);
                     ApplyPropertiesOnSta(mutation);
                     return new GraphicsMutationResult
@@ -2185,14 +2209,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                     };
 
                 case "delete_objects":
-                    IReadOnlyList<int> targets = mutation.TargetAnimationNumbers;
-                    if ((targets == null || targets.Count == 0) && mutation.Properties != null)
-                    {
-                        object bagTargets;
-                        targets = mutation.Properties.TryGetValue("ans", out bagTargets)
-                            ? bagTargets as IReadOnlyList<int>
-                            : null;
-                    }
+                    IReadOnlyList<int> targets = ResolveDeleteTargetsOnSta(mutation, operationIndex, resolvedRefs);
 
                     var deleted = new List<int>();
                     if (targets != null)
@@ -2234,6 +2251,226 @@ namespace CitechMcp.Server.GraphicsBuilder
                 AnimationNumbers = new List<int> { an },
                 ObjectType = objectClass
             };
+        }
+
+        // ------------------------------------------------------------------
+        // Ticket #51: intra-batch $ref resolution + inline properties
+        // ------------------------------------------------------------------
+
+        private static void RegisterResolvedRef(
+            Dictionary<string, int> resolvedRefs, GraphicsPageMutation mutation, int placedAn)
+        {
+            if (resolvedRefs == null || mutation == null) return;
+            if (!string.IsNullOrWhiteSpace(mutation.Ref))
+            {
+                resolvedRefs[mutation.Ref.Trim()] = placedAn;
+            }
+        }
+
+        private static string NormalizeRefName(string refName)
+        {
+            string name = (refName ?? string.Empty).Trim();
+            return name.StartsWith("$", StringComparison.Ordinal) ? name.Substring(1) : name;
+        }
+
+        private static int ResolveRefOnSta(
+            Dictionary<string, int> resolvedRefs, string refName, int operationIndex)
+        {
+            string name = NormalizeRefName(refName);
+            int an;
+            if (resolvedRefs == null || !resolvedRefs.TryGetValue(name, out an))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation at index " + operationIndex + " references '$" + name
+                    + "', which no earlier operation in this batch defined with 'ref' (forward, self, and unknown $ref targets are rejected).",
+                    new Dictionary<string, object>
+                    {
+                        { "operation_index", operationIndex },
+                        { "ref", name },
+                        { "reason", "unknown_ref" }
+                    });
+            }
+
+            return an;
+        }
+
+        private static int ResolveSetPropertiesTargetOnSta(
+            GraphicsPageMutation mutation, int operationIndex, Dictionary<string, int> resolvedRefs)
+        {
+            if (!string.IsNullOrWhiteSpace(mutation.TargetRef))
+            {
+                int resolved = ResolveRefOnSta(resolvedRefs, mutation.TargetRef, operationIndex);
+                mutation.AnimationNumber = resolved;
+                return resolved;
+            }
+
+            return mutation.AnimationNumber ?? BagInt(mutation.Properties, "an", 0);
+        }
+
+        private static List<int> ResolveDeleteTargetsOnSta(
+            GraphicsPageMutation mutation, int operationIndex, Dictionary<string, int> resolvedRefs)
+        {
+            var targets = new List<int>();
+            if (mutation.TargetRefs != null && mutation.TargetRefs.Count > 0)
+            {
+                foreach (object entry in mutation.TargetRefs)
+                {
+                    string refName = entry as string;
+                    if (refName != null)
+                    {
+                        targets.Add(ResolveRefOnSta(resolvedRefs, refName, operationIndex));
+                    }
+                    else if (entry != null)
+                    {
+                        targets.Add(Convert.ToInt32(entry, CultureInfo.InvariantCulture));
+                    }
+                }
+
+                return targets;
+            }
+
+            IReadOnlyList<int> numeric = mutation.TargetAnimationNumbers;
+            if ((numeric == null || numeric.Count == 0) && mutation.Properties != null)
+            {
+                object bagTargets;
+                if (mutation.Properties.TryGetValue("ans", out bagTargets) && bagTargets != null)
+                {
+                    var bagList = bagTargets as IReadOnlyList<int>;
+                    if (bagList != null)
+                    {
+                        numeric = bagList;
+                    }
+                    else
+                    {
+                        foreach (object entry in (System.Collections.IEnumerable)bagTargets)
+                        {
+                            string refName = entry as string;
+                            targets.Add(refName != null
+                                ? ResolveRefOnSta(resolvedRefs, refName, operationIndex)
+                                : Convert.ToInt32(entry, CultureInfo.InvariantCulture));
+                        }
+
+                        return targets;
+                    }
+                }
+            }
+
+            if (numeric != null) targets.AddRange(numeric);
+            return targets;
+        }
+
+        private static readonly string[] InlinePropertyBagKeys =
+        {
+            "fill_color", "line_color", "text_color", "visibility",
+            "display_value", "display_value_type", "touch_cicode",
+            "alarm_indicator", "alarm_indicator_enabled",
+            "symbol_set", "fill_color_animation", "fill_level", "display_states",
+            "movement", "scaling", "rotation", "slider", "touch", "access"
+        };
+
+        private static bool MutationHasInlineProperties(GraphicsPageMutation mutation)
+        {
+            if (mutation == null) return false;
+            if (mutation.HasInlineProperties) return true;
+            if (mutation.InlineProperties != null && mutation.InlineProperties.Count > 0) return true;
+            if (mutation.InlineClearedProperties != null && mutation.InlineClearedProperties.Count > 0) return true;
+
+            // Direct-DTO fallback (legacy/test construction without the
+            // inline bags): a placement carrying set_properties-shaped
+            // typed/bag state or clears is requesting inline application.
+            bool isSymbolSetPlacement = string.Equals(
+                mutation.Operation, "place_symbol_set", StringComparison.Ordinal);
+            if (mutation.ClearedProperties != null && mutation.ClearedProperties.Count > 0) return true;
+            if (mutation.FillColorValue != null || mutation.LineColorValue != null
+                || mutation.TextColorValue != null || mutation.FillColorAnimation != null
+                || mutation.FillLevel != null || mutation.DisplayStates != null
+                || mutation.Movement != null || mutation.Scaling != null
+                || mutation.Rotation != null || mutation.Slider != null
+                || mutation.Touch != null || mutation.Access != null) return true;
+            if (!isSymbolSetPlacement && mutation.SymbolSet != null) return true;
+            if (mutation.Properties != null)
+            {
+                foreach (string key in InlinePropertyBagKeys)
+                {
+                    if (isSymbolSetPlacement && string.Equals(key, "symbol_set", StringComparison.Ordinal)) continue;
+                    object value;
+                    if (mutation.Properties.TryGetValue(key, out value) && value != null) return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Apply inline placement properties (ticket #51) immediately
+        /// after placement: select the newly placed object and run the
+        /// exact <see cref="ApplyPropertiesOnSta"/> path with
+        /// <c>AnimationNumber</c> set to the placed AN, so compatibility
+        /// failures report the placed AN and fail the batch (the caller
+        /// rolls back to the .ctg Snapshot Backup). The synthetic
+        /// mutation carries only the inline bags — placement mirrors
+        /// (x/y/text/library fields) and, for place_symbol_set, the
+        /// placement Symbol Set binding are never re-applied.
+        /// </summary>
+        private void ApplyInlinePropertiesAfterPlacementOnSta(GraphicsPageMutation mutation, int placedAn)
+        {
+            if (!MutationHasInlineProperties(mutation)) return;
+
+            bool useInlineBags = mutation.InlineProperties != null && mutation.InlineProperties.Count > 0
+                || mutation.InlineClearedProperties != null && mutation.InlineClearedProperties.Count > 0
+                || mutation.HasInlineProperties;
+            var inlineProperties = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            if (useInlineBags && mutation.InlineProperties != null)
+            {
+                foreach (KeyValuePair<string, object> pair in mutation.InlineProperties)
+                {
+                    inlineProperties[pair.Key] = pair.Value;
+                }
+            }
+            else if (mutation.Properties != null)
+            {
+                bool isSymbolSetPlacement = string.Equals(mutation.Operation, "place_symbol_set", StringComparison.Ordinal);
+                foreach (string key in InlinePropertyBagKeys)
+                {
+                    if (isSymbolSetPlacement && string.Equals(key, "symbol_set", StringComparison.Ordinal)) continue;
+                    object value;
+                    if (mutation.Properties.TryGetValue(key, out value) && value != null)
+                    {
+                        inlineProperties[key] = value;
+                    }
+                }
+            }
+
+            IReadOnlyCollection<string> inlineCleared = useInlineBags
+                ? (mutation.InlineClearedProperties ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase))
+                : (mutation.ClearedProperties ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            bool isPlaceSymbolSet = string.Equals(mutation.Operation, "place_symbol_set", StringComparison.Ordinal);
+            bool inlineHasSymbolSet = inlineProperties.ContainsKey("symbol_set");
+            var synthetic = new GraphicsPageMutation
+            {
+                Operation = "set_properties",
+                AnimationNumber = placedAn,
+                Properties = inlineProperties,
+                ClearedProperties = inlineCleared,
+                FillColorValue = mutation.FillColorValue,
+                LineColorValue = mutation.LineColorValue,
+                TextColorValue = mutation.TextColorValue,
+                SymbolSet = isPlaceSymbolSet && !inlineHasSymbolSet ? null : mutation.SymbolSet,
+                FillColorAnimation = mutation.FillColorAnimation,
+                FillLevel = mutation.FillLevel,
+                DisplayStates = mutation.DisplayStates,
+                Movement = mutation.Movement,
+                Scaling = mutation.Scaling,
+                Rotation = mutation.Rotation,
+                Slider = mutation.Slider,
+                Touch = mutation.Touch,
+                Access = mutation.Access
+            };
+
+            mutation.AnimationNumber = placedAn;
+            InvokeOnSta(MemberPageSelectObject, (short)placedAn);
+            ApplyPropertiesOnSta(synthetic);
         }
 
         private void ExecutePrimitiveOnSta(GraphicsPageMutation mutation)
