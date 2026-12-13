@@ -532,8 +532,6 @@ namespace CitechMcp.Server.GraphicsBuilder
             bool isGenie = string.Equals(objectClass, "Genie", StringComparison.OrdinalIgnoreCase);
             bool isText = string.Equals(objectClass, "Text", StringComparison.Ordinal);
             bool isButton = string.Equals(objectClass, "Button", StringComparison.OrdinalIgnoreCase);
-            bool isSquareOrCircle = string.Equals(objectClass, "SquareV3", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(objectClass, "CircleV2", StringComparison.OrdinalIgnoreCase);
             // Symbol Set gate (ticket #45): strictly Set-class objects —
             // zero SymbolSet COM calls on every other class.
             bool isSet = string.Equals(
@@ -553,12 +551,33 @@ namespace CitechMcp.Server.GraphicsBuilder
             obj.FillColor = TryReadPropertyIntOnSta(MemberAttributeFillColour, obj);
             obj.LineColor = TryReadPropertyIntOnSta(MemberAttributeLineColour, obj);
 
-            if (isSquareOrCircle)
+            if (!isGenie)
             {
+                // ADR-0015 Lane C & ADR-0020 §2: FillOn/OffColourEx and
+                // LineOn/OffColourEx are readable across all non-Genie
+                // classes (including Line/Pipe TrueColor lines); non-RPC
+                // COM errors degrade safely to null via TryReadPropertyIntOnSta.
                 obj.FillOnColorEx = TryReadPropertyIntOnSta(MemberAttributeFillOnColourEx, obj);
                 obj.FillOffColorEx = TryReadPropertyIntOnSta(MemberAttributeFillOffColourEx, obj);
                 obj.LineOnColorEx = TryReadPropertyIntOnSta(MemberAttributeLineOnColourEx, obj);
                 obj.LineOffColorEx = TryReadPropertyIntOnSta(MemberAttributeLineOffColourEx, obj);
+
+                // Ticket #46 gated animation read-back (ADR-0020 §4 marks
+                // Genie UNVERIFIED, so keep animation probes inside !isGenie):
+                // fill-colour is omitted when un-animated; fill_level only on
+                // compatible classes (never Text/Button/Line).
+                obj.FillColorAnimation = TryReadFillColorAnimationOnSta(obj);
+                if (GraphicsAnimationCompatibility.IsCompatible(objectClass, GraphicsAnimationCompatibility.CategoryFillLevel))
+                {
+                    obj.FillLevel = TryReadFillLevelOnSta(obj);
+                }
+
+                obj.Visibility = TryReadPropertyStringOnSta(MemberPropertyVisibility, obj);
+                obj.AlarmIndicator = TryReadAlarmIndicatorOnSta(obj);
+                PopulateTouchOnSta(obj);
+                obj.AccessGeneral = TryReadAccessGeneralOnSta(obj);
+                PopulateTransformationsOnSta(obj);
+                obj.Access = TryReadAccessOnSta(obj);
             }
 
             // Structured static colours (ticket #44): decode the Ex pair
@@ -568,25 +587,6 @@ namespace CitechMcp.Server.GraphicsBuilder
             // null here, never to a bogus colour.
             obj.FillColorValue = StructuredColor(obj.FillOnColorEx, obj.FillOffColorEx, obj.FillColor);
             obj.LineColorValue = StructuredColor(obj.LineOnColorEx, obj.LineOffColorEx, obj.LineColor);
-
-            // Ticket #46 gated animation read-back: fill-colour is read on
-            // every class (omitted when un-animated); fill_level only on
-            // compatible classes (never Text/Button/Line).
-            obj.FillColorAnimation = TryReadFillColorAnimationOnSta(obj);
-            if (GraphicsAnimationCompatibility.IsCompatible(objectClass, GraphicsAnimationCompatibility.CategoryFillLevel))
-            {
-                obj.FillLevel = TryReadFillLevelOnSta(obj);
-            }
-
-            if (!isGenie)
-            {
-                obj.Visibility = TryReadPropertyStringOnSta(MemberPropertyVisibility, obj);
-                obj.AlarmIndicator = TryReadAlarmIndicatorOnSta(obj);
-                PopulateTouchOnSta(obj);
-                obj.AccessGeneral = TryReadAccessGeneralOnSta(obj);
-                PopulateTransformationsOnSta(obj);
-                obj.Access = TryReadAccessOnSta(obj);
-            }
 
             if (isText)
             {
@@ -2390,6 +2390,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 }
                 catch (ComInvocationException ex)
                 {
+                    if (IsRpcSessionLoss(ex)) throw;
                     string objectClass = SafeReadClassOnSta();
                     throw new ToolException(
                         ToolErrorCode.ValidationFailed,
@@ -2759,14 +2760,48 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 if (access.HasGeneralFields)
                 {
+                    string name = access.Name;
+                    string description = access.Description;
+                    string tooltip = access.Tooltip;
+                    string area = access.Area;
+                    string privilege = access.Privilege;
+                    string logDevice = access.LogDevice;
+
+                    // Preserve omitted general fields on partial updates:
+                    // explicit JSON null was mapped to "" in TryParseAccess,
+                    // whereas omitted fields remain null on AccessSpec.
+                    if (name == null || description == null || tooltip == null
+                        || area == null || privilege == null || logDevice == null)
+                    {
+                        try
+                        {
+                            ComInvocationResult existing = InvokeOnSta(
+                                MemberPropertiesAccessGeneralGetEx,
+                                ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str());
+                            if (existing != null)
+                            {
+                                if (name == null) name = ToStringOrNull(existing.Out(0));
+                                if (description == null) description = ToStringOrNull(existing.Out(1));
+                                if (tooltip == null) tooltip = ToStringOrNull(existing.Out(2));
+                                if (area == null) area = ToStringOrNull(existing.Out(3));
+                                if (privilege == null) privilege = ToStringOrNull(existing.Out(4));
+                                if (logDevice == null) logDevice = ToStringOrNull(existing.Out(5));
+                            }
+                        }
+                        catch (ComInvocationException ex)
+                        {
+                            if (IsRpcSessionLoss(ex)) throw;
+                        }
+                    }
+
                     InvokeOnSta(
                         MemberPropertiesAccessGeneralPutEx,
-                        access.Name ?? string.Empty,
-                        access.Description ?? string.Empty,
-                        access.Tooltip ?? string.Empty,
-                        access.Area ?? string.Empty,
-                        access.Privilege ?? string.Empty,
-                        access.LogDevice ?? string.Empty);
+                        name ?? string.Empty,
+                        description ?? string.Empty,
+                        tooltip ?? string.Empty,
+                        area ?? string.Empty,
+                        privilege ?? string.Empty,
+                        logDevice ?? string.Empty);
                 }
 
                 if (access.HasDisable)
@@ -2951,7 +2986,12 @@ namespace CitechMcp.Server.GraphicsBuilder
             PropertyPutOnSta(offMember, color.OffRgb);
             if (isFill)
             {
-                PropertyPutOnSta(MemberAttributeSetFill, true);
+                string normalizedClass = GraphicsAnimationCompatibility.NormalizeClass(SafeReadClassOnSta());
+                if (string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassSquareV3, StringComparison.Ordinal)
+                    || string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassCircleV2, StringComparison.Ordinal))
+                {
+                    PropertyPutOnSta(MemberAttributeSetFill, true);
+                }
             }
         }
 
@@ -3046,8 +3086,21 @@ namespace CitechMcp.Server.GraphicsBuilder
 
         private void ApplyAnimationClearsOnSta(GraphicsPageMutation mutation)
         {
-            if (IsCleared(mutation, GraphicsAnimationCompatibility.CategoryFillColorAnimation))
+            bool clearsFillColor = IsCleared(mutation, GraphicsAnimationCompatibility.CategoryFillColorAnimation);
+            bool clearsFillLevel = IsCleared(mutation, GraphicsAnimationCompatibility.CategoryFillLevel);
+            bool clearsDisplayStates = IsCleared(mutation, GraphicsAnimationCompatibility.CategoryDisplayStates);
+            if (!clearsFillColor && !clearsFillLevel && !clearsDisplayStates)
             {
+                return;
+            }
+
+            int an = TargetAnimationNumber(mutation);
+            string objectClass = SafeReadClassOnSta();
+
+            if (clearsFillColor)
+            {
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(
+                    an, objectClass, GraphicsAnimationCompatibility.CategoryFillColorAnimation);
                 // ADR-0020 §5 locked clear sequence.
                 InvokeOnSta(
                     MemberPropertiesFillColourPut,
@@ -3055,15 +3108,19 @@ namespace CitechMcp.Server.GraphicsBuilder
                     false, 0.0, 0.0);
             }
 
-            if (IsCleared(mutation, GraphicsAnimationCompatibility.CategoryFillLevel))
+            if (clearsFillLevel)
             {
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(
+                    an, objectClass, GraphicsAnimationCompatibility.CategoryFillLevel);
                 InvokeOnSta(
                     MemberPropertiesFillLevelPutEx,
                     string.Empty, false, 0.0, 0.0, (short)0, (short)0, (short)0, 0, 0);
             }
 
-            if (IsCleared(mutation, GraphicsAnimationCompatibility.CategoryDisplayStates))
+            if (clearsDisplayStates)
             {
+                GraphicsAnimationCompatibility.ThrowIfIncompatible(
+                    an, objectClass, GraphicsAnimationCompatibility.CategoryDisplayStates);
                 ClearDisplayStatesOnSta();
             }
         }
@@ -3295,8 +3352,9 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 return ReadClassOnSta();
             }
-            catch (ComInvocationException)
+            catch (ComInvocationException ex)
             {
+                if (IsRpcSessionLoss(ex)) throw;
                 return null;
             }
         }

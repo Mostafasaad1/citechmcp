@@ -239,28 +239,28 @@ namespace CitechMcp.Core.Graphics
 
                 string canonicalPageName = Path.GetFileNameWithoutExtension(actualPageFileName);
 
-                // Genie substitution validation against the probed
-                // schema (cache/inspect). Structural failures above
-                // never reach here; this read-only probe is the only
-                // possible pre-batch bridge traffic.
-                var schemaIssues = new List<object>();
-                ValidateGenieSubstitutions(displayProject, operations, schemaIssues);
-                if (schemaIssues.Count > 0)
-                {
-                    throw ValidationFailed(displayProject, canonicalPageName, schemaIssues,
-                        "Graphics mutation batch failed Genie substitution validation; no mutation was applied.");
-                }
-
                 // Symbol Set offline pre-validation (ticket #45,
-                // ADR-0020 §3): every {library_name, symbol_name} frame
-                // is checked against the cached Include-chain catalog
-                // before the Snapshot Backup / any Builder contact.
+                // ADR-0020 §3): run BEFORE Genie substitution probing so
+                // mixed place_genie + place_symbol_set batches with a
+                // missing Symbol still fail with zero Builder calls.
                 var symbolSetIssues = new List<object>();
                 ValidateSymbolSetsOffline(displayProject, operations, symbolSetIssues);
                 if (symbolSetIssues.Count > 0)
                 {
                     throw ValidationFailed(displayProject, canonicalPageName, symbolSetIssues,
                         "Graphics mutation batch failed Symbol Set offline Symbol validation; no mutation was applied and no Builder calls were made.");
+                }
+
+                // Genie substitution validation against the probed
+                // schema (cache/inspect). Structural and offline Symbol
+                // Set failures above never reach here; this read-only
+                // probe is the only possible pre-batch bridge traffic.
+                var schemaIssues = new List<object>();
+                ValidateGenieSubstitutions(displayProject, operations, schemaIssues);
+                if (schemaIssues.Count > 0)
+                {
+                    throw ValidationFailed(displayProject, canonicalPageName, schemaIssues,
+                        "Graphics mutation batch failed Genie substitution validation; no mutation was applied.");
                 }
 
                 // Wiring warnings (ADR 0004): live tag + equipment

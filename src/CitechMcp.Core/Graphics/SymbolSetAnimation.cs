@@ -336,6 +336,18 @@ namespace CitechMcp.Core.Graphics
 
             int issueCountBefore = issues.Count;
 
+            foreach (string rawKey in block.Keys)
+            {
+                string trimmed = (rawKey ?? string.Empty).Trim();
+                if (!string.Equals(trimmed, "mode", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(trimmed, "expressions", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(trimmed, "symbols", StringComparison.OrdinalIgnoreCase))
+                {
+                    issues.Add(Issue(trimmed,
+                        prefix + " contains unknown key '" + rawKey + "'; allowed keys are: mode, expressions, symbols."));
+                }
+            }
+
             // mode ------------------------------------------------------
             string mode = null;
             object modeValue;
@@ -487,6 +499,19 @@ namespace CitechMcp.Core.Graphics
 
                 string framePrefix = "symbols[" + position + "]";
                 bool frameOk = true;
+
+                foreach (string rawKey in frame.Keys)
+                {
+                    string trimmed = (rawKey ?? string.Empty).Trim();
+                    if (!string.Equals(trimmed, "state_index", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(trimmed, "library_name", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(trimmed, "symbol_name", StringComparison.OrdinalIgnoreCase))
+                    {
+                        issues.Add(Issue(framePrefix + "." + trimmed,
+                            prefix + "." + framePrefix + " contains unknown key '" + rawKey + "'; allowed keys are: state_index, library_name, symbol_name."));
+                        frameOk = false;
+                    }
+                }
 
                 // state_index
                 int? stateIndex = null;
