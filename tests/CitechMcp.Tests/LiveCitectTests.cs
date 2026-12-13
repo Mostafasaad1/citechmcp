@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Management;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -86,7 +90,13 @@ namespace CitechMcp.Tests
         /// <summary>Ticket #41 V3 gate: ValveDemoV3 with a Starter-Style chain
         /// (SA chain by default, Tab+Include when the style selector says so);
         /// sibling Data\Config\citect.ini with a seeded stale [Page]Startup.</summary>
-        ValveDemoV3
+        ValveDemoV3,
+
+        /// <summary>Ticket #48 V3.1 gate: AnimDemoV31 — identical isolated
+        /// bootstrap to <see cref="RegistryVariant.ValveDemoV3"/> (SA chain
+        /// by default; sibling Data\Config\citect.ini with a seeded stale
+        /// [Page]Startup) under the AnimDemoV31 project name.</summary>
+        AnimDemoV31
     }
 
     /// <summary>
@@ -2962,6 +2972,1675 @@ namespace CitechMcp.Tests
                 + screenshotProved + ".");
         }
 
+        // --------------------------------------------------------------
+        // Ticket #48 V3.1 live hardening & two-screenshot animated
+        // Runtime done gate (AnimDemoV31). Drives the REAL
+        // CitechMcp.Server.exe over stdio JSON-RPC pinned to the temp
+        // isolated Data\User root (--user-root + CITECHMCP_USER_ROOT),
+        // an in-process Modbus TCP simulator on an ephemeral localhost
+        // port (never the user's :1504 pump simulator), real library
+        // Symbols in a Symbol Set, every V3.1 animation family via
+        // mutate_graphics_page, inspect round-trip, 0-error compile,
+        // configure_computer_setup on the temp ini, then Runtime +
+        // CtAPI tag polling + TWO screenshots across a PLC state flip
+        // with a pixel-diff proof. ADR-0020 quirks honoured: fill-colour
+        // index-0 may not survive reopen (asserted tolerantly, logged),
+        // touch repeat_rate never round-trips (not asserted).
+        // --------------------------------------------------------------
+
+        private const string V31Project = "AnimDemoV31";
+        private const string V31Page = "AnimMain";
+        private const string V31Cluster = "Cluster1";
+        private const string V31Computer = "AnimServer";
+        private const string V31Board = "AnimBoard";
+        private const string V31PortName = "AnimPort";
+        private const string V31IoDevice = "AnimPLC";
+        private const string V31Equipment = "Plant.Anim01";
+        private const string V31PumpTag = "Pump_Run";
+        private const string V31TankTag = "Tank_Level";
+
+        private static bool V31IsOk(JObject envelope)
+        {
+            return envelope != null && envelope["ok"] != null
+                && envelope["ok"].Type == JTokenType.Boolean && (bool)envelope["ok"];
+        }
+
+        private static string V31ErrText(JObject envelope)
+        {
+            if (envelope == null) return "(null envelope)";
+            JToken err = envelope["error"];
+            if (err == null || err.Type == JTokenType.Null) return envelope.ToString(Formatting.None);
+            string code = err["code"] != null ? err["code"].ToString(Formatting.None) : "(no code)";
+            string msg = err["message"] != null ? (string)err["message"] : string.Empty;
+            string details = err["details"] != null ? err["details"].ToString(Formatting.None) : string.Empty;
+            string text = code + ": " + msg + " | details=" + details;
+            return text.Length > 1600 ? text.Substring(0, 1600) + "...(truncated)" : text;
+        }
+
+        private JObject V31Call(LiveStdioClient client, string tool, Dictionary<string, object> args, string step, out byte[] image)
+        {
+            JObject envelope = client.CallTool(tool, args, out image);
+            _output.WriteLine(
+                "V31 " + step + " (" + tool + "): ok=" + V31IsOk(envelope)
+                + (V31IsOk(envelope) ? string.Empty : " verbatim=" + V31ErrText(envelope))
+                + (image != null ? ", image_bytes=" + image.Length : string.Empty) + ".");
+            return envelope;
+        }
+
+        private JObject V31Call(LiveStdioClient client, string tool, Dictionary<string, object> args, string step)
+        {
+            byte[] image;
+            return V31Call(client, tool, args, step, out image);
+        }
+
+        private JObject V31RequireData(JObject envelope, string step)
+        {
+            Assert.True(V31IsOk(envelope), "V31 step '" + step + "' FAILED verbatim: " + V31ErrText(envelope) + ".");
+            JObject data = envelope["data"] as JObject;
+            Assert.NotNull(data);
+            return data;
+        }
+
+        private static string V31Str(JObject obj, string key)
+        {
+            if (obj == null) return null;
+            JToken token = obj[key];
+            if (token == null || token.Type == JTokenType.Null) return null;
+            return token.Type == JTokenType.String ? (string)token : token.ToString(Formatting.None);
+        }
+
+        private static double V31Num(JObject obj, string key)
+        {
+            if (obj == null) return 0;
+            JToken token = obj[key];
+            if (token == null || token.Type == JTokenType.Null) return 0;
+            return Convert.ToDouble(token, CultureInfo.InvariantCulture);
+        }
+
+        private static int V31Int(JObject obj, string key)
+        {
+            return (int)Math.Round(V31Num(obj, key));
+        }
+
+        private static bool V31Bool(JObject obj, string key)
+        {
+            if (obj == null) return false;
+            JToken token = obj[key];
+            return token != null && token.Type == JTokenType.Boolean && (bool)token;
+        }
+
+        private static JObject V31Obj(JObject obj, string key)
+        {
+            return obj == null ? null : obj[key] as JObject;
+        }
+
+        private static JArray V31Arr(JObject obj, string key)
+        {
+            return obj == null ? null : obj[key] as JArray;
+        }
+
+        private static JObject V31ByAn(JArray objects, int an)
+        {
+            if (objects == null) return null;
+            foreach (JToken token in objects)
+            {
+                var row = token as JObject;
+                if (row != null && V31Int(row, "an") == an) return row;
+            }
+
+            return null;
+        }
+
+        private static JObject V31StateByIndex(JArray states, int index)
+        {
+            if (states == null) return null;
+            foreach (JToken token in states)
+            {
+                var row = token as JObject;
+                if (row == null) continue;
+                // fill/display states use "index"; Symbol Set frames use
+                // "state_index" (SymbolSetFrame.ToDictionary) — accept both.
+                int rowIndex = row["index"] != null ? V31Int(row, "index") : V31Int(row, "state_index");
+                if (rowIndex == index) return row;
+            }
+
+            return null;
+        }
+
+        private static void V31AssertColor(JToken colorToken, string expectedHex, string label)
+        {
+            Assert.True(colorToken != null && colorToken.Type != JTokenType.Null,
+                label + ": colour token missing (expected " + expectedHex + ").");
+            if (colorToken.Type == JTokenType.String)
+            {
+                Assert.True(string.Equals((string)colorToken, expectedHex, StringComparison.OrdinalIgnoreCase),
+                    label + ": expected colour " + expectedHex + ", got '" + (string)colorToken + "'.");
+                return;
+            }
+
+            var colorObj = colorToken as JObject;
+            Assert.True(colorObj != null && string.Equals(V31Str(colorObj, "color"), expectedHex, StringComparison.OrdinalIgnoreCase),
+                label + ": expected colour " + expectedHex + ", got " + colorToken.ToString(Formatting.None) + ".");
+        }
+
+        private void V31SavePng(byte[] bytes, string fileName)
+        {
+            Assert.True(bytes != null && bytes.Length > 0, "V31 PNG evidence bytes missing for " + fileName + ".");
+            const string preferredDirectory = @"C:\Users\DELL\.t3\userdata\providers\antigravity\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\antigravity-acp\brain\b38dfbc7-4099-44db-b3c5-102b5ba9d58d\scratch";
+            string directory = Directory.Exists(preferredDirectory) ? preferredDirectory : Path.GetTempPath();
+            try
+            {
+                Directory.CreateDirectory(directory);
+                string destination = Path.Combine(directory, fileName);
+                File.WriteAllBytes(destination, bytes);
+                _output.WriteLine("V31 saved PNG evidence copy: " + destination + " (" + bytes.Length + " bytes).");
+            }
+            catch (Exception ex)
+            {
+                _output.WriteLine(
+                    "V31 PNG evidence save to '" + directory + "' failed (non-fatal, bytes still asserted in-run): "
+                    + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        private static void V31PngDims(byte[] bytes, out int width, out int height)
+        {
+            Assert.True(bytes != null && bytes.Length > 24, "V31 screenshot bytes missing/too small.");
+            Assert.Equal((byte)0x89, bytes[0]);
+            Assert.Equal((byte)'P', bytes[1]);
+            Assert.Equal((byte)'N', bytes[2]);
+            Assert.Equal((byte)'G', bytes[3]);
+            width = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+            height = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+        }
+
+        private void V31PixelDiff(byte[] first, byte[] second, string label, out int changedPixels, out int totalPixels)
+        {
+            changedPixels = 0;
+            totalPixels = 0;
+            using (var msA = new MemoryStream(first))
+            using (var msB = new MemoryStream(second))
+            using (var bmpA = new Bitmap(msA))
+            using (var bmpB = new Bitmap(msB))
+            {
+                Assert.Equal(bmpA.Width, bmpB.Width);
+                Assert.Equal(bmpA.Height, bmpB.Height);
+                totalPixels = bmpA.Width * bmpA.Height;
+                var dataA = bmpA.LockBits(
+                    new Rectangle(0, 0, bmpA.Width, bmpA.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    var dataB = bmpB.LockBits(
+                        new Rectangle(0, 0, bmpB.Width, bmpB.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        int stride = Math.Abs(dataA.Stride);
+                        var pixelsA = new byte[stride * dataA.Height];
+                        var pixelsB = new byte[stride * dataB.Height];
+                        Marshal.Copy(dataA.Scan0, pixelsA, 0, pixelsA.Length);
+                        Marshal.Copy(dataB.Scan0, pixelsB, 0, pixelsB.Length);
+                        for (int i = 0; i + 3 < pixelsA.Length; i += 4)
+                        {
+                            if (pixelsA[i] != pixelsB[i]
+                                || pixelsA[i + 1] != pixelsB[i + 1]
+                                || pixelsA[i + 2] != pixelsB[i + 2]
+                                || pixelsA[i + 3] != pixelsB[i + 3])
+                            {
+                                changedPixels++;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        bmpB.UnlockBits(dataB);
+                    }
+                }
+                finally
+                {
+                    bmpA.UnlockBits(dataA);
+                }
+            }
+
+            double pct = totalPixels > 0 ? 100.0 * changedPixels / totalPixels : 0;
+            _output.WriteLine(
+                "V31 pixel-diff [" + label + "]: changed_pixels=" + changedPixels
+                + " of " + totalPixels + " (" + pct.ToString("0.00", CultureInfo.InvariantCulture) + "% changed).");
+        }
+
+        /// <summary>Live tag values via runtime_read_tags, or null when the call
+        /// is not ok (Runtime/CtAPI not ready yet during the poll).</summary>
+        private Dictionary<string, string> V31TryReadTags(LiveStdioClient client)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool("runtime_read_tags", Args(
+                "project_name", V31Project,
+                "tag_names", new List<object> { V31PumpTag, V31TankTag }), out image);
+            if (!V31IsOk(envelope)) return null;
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            JArray tags = V31Arr(V31Obj(envelope, "data"), "tags");
+            if (tags == null) return values;
+            foreach (JToken token in tags)
+            {
+                var entry = token as JObject;
+                if (entry == null || !V31Bool(entry, "ok")) continue;
+                string name = V31Str(entry, "name");
+                JToken valueToken = entry["value"];
+                string value = valueToken == null || valueToken.Type == JTokenType.Null
+                    ? null
+                    : valueToken.Type == JTokenType.String ? (string)valueToken : valueToken.ToString(Formatting.None);
+                if (name != null) values[name] = value;
+            }
+
+            return values;
+        }
+
+        private static bool V31TagEquals(Dictionary<string, string> values, string tag, int expected)
+        {
+            if (values == null) return false;
+            string raw;
+            if (!values.TryGetValue(tag, out raw) || string.IsNullOrWhiteSpace(raw)) return false;
+            double parsed;
+            return double.TryParse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed)
+                && (int)Math.Round(parsed) == expected;
+        }
+
+        private byte[] V31CaptureScreenshot(LiveStdioClient client, string label)
+        {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+            string lastError = "(none)";
+            while (DateTime.UtcNow < deadline)
+            {
+                byte[] image;
+                JObject shot = client.CallTool("runtime_capture_screenshot", Args(
+                    "project_name", V31Project), out image);
+                string lane = "project_name-filtered";
+                if (!V31IsOk(shot) || image == null)
+                {
+                    lastError = V31ErrText(shot);
+                    // SA Client titles carry no Project name (ticket #41 Step H):
+                    // fall back to the documented no-filter lane; safe here
+                    // because this test's Runtime is the only one serving.
+                    shot = client.CallTool("runtime_capture_screenshot", Args(), out image);
+                    lane = "no-filter";
+                    lastError = V31ErrText(shot);
+                }
+
+                if (V31IsOk(shot) && image != null && image.Length > 24 && image[0] == (byte)0x89)
+                {
+                    int w, h;
+                    V31PngDims(image, out w, out h);
+                    _output.WriteLine(
+                        "V31 screenshot [" + label + "] (" + lane + " lane): dims=" + w + "x" + h
+                        + ", bytes=" + image.Length + ".");
+                    if (w > 200 && h > 110) return image;
+                    lastError = "modal-sized capture " + w + "x" + h + "; retrying";
+                }
+
+                Thread.Sleep(3000);
+            }
+
+            Assert.Fail("V31 screenshot [" + label + "] never succeeded within 60s. Last verbatim: " + lastError);
+            return null;
+        }
+
+        [LiveFact]
+        public void Live_V31_AnimatedScadaLoop_TwoScreenshotRuntimeProof()
+        {
+            LiveGuard.EnsureLive();
+
+            var hostProbe = new CitectHostEnvironment();
+            string realUserRoot = hostProbe.ResolveUserRootPath().Path;
+            string realDataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            string realMasterPath = Path.Combine(realUserRoot, "MASTER.DBF");
+            string realIniPath = Path.Combine(realDataRoot, "Config", "citect.ini");
+            string masterHashBefore = FileSha256(realMasterPath);
+            string iniHashBefore = FileSha256(realIniPath);
+            _output.WriteLine("V31 real MASTER.DBF sha256(before)=" + masterHashBefore + " (" + realMasterPath + ").");
+            _output.WriteLine("V31 real citect.ini sha256(before)=" + iniHashBefore + " (" + realIniPath + ").");
+
+            // In-process Modbus TCP PLC simulator on an ephemeral port
+            // (State 1 at boot). Never binds the user's :1504 simulator.
+            using (var sim = new V31ModbusSimulator(false, 20))
+            {
+                _output.WriteLine(
+                    "V31 Modbus simulator listening 127.0.0.1:" + sim.Port
+                    + " (ephemeral; State1 Pump_Run=0 Tank_Level=20).");
+                _fixture = new LiveFixture(_output, RegistryVariant.AnimDemoV31, V31Project);
+                _fixture.V3StarterStyle = "situational_awareness";
+
+                using (var client = LiveStdioClient.StartIsolated(_fixture.UserRootPath))
+                {
+                    client.CallTimeoutMs = 600000;
+                    _output.WriteLine(
+                        "V31 stdio server started isolated: --user-root " + _fixture.UserRootPath
+                        + " (initialize handshake OK in StartIsolated).");
+
+                    // ---------- Step 1: tools/list == 55 ----------
+                    JArray tools = client.ListTools();
+                    _output.WriteLine("V31 tools/list count=" + tools.Count + " (expected exactly 55).");
+                    Assert.Equal(55, tools.Count);
+
+                    // ---------- Step A: starter styles ----------
+                    JObject stylesData = V31RequireData(
+                        V31Call(client, "list_starter_styles", Args(), "list_starter_styles"),
+                        "list_starter_styles");
+                    JArray styleRows = V31Arr(stylesData, "styles");
+                    Assert.True(styleRows != null && styleRows.Any(t =>
+                        string.Equals(V31Str(t as JObject, "style"), "situational_awareness", StringComparison.OrdinalIgnoreCase)),
+                        "situational_awareness starter style must be listed.");
+                    _output.WriteLine("V31 StepA list_starter_styles: total_starters=" + V31Int(stylesData, "total_starters")
+                        + ", styles=[" + string.Join(", ", styleRows.Select(t => V31Str(t as JObject, "style")).ToArray()) + "].");
+
+                    // ---------- Step B: create project (SA) ----------
+                    JObject createData = V31RequireData(V31Call(client, "create_project", Args(
+                        "project_name", V31Project, "starter_style", "situational_awareness"), "create_project(SA)"),
+                        "create_project(SA)");
+                    _output.WriteLine(
+                        "V31 StepB create_project: starter_name='" + V31Str(createData, "starter_name")
+                        + "', starter_style='" + V31Str(createData, "starter_style") + "', directory='"
+                        + V31Str(createData, "directory") + "'.");
+                    Assert.Equal(_fixture.ProjectDirectoryPath, V31Str(createData, "directory"));
+
+                    // ---------- Step C: topology + Modbus TCP + tags ----------
+                    V31RequireData(V31Call(client, "provision_standalone_topology", Args(
+                        "project_name", V31Project, "cluster_name", V31Cluster,
+                        "computer_name", V31Computer, "dns_name", "localhost"), "provision_standalone_topology"),
+                        "provision_standalone_topology");
+                    _output.WriteLine("V31 StepC provision_standalone_topology OK (Cluster1/" + V31Computer + ").");
+
+                    V31RequireData(V31Call(client, "provision_io_device", Args(
+                        "project_name", V31Project, "preset", "modbus_tcp",
+                        "io_device_name", V31IoDevice, "computer_name", V31Computer,
+                        "board_name", V31Board, "port_name", V31PortName,
+                        "port_overrides", Args("OPTIONS", "-I127.0.0.1 -P" + sim.Port + " -T"),
+                        "unit_overrides", Args("ADDR", "1")), "provision_io_device(modbus_tcp)"),
+                        "provision_io_device(modbus_tcp)");
+                    _output.WriteLine(
+                        "V31 StepC provision_io_device: preset=modbus_tcp MODNET/TCPIP -> 127.0.0.1:"
+                        + sim.Port + " unit 1 (board " + V31Board + ", port " + V31PortName + ").");
+
+                    V31RequireData(V31Call(client, "bulk_upsert_equipment", Args(
+                        "project_name", V31Project,
+                        "equipment", new List<object>
+                        {
+                            Args("name", "Plant", "cluster", V31Cluster),
+                            Args("name", V31Equipment, "cluster", V31Cluster)
+                        }), "bulk_upsert_equipment"), "bulk_upsert_equipment");
+
+                    V31RequireData(V31Call(client, "bulk_upsert_variable_tags", Args(
+                        "project_name", V31Project,
+                        "tags", new List<object>
+                        {
+                            Args("name", V31PumpTag, "type", "DIGITAL", "io_device", V31IoDevice,
+                                "address", "00001", "cluster", V31Cluster, "equipment", V31Equipment,
+                                "item", "PumpRun", "comment", "V31.1 gate pump run coil 00001"),
+                            Args("name", V31TankTag, "type", "INT", "io_device", V31IoDevice,
+                                "address", "40001", "cluster", V31Cluster, "equipment", V31Equipment,
+                                "item", "TankLevel", "comment", "V31.1 gate tank level register 40001")
+                        }), "bulk_upsert_variable_tags"), "bulk_upsert_variable_tags");
+                    _output.WriteLine("V31 StepC tags: Pump_Run DIGITAL 00001, Tank_Level INT 40001 on " + V31IoDevice + " OK.");
+
+                    // ---------- Step D: library discovery ----------
+                    JObject templateData = V31RequireData(V31Call(client, "search_graphics_library", Args(
+                        "project_name", V31Project, "kind", "template", "limit", 50), "search(kind=template)"),
+                        "search(kind=template)");
+                    JArray templateEntries = V31Arr(templateData, "entries");
+                    Assert.True(templateEntries != null && templateEntries.Count > 0,
+                        "Template search must return real Templates.");
+                    JObject chosenTemplate = null;
+                    foreach (JToken token in templateEntries)
+                    {
+                        var e = token as JObject;
+                        if (e != null
+                            && string.Equals(V31Str(e, "name"), "blank@-HD1080", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(e, "library"), "situational_awareness", StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosenTemplate = e;
+                            break;
+                        }
+                    }
+
+                    if (chosenTemplate == null)
+                    {
+                        foreach (JToken token in templateEntries)
+                        {
+                            var e = token as JObject;
+                            if (e != null && (V31Str(e, "name") ?? string.Empty).StartsWith("blank@", StringComparison.OrdinalIgnoreCase))
+                            {
+                                chosenTemplate = e;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (chosenTemplate == null) chosenTemplate = templateEntries[0] as JObject;
+                    string templateRef = V31Str(chosenTemplate, "library") + "." + V31Str(chosenTemplate, "name");
+                    _output.WriteLine(
+                        "V31 StepD chosen template: '" + templateRef + "' (total_count=" + V31Int(templateData, "total_count")
+                        + ", source_project='" + V31Str(chosenTemplate, "source_project") + "').");
+
+                    var symbolPool = new List<JObject>();
+                    var poolKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string query in new[] { "pump", "valve", "motor" })
+                    {
+                        JObject qData = V31RequireData(V31Call(client, "search_graphics_library", Args(
+                            "project_name", V31Project, "query", query, "kind", "symbol", "limit", 500),
+                            "search(query=" + query + ",symbol)"), "search(query=" + query + ")");
+                        JArray entries = V31Arr(qData, "entries");
+                        _output.WriteLine(
+                            "V31 StepD search(query=" + query + "): total_count=" + V31Int(qData, "total_count")
+                            + ", entries=" + (entries == null ? 0 : entries.Count) + ".");
+                        if (entries == null) continue;
+                        foreach (JToken token in entries)
+                        {
+                            var e = token as JObject;
+                            if (e == null) continue;
+                            string key = V31Str(e, "library") + "|" + V31Str(e, "name");
+                            if (poolKeys.Add(key)) symbolPool.Add(e);
+                        }
+                    }
+
+                    Assert.True(symbolPool.Count >= 2,
+                        "Symbol pool must contain at least 2 real Symbols (got " + symbolPool.Count + ").");
+
+                    // Ranked distinct Symbol pairs for the Symbol Set: same
+                    // library, off-like + on-like names preferred, shared
+                    // stems boosted; fallback = first two distinct symbols
+                    // in one library. Placement attempts try up to 8 pairs.
+                    var candidatePairs = V31RankSymbolPairs(symbolPool);
+                    _output.WriteLine(
+                        "V31 StepD symbol-set candidate pairs (" + candidatePairs.Count + "): ["
+                        + string.Join(" ;; ", candidatePairs.Take(8).Select(p =>
+                            "'" + p.Item2 + "@" + p.Item1 + "'(off) vs '" + p.Item4 + "@" + p.Item3 + "'(on)").ToArray()) + "].");
+                    Assert.True(candidatePairs.Count > 0, "No distinct same-library Symbol pair for the Symbol Set.");
+
+                    // ---------- Studio-first session ----------
+                    bool accepted = _fixture.AttemptStudioVariant();
+                    _output.WriteLine("V31 session attempt: accepted=" + accepted + " verified=" + _fixture.LastAttemptVerified + ".");
+                    Assert.True(accepted && _fixture.LastAttemptVerified,
+                        "Studio-first session did not verify ProjectSelected == '" + V31Project + "'. Outcome: " + _fixture.VariantOutcomeSummary);
+                    Assert.True(_fixture.LaunchPairedBuilderAndPoll(),
+                        "Paired Builder launch did not verify ProjectSelected == '" + V31Project + "'. Paired: " + _fixture.PairedDiagnostic);
+
+                    // ---------- Step E: page + Symbol Set + primitives ----------
+                    JObject createPageData = null;
+                    JObject createPageEnv = V31Call(client, "create_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page, "template_name", templateRef),
+                        "create_graphics_page(explicit-template)");
+                    if (!V31IsOk(createPageEnv))
+                    {
+                        string styleOnly = V31Str(chosenTemplate, "library");
+                        _output.WriteLine("V31 explicit-template create failed verbatim: " + V31ErrText(createPageEnv)
+                            + "; trying style-only create ('" + styleOnly + "').");
+                        createPageEnv = V31Call(client, "create_graphics_page", Args(
+                            "project_name", V31Project, "page_name", V31Page, "template_name", styleOnly),
+                            "create_graphics_page(style-only)");
+                    }
+
+                    createPageData = V31RequireData(createPageEnv, "create_graphics_page(" + V31Page + ")");
+                    _output.WriteLine("V31 StepE create_graphics_page data=" + createPageData.ToString(Formatting.None).Substring(0, Math.Min(400, createPageData.ToString(Formatting.None).Length)) + ".");
+
+                    // Fresh-template inspect -> layout band (cooling-driver algorithm).
+                    JObject insp0 = V31RequireData(V31Call(client, "inspect_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page), "inspect_graphics_page(template)"),
+                        "inspect_graphics_page(template)");
+                    JArray templateObjects = V31Arr(insp0, "objects");
+                    double topBandBottom = 150;
+                    double bottomLimitD = 1060;
+                    if (templateObjects != null)
+                    {
+                        foreach (JToken token in templateObjects)
+                        {
+                            var o = token as JObject;
+                            if (o == null) continue;
+                            double oy = V31Num(o, "y");
+                            double oh = V31Num(o, "height");
+                            if (oy < 250 && oy + oh > topBandBottom) topBandBottom = oy + oh;
+                            if (oy >= 900 && oy < bottomLimitD) bottomLimitD = oy;
+                        }
+                    }
+
+                    int contentTop = (int)Math.Min(320, Math.Max(170, topBandBottom + 20));
+                    int bottomLimit = (int)bottomLimitD;
+                    int titleY = contentTop;
+                    int symY = titleY + 70;
+                    int midY = symY + 200;
+                    int tankH = Math.Min(340, bottomLimit - 10 - midY);
+                    int stateTextY = midY + 140;
+                    int moveY = midY + 230;
+                    int sliderY = moveY + 90;
+                    Assert.True(tankH >= 180 && sliderY + 60 <= bottomLimit - 10,
+                        "V31 layout overflow: contentTop=" + contentTop + " bottomLimit=" + bottomLimit
+                        + " tankH=" + tankH + " sliderBottom=" + (sliderY + 60) + ".");
+                    _output.WriteLine(
+                        "V31 layout: content_top=" + contentTop + " bottom_limit=" + bottomLimit
+                        + " titleY=" + titleY + " symY=" + symY + " midY=" + midY + " tankH=" + tankH + ".");
+
+                    var anByKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    Tuple<string, string, string, string> chosenPair = null;
+                    int placementAttempts = 0;
+                    foreach (var pair in candidatePairs.Take(8))
+                    {
+                        placementAttempts++;
+                        var ops = new List<object>
+                        {
+                            Args("kind", "place_symbol_set", "x", 150, "y", symY,
+                                "mode", "on_off",
+                                "expressions", new List<object> { V31PumpTag },
+                                "symbols", new List<object>
+                                {
+                                    Args("state_index", 0, "library_name", pair.Item1, "symbol_name", pair.Item2),
+                                    Args("state_index", 1, "library_name", pair.Item3, "symbol_name", pair.Item4)
+                                }),
+                            Op("kind", "place_primitive", "primitive_type", "text", "x", 60, "y", titleY,
+                                "width", 1700, "height", 55, "text", "AnimDemoV31 Animated SCADA Loop"),
+                            Op("kind", "place_primitive", "primitive_type", "rectangle", "x", 150, "y", midY,
+                                "width", 200, "height", tankH),
+                            Op("kind", "place_primitive", "primitive_type", "rectangle", "x", 420, "y", midY,
+                                "width", 360, "height", 120),
+                            Op("kind", "place_primitive", "primitive_type", "text", "x", 420, "y", stateTextY,
+                                "width", 360, "height", 70, "text", "STOPPED"),
+                            Op("kind", "place_primitive", "primitive_type", "ellipse", "x", 420, "y", moveY,
+                                "width", 70, "height", 70),
+                            Op("kind", "place_primitive", "primitive_type", "rectangle", "x", 420, "y", sliderY,
+                                "width", 60, "height", 60),
+                            Op("kind", "place_primitive", "primitive_type", "rectangle", "x", 860, "y", midY,
+                                "width", 100, "height", 100)
+                        };
+                        _output.WriteLine(
+                            "V31 StepE placement attempt " + placementAttempts + ": SymbolSet off='"
+                            + pair.Item2 + "@" + pair.Item1 + "' on='" + pair.Item4 + "@" + pair.Item3
+                            + "' + 7 primitives (title/tank/status/text/move/slider/scratch).");
+                        JObject mutateEnv = V31Call(client, "mutate_graphics_page", Args(
+                            "project_name", V31Project, "page_name", V31Page, "operations", ops),
+                            "mutate_graphics_page(placement attempt " + placementAttempts + ")");
+                        if (!V31IsOk(mutateEnv))
+                        {
+                            _output.WriteLine("V31 placement attempt " + placementAttempts + " failed verbatim: "
+                                + V31ErrText(mutateEnv) + "; trying next pair.");
+                            continue;
+                        }
+
+                        JObject mutateData = V31Obj(mutateEnv, "data");
+                        JArray applied = V31Arr(mutateData, "applied");
+                        Assert.True(applied != null && applied.Count == ops.Count,
+                            "Placement batch must report " + ops.Count + " applied rows (got "
+                            + (applied == null ? 0 : applied.Count) + ").");
+                        string[] keys = { "symbolset", "title", "tank", "status", "statetext", "move", "slider", "scratch" };
+                        for (int i = 0; i < keys.Length; i++)
+                        {
+                            var row = applied[i] as JObject;
+                            JToken anToken = row == null ? null : (row["an"] ?? row["animation_number"]);
+                            JToken idxToken = row == null ? null : (row["index"] ?? row["operation_index"]);
+                            int an = anToken != null ? Convert.ToInt32(anToken, CultureInfo.InvariantCulture) : -1;
+                            int idx = idxToken != null ? Convert.ToInt32(idxToken, CultureInfo.InvariantCulture) : i;
+                            // Prefer explicit index mapping; fall back to row position.
+                            string key = idx >= 0 && idx < keys.Length ? keys[idx] : keys[i];
+                            anByKey[key] = an;
+                            Assert.True(an > 0, "Placement row for '" + key + "' has no AN: " + (row == null ? "(null)" : row.ToString(Formatting.None)));
+                        }
+
+                        chosenPair = pair;
+                        _output.WriteLine(
+                            "V31 StepE placement SUCCEEDED on attempt " + placementAttempts
+                            + ": AN map [" + string.Join(", ", anByKey.Select(kv => kv.Key + "=" + kv.Value).ToArray()) + "].");
+                        break;
+                    }
+
+                    Assert.True(chosenPair != null,
+                        "No Symbol Set pair could be placed after " + placementAttempts + " attempts (see verbatim failures above).");
+                    int tankAn = anByKey["tank"];
+                    int statusAn = anByKey["status"];
+                    int stateTextAn = anByKey["statetext"];
+                    int titleAn = anByKey["title"];
+                    int moveAn = anByKey["move"];
+                    int sliderAn = anByKey["slider"];
+                    int scratchAn = anByKey["scratch"];
+
+                    // Batch B1: tank static TrueColor + dynamic fill level.
+                    V31RequireData(V31Call(client, "mutate_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page,
+                        "operations", new List<object>
+                        {
+                            Op("kind", "set_properties", "an", tankAn,
+                                "properties", Args(
+                                    "fill_color", "#00B4D8",
+                                    "fill_level", Args(
+                                        "expression", V31TankTag, "range_enabled", true,
+                                        "range_min", 0.0, "range_max", 100.0,
+                                        "offset_min", 0, "offset_max", 100,
+                                        "direction", "up", "background_color", "#1E293B")))
+                        }), "mutate tank fill_level"), "mutate tank fill_level");
+                    _output.WriteLine("V31 StepE tank AN=" + tankAn + ": static fill_color #00B4D8 + fill_level up 0..100 bg #1E293B OK.");
+
+                    // Batch B2: status threshold fill colour (TrueColor +
+                    // flashing low state) + multi-action touch + access.
+                    V31RequireData(V31Call(client, "mutate_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page,
+                        "operations", new List<object>
+                        {
+                            Op("kind", "set_properties", "an", statusAn,
+                                "properties", Args(
+                                    "fill_color_animation", Args(
+                                        "mode", "threshold",
+                                        "expressions", new List<object> { V31TankTag },
+                                        "range_enabled", true, "range_min", 0.0, "range_max", 100.0,
+                                        "states", new List<object>
+                                        {
+                                            Args("index", 0,
+                                                "color", Args("color", "#EF4444", "flash_color", "#FACC15"),
+                                                "limit", 50, "operator", "<"),
+                                            Args("index", 1, "color", "#22C55E", "limit", 50, "operator", ">=")
+                                        }),
+                                    "touch", Args(
+                                        "down", Args("expression", "Pump_Run = 1", "log_message", "V31 pump start"),
+                                        "up", Args("expression", "Pump_Run = 0")),
+                                    "access", Args(
+                                        "name", "AnimStatus",
+                                        "description", "V3.1 animated tank status",
+                                        "tooltip", "Tank level status",
+                                        "disable", Args(
+                                            "expression", "Tank_Level > 90",
+                                            "insufficient_privilege", false, "style", "grayed"))))
+                        }), "mutate status threshold+touch+access"), "mutate status threshold+touch+access");
+                    _output.WriteLine("V31 StepE status AN=" + statusAn + ": threshold fill colour + touch down/up + access OK.");
+
+                    // Batch B3: display states text + TrueColors.
+                    V31RequireData(V31Call(client, "mutate_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page,
+                        "operations", new List<object>
+                        {
+                            Op("kind", "set_properties", "an", stateTextAn,
+                                "properties", Args(
+                                    "text_color", "#F8FAFC",
+                                    "display_states", Args(
+                                        "mode", "on_off",
+                                        "expressions", new List<object> { V31PumpTag },
+                                        "states", new List<object>
+                                        {
+                                            Args("index", 0, "text", "STOPPED"),
+                                            Args("index", 1, "text", "RUNNING")
+                                        }))),
+                            Op("kind", "set_properties", "an", titleAn,
+                                "properties", Args("text_color", "#FFD166"))
+                        }), "mutate display_states+textcolors"), "mutate display_states+textcolors");
+                    _output.WriteLine("V31 StepE text AN=" + stateTextAn + ": display_states STOPPED/RUNNING + TrueColor text OK.");
+
+                    // Batch B4: movement transformation.
+                    V31RequireData(V31Call(client, "mutate_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page,
+                        "operations", new List<object>
+                        {
+                            Op("kind", "set_properties", "an", moveAn,
+                                "properties", Args(
+                                    "movement", Args(
+                                        "horizontal", Args(
+                                            "expression", V31TankTag, "range_enabled", true,
+                                            "range_min", 0.0, "range_max", 100.0,
+                                            "offset_min", 0, "offset_max", 200))))
+                        }), "mutate movement"), "mutate movement");
+                    _output.WriteLine("V31 StepE move AN=" + moveAn + ": movement.horizontal Tank_Level 0..100 -> 0..200px OK.");
+
+                    // Batch B5: interactive slider.
+                    V31RequireData(V31Call(client, "mutate_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page,
+                        "operations", new List<object>
+                        {
+                            Op("kind", "set_properties", "an", sliderAn,
+                                "properties", Args(
+                                    "slider", Args(
+                                        "horizontal", Args(
+                                            "expression", V31TankTag, "continuous_update", true,
+                                            "offset_min", 0, "offset_max", 200))))
+                        }), "mutate slider"), "mutate slider");
+                    _output.WriteLine("V31 StepE slider AN=" + sliderAn + ": slider.horizontal Tank_Level OK.");
+
+                    // Batches B6/B7: explicit-null clear proof on scratch.
+                    V31RequireData(V31Call(client, "mutate_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page,
+                        "operations", new List<object>
+                        {
+                            Op("kind", "set_properties", "an", scratchAn,
+                                "properties", Args(
+                                    "fill_level", Args(
+                                        "expression", V31TankTag, "background_color", "#334155")))
+                        }), "mutate scratch set fill_level"), "mutate scratch set fill_level");
+                    V31RequireData(V31Call(client, "mutate_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page,
+                        "operations", new List<object>
+                        {
+                            Op("kind", "set_properties", "an", scratchAn,
+                                "properties", Args("fill_level", null))
+                        }), "mutate scratch clear fill_level (explicit null)"), "mutate scratch clear fill_level (explicit null)");
+                    _output.WriteLine("V31 StepE scratch AN=" + scratchAn + ": fill_level set then cleared via explicit null OK.");
+
+                    // ---------- Step E2: inspect round-trip ----------
+                    JObject inspData = V31RequireData(V31Call(client, "inspect_graphics_page", Args(
+                        "project_name", V31Project, "page_name", V31Page), "inspect_graphics_page(animated)"),
+                        "inspect_graphics_page(animated)");
+                    JArray pageObjects = V31Arr(inspData, "objects");
+                    Assert.True(pageObjects != null && pageObjects.Count > 0, "Animated inspect must return objects.");
+
+                    JObject ssObj = V31ByAn(pageObjects, anByKey["symbolset"]);
+                    Assert.True(ssObj != null, "SymbolSet object AN " + anByKey["symbolset"] + " missing from inspect.");
+                    JObject ssBlock = V31Obj(ssObj, "symbol_set");
+                    Assert.True(ssBlock != null, "SymbolSet object must carry symbol_set block; got " + ssObj.ToString(Formatting.None));
+                    Assert.Equal("on_off", V31Str(ssBlock, "mode"));
+                    JArray ssExprs = V31Arr(ssBlock, "expressions");
+                    Assert.True(ssExprs != null && ssExprs.Count >= 1 && string.Equals((string)ssExprs[0], V31PumpTag, StringComparison.OrdinalIgnoreCase),
+                        "symbol_set expressions[0] must be Pump_Run; got " + (ssExprs == null ? "(null)" : ssExprs.ToString(Formatting.None)) + ".");
+                    JArray ssSymbols = V31Arr(ssBlock, "symbols");
+                    Assert.True(ssSymbols != null && ssSymbols.Count >= 2,
+                        "symbol_set must round-trip 2 frames; got " + (ssSymbols == null ? "(null)" : ssSymbols.ToString(Formatting.None)) + ".");
+                    JObject frame0 = V31StateByIndex(ssSymbols, 0);
+                    JObject frame1 = V31StateByIndex(ssSymbols, 1);
+                    Assert.True(frame0 != null && frame1 != null,
+                        "symbol_set frames 0/1 must both round-trip; symbols=" + ssSymbols.ToString(Formatting.None) + ".");
+                    Assert.True(string.Equals(V31Str(frame0, "symbol_name"), chosenPair.Item2, StringComparison.OrdinalIgnoreCase),
+                        "frame0 symbol must be '" + chosenPair.Item2 + "', got '" + V31Str(frame0, "symbol_name") + "'.");
+                    Assert.True(string.Equals(V31Str(frame1, "symbol_name"), chosenPair.Item4, StringComparison.OrdinalIgnoreCase),
+                        "frame1 symbol must be '" + chosenPair.Item4 + "', got '" + V31Str(frame1, "symbol_name") + "'.");
+                    _output.WriteLine(
+                        "V31 inspect symbol_set: mode=on_off expr=Pump_Run frames=[0:'" + V31Str(frame0, "symbol_name")
+                        + "@" + V31Str(frame0, "library_name") + "', 1:'" + V31Str(frame1, "symbol_name")
+                        + "@" + V31Str(frame1, "library_name") + "'] (chosen off '" + chosenPair.Item2 + "@" + chosenPair.Item1
+                        + "' / on '" + chosenPair.Item4 + "@" + chosenPair.Item3 + "').");
+
+                    JObject tankObj = V31ByAn(pageObjects, tankAn);
+                    Assert.True(tankObj != null, "Tank object AN " + tankAn + " missing from inspect.");
+                    JObject fillLevel = V31Obj(tankObj, "fill_level");
+                    Assert.True(fillLevel != null, "Tank must carry fill_level block; got " + tankObj.ToString(Formatting.None));
+                    Assert.Equal(V31TankTag, V31Str(fillLevel, "expression"));
+                    Assert.True(V31Bool(fillLevel, "range_enabled"), "fill_level.range_enabled must round-trip true.");
+                    Assert.Equal(0.0, V31Num(fillLevel, "range_min"));
+                    Assert.Equal(100.0, V31Num(fillLevel, "range_max"));
+                    Assert.Equal("up", V31Str(fillLevel, "direction"));
+                    Assert.Equal(100, V31Int(fillLevel, "offset_max"));
+                    V31AssertColor(fillLevel["background_color"], "#1E293B", "fill_level.background_color");
+                    Assert.True(string.Equals(V31Str(tankObj, "fill_color_hex"), "#00B4D8", StringComparison.OrdinalIgnoreCase),
+                        "Tank static TrueColor fill_color_hex must be #00B4D8, got '" + (V31Str(tankObj, "fill_color_hex") ?? "(absent)") + "'.");
+                    _output.WriteLine("V31 inspect tank: fill_level Tank_Level 0..100 up bg #1E293B + fill_color_hex #00B4D8 round-trip OK.");
+
+                    JObject statusObj = V31ByAn(pageObjects, statusAn);
+                    Assert.True(statusObj != null, "Status object AN " + statusAn + " missing from inspect.");
+                    JObject fillAnim = V31Obj(statusObj, "fill_color_animation");
+                    Assert.True(fillAnim != null, "Status must carry fill_color_animation block; got " + statusObj.ToString(Formatting.None));
+                    Assert.Equal("threshold", V31Str(fillAnim, "mode"));
+                    JArray faExprs = V31Arr(fillAnim, "expressions");
+                    Assert.True(faExprs != null && faExprs.Count >= 1 && string.Equals((string)faExprs[0], V31TankTag, StringComparison.OrdinalIgnoreCase),
+                        "fill_color_animation expression must be Tank_Level.");
+                    Assert.True(V31Bool(fillAnim, "range_enabled"), "fill_color_animation.range_enabled must round-trip true.");
+                    Assert.Equal(100.0, V31Num(fillAnim, "range_max"));
+                    JArray faStates = V31Arr(fillAnim, "states");
+                    JObject fa1 = V31StateByIndex(faStates, 1);
+                    Assert.True(fa1 != null, "Threshold state index 1 must round-trip (index-0 persistence quirk, ADR-0020 §6, does not apply); states="
+                        + (faStates == null ? "(null)" : faStates.ToString(Formatting.None)) + ".");
+                    V31AssertColor(fa1["color"], "#22C55E", "threshold state1.color");
+                    Assert.Equal(50, V31Int(fa1, "limit"));
+                    Assert.Equal(">=", V31Str(fa1, "operator"));
+                    JObject fa0 = V31StateByIndex(faStates, 0);
+                    if (fa0 == null)
+                    {
+                        _output.WriteLine(
+                            "V31 inspect threshold state0 ABSENT after reopen — recorded ADR-0020 §6 idx-0 persistence quirk "
+                            + "(page file may still hold it; runtime rendering is the verdict). states="
+                            + (faStates == null ? "(null)" : faStates.ToString(Formatting.None)) + ".");
+                    }
+                    else
+                    {
+                        V31AssertColor(fa0["color"], "#EF4444", "threshold state0.color");
+                        _output.WriteLine("V31 inspect threshold state0 present: color " + fa0["color"].ToString(Formatting.None)
+                            + " limit=" + V31Int(fa0, "limit") + " operator='" + V31Str(fa0, "operator") + "'.");
+                    }
+
+                    _output.WriteLine("V31 inspect status fill_color_animation: mode=threshold expr=Tank_Level range 0..100 state1 #22C55E >=50 round-trip OK.");
+                    JObject touchBlock = V31Obj(statusObj, "touch");
+                    Assert.True(touchBlock != null, "Status must carry touch block; got " + statusObj.ToString(Formatting.None));
+                    JObject touchDown = V31Obj(touchBlock, "down");
+                    JObject touchUp = V31Obj(touchBlock, "up");
+                    Assert.True(touchDown != null && string.Equals(V31Str(touchDown, "expression"), "Pump_Run = 1", StringComparison.Ordinal),
+                        "touch.down.expression must round-trip 'Pump_Run = 1', got " + (touchDown == null ? "(absent)" : touchDown.ToString(Formatting.None)) + ".");
+                    Assert.True(touchUp != null && string.Equals(V31Str(touchUp, "expression"), "Pump_Run = 0", StringComparison.Ordinal),
+                        "touch.up.expression must round-trip 'Pump_Run = 0', got " + (touchUp == null ? "(absent)" : touchUp.ToString(Formatting.None)) + ".");
+                    _output.WriteLine("V31 inspect status touch: down 'Pump_Run = 1' + up 'Pump_Run = 0' round-trip OK (repeat_rate 0-readback quirk not asserted, ADR-0020 §1).");
+                    JObject accessBlock = V31Obj(statusObj, "access");
+                    Assert.True(accessBlock != null, "Status must carry access block; got " + statusObj.ToString(Formatting.None));
+                    Assert.Equal("AnimStatus", V31Str(accessBlock, "name"));
+                    Assert.True((V31Str(accessBlock, "tooltip") ?? string.Empty).IndexOf("Tank level", StringComparison.OrdinalIgnoreCase) >= 0,
+                        "access.tooltip must round-trip, got '" + V31Str(accessBlock, "tooltip") + "'.");
+                    JObject disableBlock = V31Obj(accessBlock, "disable");
+                    Assert.True(disableBlock != null && string.Equals(V31Str(disableBlock, "expression"), "Tank_Level > 90", StringComparison.Ordinal),
+                        "access.disable.expression must round-trip, got " + (disableBlock == null ? "(absent)" : disableBlock.ToString(Formatting.None)) + ".");
+                    Assert.Equal("grayed", V31Str(disableBlock, "style"));
+                    _output.WriteLine("V31 inspect status access: name AnimStatus + tooltip + disable 'Tank_Level > 90' grayed round-trip OK.");
+
+                    JObject textObj = V31ByAn(pageObjects, stateTextAn);
+                    Assert.True(textObj != null, "State text object AN " + stateTextAn + " missing from inspect.");
+                    JObject displayStates = V31Obj(textObj, "display_states");
+                    Assert.True(displayStates != null, "Text must carry display_states block; got " + textObj.ToString(Formatting.None));
+                    Assert.Equal("on_off", V31Str(displayStates, "mode"));
+                    JArray dsExprs = V31Arr(displayStates, "expressions");
+                    Assert.True(dsExprs != null && dsExprs.Count >= 1 && string.Equals((string)dsExprs[0], V31PumpTag, StringComparison.OrdinalIgnoreCase),
+                        "display_states expression must be Pump_Run.");
+                    JArray dsStates = V31Arr(displayStates, "states");
+                    JObject ds0 = V31StateByIndex(dsStates, 0);
+                    JObject ds1 = V31StateByIndex(dsStates, 1);
+                    Assert.True(ds0 != null && string.Equals(V31Str(ds0, "text"), "STOPPED", StringComparison.Ordinal),
+                        "display_states[0] must be STOPPED, got " + (ds0 == null ? "(absent)" : ds0.ToString(Formatting.None)) + ".");
+                    Assert.True(ds1 != null && string.Equals(V31Str(ds1, "text"), "RUNNING", StringComparison.Ordinal),
+                        "display_states[1] must be RUNNING, got " + (ds1 == null ? "(absent)" : ds1.ToString(Formatting.None)) + ".");
+                    Assert.True(string.Equals(V31Str(textObj, "text_color_hex"), "#F8FAFC", StringComparison.OrdinalIgnoreCase),
+                        "State text text_color_hex must be #F8FAFC, got '" + (V31Str(textObj, "text_color_hex") ?? "(absent)") + "'.");
+                    _output.WriteLine("V31 inspect text: display_states on_off Pump_Run [0 STOPPED, 1 RUNNING] + text_color_hex #F8FAFC round-trip OK.");
+
+                    JObject titleObj = V31ByAn(pageObjects, titleAn);
+                    Assert.True(titleObj != null, "Title object AN " + titleAn + " missing from inspect.");
+                    Assert.True(string.Equals(V31Str(titleObj, "text_color_hex"), "#FFD166", StringComparison.OrdinalIgnoreCase),
+                        "Title text_color_hex must be #FFD166, got '" + (V31Str(titleObj, "text_color_hex") ?? "(absent)") + "'.");
+                    _output.WriteLine("V31 inspect title: text_color_hex #FFD166 static TrueColor round-trip OK.");
+
+                    JObject moveObj = V31ByAn(pageObjects, moveAn);
+                    Assert.True(moveObj != null, "Movement object AN " + moveAn + " missing from inspect.");
+                    JObject movementH = V31Obj(V31Obj(moveObj, "movement"), "horizontal");
+                    Assert.True(movementH != null, "Movement object must carry movement.horizontal; got " + moveObj.ToString(Formatting.None));
+                    Assert.Equal(V31TankTag, V31Str(movementH, "expression"));
+                    Assert.True(V31Bool(movementH, "range_enabled"), "movement.range_enabled must round-trip true.");
+                    Assert.Equal(0.0, V31Num(movementH, "range_min"));
+                    Assert.Equal(100.0, V31Num(movementH, "range_max"));
+                    Assert.Equal(0, V31Int(movementH, "offset_min"));
+                    Assert.Equal(200, V31Int(movementH, "offset_max"));
+                    _output.WriteLine("V31 inspect movement: horizontal Tank_Level 0..100 -> offsets 0..200 round-trip OK.");
+
+                    JObject sliderObj = V31ByAn(pageObjects, sliderAn);
+                    Assert.True(sliderObj != null, "Slider object AN " + sliderAn + " missing from inspect.");
+                    JObject sliderH = V31Obj(V31Obj(sliderObj, "slider"), "horizontal");
+                    Assert.True(sliderH != null, "Slider object must carry slider.horizontal; got " + sliderObj.ToString(Formatting.None));
+                    Assert.Equal(V31TankTag, V31Str(sliderH, "expression"));
+                    Assert.Equal(200, V31Int(sliderH, "offset_max"));
+                    _output.WriteLine("V31 inspect slider: horizontal Tank_Level offsets 0..200 round-trip OK (continuous_update="
+                        + (sliderH["continuous_update"] == null ? "(absent)" : sliderH["continuous_update"].ToString(Formatting.None)) + ").");
+
+                    JObject scratchObj = V31ByAn(pageObjects, scratchAn);
+                    Assert.True(scratchObj != null, "Scratch object AN " + scratchAn + " missing from inspect.");
+                    Assert.True(scratchObj["fill_level"] == null || scratchObj["fill_level"].Type == JTokenType.Null,
+                        "Scratch fill_level must be OMITTED after explicit-null clear; got "
+                        + (scratchObj["fill_level"] == null ? "(absent)" : scratchObj["fill_level"].ToString(Formatting.None)) + ".");
+                    _output.WriteLine("V31 inspect scratch: fill_level omitted after explicit-null clear (null-clear semantics proved).");
+
+                    // ---------- Step F: params + pack + compile ----------
+                    _fixture.CloseLaunchedSessionForPack();
+                    var paramRows = new List<object>
+                    {
+                        Args("section", "Page", "name", "Startup", "value", V31Page, "comment", "V31.1 live gate startup page"),
+                        Args("section", "MultiMonitors", "name", "StartupPageScreen1", "value", V31Page, "comment", "V31.1 live gate SA screen startup page")
+                    };
+                    JObject paramEnv = V31Call(client, "bulk_upsert_parameters", Args(
+                        "project_name", V31Project, "parameters", paramRows), "bulk_upsert_parameters(Startup)");
+                    JObject paramData = V31RequireData(paramEnv, "bulk_upsert_parameters(Startup)");
+                    _output.WriteLine("V31 StepF bulk_upsert_parameters data=" + paramData.ToString(Formatting.None));
+                    JArray paramWarnings = paramEnv["warnings"] as JArray;
+                    if (paramWarnings != null)
+                    {
+                        Assert.True(paramWarnings.All(w => (w.ToString(Formatting.None)).IndexOf("startup_page_not_found", StringComparison.OrdinalIgnoreCase) < 0),
+                            "No startup_page_not_found warning expected (AnimMain exists in PAGES.DBF).");
+                    }
+
+                    JObject packData = V31RequireData(V31Call(client, "pack_project", Args(
+                        "project_name", V31Project), "pack_project"), "pack_project");
+                    _output.WriteLine("V31 StepF pack_project: removed_records=" + V31Int(packData, "removed_records") + ".");
+
+                    _fixture.RelaunchStudioFirstSession();
+                    // Stale-RCW retry (harness iteration, cooling-driver proven
+                    // pattern): the stdio server's bridge still holds the DEAD
+                    // Builder RCW from the pre-pack session; its first
+                    // post-relaunch call fails 0x800706BA, the bridge resets
+                    // the dead session (ADR-0015 ResetComSessionOnSta), and
+                    // the NEXT call re-binds to the relaunched Builder. This
+                    // is the bridge's documented "next call re-binds"
+                    // semantics, not a #44-#47 defect — retry bounded.
+                    JObject compileEnv = null;
+                    for (int compileAttempt = 1; compileAttempt <= 3; compileAttempt++)
+                    {
+                        compileEnv = V31Call(client, "compile_project", Args(
+                            "project_name", V31Project, "pack_first", false),
+                            "compile_project(clean) attempt " + compileAttempt);
+                        if (V31IsOk(compileEnv)) break;
+                        string errText = V31ErrText(compileEnv);
+                        if (errText.IndexOf("800706BA", StringComparison.OrdinalIgnoreCase) >= 0 && compileAttempt < 3)
+                        {
+                            _output.WriteLine(
+                                "V31 compile attempt " + compileAttempt + " hit stale-RCW 0x800706BA (dead pre-pack Builder); "
+                                + "bridge reset done by design — retrying so it re-binds to the relaunched Builder.");
+                            Thread.Sleep(3000);
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    JObject compileData = V31RequireData(compileEnv, "compile_project(clean)");
+                    JArray diagnostics = V31Arr(compileData, "diagnostics");
+                    string diagText = diagnostics == null ? "(none)" : diagnostics.ToString(Formatting.None);
+                    _output.WriteLine(
+                        "V31 StepF compile: success=" + V31Bool(compileData, "success")
+                        + ", diagnostics=" + (diagnostics == null ? 0 : diagnostics.Count)
+                        + ", verbatim=" + (diagText.Length > 1200 ? diagText.Substring(0, 1200) + "...(truncated)" : diagText) + ".");
+                    Assert.True(V31Bool(compileData, "success"), "compile_project must succeed (0 ERROR/FATAL). Diagnostics: " + diagText);
+                    if (diagnostics != null)
+                    {
+                        foreach (JToken token in diagnostics)
+                        {
+                            var d = token as JObject;
+                            string severity = d == null ? null : V31Str(d, "severity");
+                            Assert.False(
+                                string.Equals(severity, "ERROR", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(severity, "FATAL", StringComparison.OrdinalIgnoreCase),
+                                "Compile diagnostic must not be ERROR/FATAL: " + (d == null ? token.ToString(Formatting.None) : d.ToString(Formatting.None)));
+                        }
+                    }
+
+                    _output.WriteLine("V31 StepF compile verdict: success=true with zero ERROR/FATAL diagnostics (asserted).");
+
+                    // ---------- Step G: configure_computer_setup (temp ini) ----------
+                    _fixture.CloseLaunchedSessionForPack();
+                    string iniPath = _fixture.TempIniPathValue;
+                    _output.WriteLine("V31 StepG temp ini: " + iniPath);
+                    Assert.True(!string.IsNullOrEmpty(iniPath) && File.Exists(iniPath),
+                        "Temp sibling Config\\citect.ini must exist for configure_computer_setup.");
+                    // Harness iteration (live run 3 evidence): Citect Studio's
+                    // own ini convergence during the relaunched compile
+                    // session had already rewritten/removed the seeded stale
+                    // [Page]Startup=OldStalePage from the TEMP ini before
+                    // configure ran (no production code path writes that key;
+                    // ParameterService only warns). Log the [Page] section
+                    // verbatim, then re-seed the harness-owned temp ini so
+                    // the configure clearing proof (dry OldStalePage->removed,
+                    // live removal) still proves the real behaviour.
+                    const string v31IniEncodingName = "V31 StepG";
+                    string iniTextBefore = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    var pageSectionLines = new List<string>();
+                    bool inPageSection = false;
+                    foreach (string rawLine in iniTextBefore.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
+                    {
+                        string trimmed = rawLine.Trim();
+                        if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                        {
+                            inPageSection = string.Equals(trimmed, "[Page]", StringComparison.OrdinalIgnoreCase);
+                            if (inPageSection) pageSectionLines.Add(rawLine);
+                            continue;
+                        }
+
+                        if (inPageSection) pageSectionLines.Add(rawLine);
+                    }
+
+                    _output.WriteLine("V31 StepG temp ini [Page] section before configure: ["
+                        + string.Join(" | ", pageSectionLines.ToArray()) + "].");
+                    if (!iniTextBefore.Contains("Startup=OldStalePage"))
+                    {
+                        _output.WriteLine(
+                            "V31 StepG stale seed absent (Studio convergence during relaunched session) — re-seeding "
+                            + "Startup=OldStalePage (+ ScanTime=250 if missing) into the TEMP ini only: " + v31IniEncodingName + ".");
+                        var reseeded = new List<string>();
+                        string sectionNow = null;
+                        bool pageSeededNow = false;
+                        bool scanSeededNow = false;
+                        foreach (string rawLine in iniTextBefore.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
+                        {
+                            string trimmed = rawLine.Trim();
+                            if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                            {
+                                sectionNow = trimmed;
+                                reseeded.Add(rawLine);
+                                if (string.Equals(sectionNow, "[Page]", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    pageSeededNow = true;
+                                    reseeded.Add("Startup=OldStalePage");
+                                }
+
+                                continue;
+                            }
+
+                            if (string.Equals(sectionNow ?? string.Empty, "[Page]", StringComparison.OrdinalIgnoreCase))
+                            {
+                                int eq = rawLine.IndexOf('=');
+                                string key = eq > 0 ? rawLine.Substring(0, eq).Trim() : null;
+                                if (string.Equals(key, "Startup", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    continue; // replaced by the seeded line above
+                                }
+
+                                if (string.Equals(key, "ScanTime", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    scanSeededNow = true;
+                                }
+                            }
+
+                            reseeded.Add(rawLine);
+                        }
+
+                        if (!pageSeededNow)
+                        {
+                            reseeded.Add("[Page]");
+                            reseeded.Add("Startup=OldStalePage");
+                        }
+
+                        if (!scanSeededNow)
+                        {
+                            int startupIdx = reseeded.FindIndex(l => string.Equals(l.Trim(), "Startup=OldStalePage", StringComparison.OrdinalIgnoreCase));
+                            reseeded.Insert(startupIdx >= 0 ? startupIdx + 1 : reseeded.Count, "ScanTime=250");
+                        }
+
+                        File.WriteAllLines(iniPath, reseeded.ToArray(), Encoding.GetEncoding(1252));
+                        iniTextBefore = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    }
+
+                    string iniHashDryBefore = FileSha256(iniPath);
+                    Assert.Contains("Startup=OldStalePage", iniTextBefore);
+                    _output.WriteLine("V31 StepG ini sha256(before dry_run)=" + iniHashDryBefore + " (stale [Page]Startup=OldStalePage seeded).");
+
+                    JObject dryData = V31RequireData(V31Call(client, "configure_computer_setup", Args(
+                        "project_name", V31Project, "dry_run", true), "configure_computer_setup(dry_run)"),
+                        "configure_computer_setup(dry_run)");
+                    _output.WriteLine(
+                        "V31 StepG configure(dry_run): startup_page_from_param='" + V31Str(dryData, "startup_page_from_param")
+                        + "', change_count=" + V31Int(dryData, "change_count") + ", changes=" + (V31Arr(dryData, "changes") == null ? "(null)" : V31Arr(dryData, "changes").ToString(Formatting.None)) + ".");
+                    Assert.Equal(V31Page, V31Str(dryData, "startup_page_from_param"));
+                    Assert.Equal(iniHashDryBefore, FileSha256(iniPath));
+                    _output.WriteLine("V31 StepG dry_run left temp ini bytes UNCHANGED (sha256 identical).");
+                    JArray dryChanges = V31Arr(dryData, "changes");
+                    Assert.True(dryChanges != null && dryChanges.Any(t =>
+                        {
+                            var c = t as JObject;
+                            return c != null
+                                && string.Equals(V31Str(c, "section"), "Page", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(V31Str(c, "key"), "Startup", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(V31Str(c, "before"), "OldStalePage", StringComparison.Ordinal)
+                                && (c["after"] == null || c["after"].Type == JTokenType.Null);
+                        }), "Dry diff must remove stale [Page]Startup=OldStalePage. Changes: "
+                        + (dryChanges == null ? "(null)" : dryChanges.ToString(Formatting.None)));
+
+                    JObject liveData = V31RequireData(V31Call(client, "configure_computer_setup", Args(
+                        "project_name", V31Project, "dry_run", false), "configure_computer_setup(live)"),
+                        "configure_computer_setup(live)");
+                    _output.WriteLine(
+                        "V31 StepG configure(live): operation_id='" + V31Str(liveData, "operation_id")
+                        + "', change_count=" + V31Int(liveData, "change_count") + ".");
+                    Assert.False(string.IsNullOrWhiteSpace(V31Str(liveData, "operation_id")));
+                    string iniTextAfter = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    Assert.DoesNotContain("Startup=OldStalePage", iniTextAfter);
+                    Assert.Contains("ScanTime=250", iniTextAfter);
+                    Assert.Contains("[Client]", iniTextAfter);
+                    _output.WriteLine("V31 StepG live ini verdict: stale [Page]Startup removed, ScanTime preserved, [Client] written (asserted in text).");
+
+                    // ---------- Step H: Runtime + two screenshots ----------
+                    List<int> runtimeBefore = _fixture.SnapshotRuntimePids();
+                    _output.WriteLine("V31 StepH runtime pids before: [" + string.Join(", ", runtimeBefore.Select(p => p.ToString()).ToArray()) + "].");
+                    JObject startEnv = V31Call(client, "runtime_start", Args("project_name", V31Project), "runtime_start");
+                    _output.WriteLine(
+                        "V31 StepH runtime_start: ok=" + V31IsOk(startEnv)
+                        + (V31IsOk(startEnv)
+                            ? ", data=" + (startEnv["data"] == null ? "(null)" : startEnv["data"].ToString(Formatting.None))
+                            : ", verbatim=" + V31ErrText(startEnv) + "."));
+
+                    bool modalDone = false;
+                    byte[] shot1 = null;
+                    byte[] shot2 = null;
+                    try
+                    {
+                        // Poll State 1 (Pump_Run=0, Tank_Level=20).
+                        string lastDesc = "(none yet)";
+                        bool state1 = false;
+                        DateTime deadline1 = DateTime.UtcNow.AddSeconds(150);
+                        while (DateTime.UtcNow < deadline1 && !state1)
+                        {
+                            List<int> ownedNow = _fixture.SnapshotRuntimePids()
+                                .Where(p => !runtimeBefore.Contains(p)).ToList();
+                            if (ownedNow.Count > 0 && !modalDone)
+                            {
+                                modalDone = _fixture.DismissRuntimeDemoModeModal(ownedNow);
+                                if (modalDone) _output.WriteLine("V31 StepH demo-mode modal dismissed on OWNED Runtime pid(s): [" + string.Join(", ", ownedNow.Select(p => p.ToString()).ToArray()) + "].");
+                            }
+
+                            Dictionary<string, string> values = V31TryReadTags(client);
+                            string desc = values == null
+                                ? "(read_tags not ok yet)"
+                                : "Pump_Run=" + (values.ContainsKey(V31PumpTag) ? values[V31PumpTag] : "(absent)")
+                                    + " Tank_Level=" + (values.ContainsKey(V31TankTag) ? values[V31TankTag] : "(absent)");
+                            if (!string.Equals(desc, lastDesc, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V31 StepH State1 poll: " + desc + ".");
+                                lastDesc = desc;
+                            }
+
+                            if (V31TagEquals(values, V31PumpTag, 0) && V31TagEquals(values, V31TankTag, 20))
+                            {
+                                state1 = true;
+                            }
+                            else
+                            {
+                                Thread.Sleep(2000);
+                            }
+                        }
+
+                        Assert.True(state1,
+                            "Runtime never served State1 (Pump_Run=0, Tank_Level=20) from the Modbus simulator within 150s. Last: "
+                            + lastDesc + ". Simulator requests=" + sim.RequestCount + ". Server stderr tail: " + client.StderrTail());
+                        _output.WriteLine("V31 StepH State1 SERVED: Pump_Run=0 Tank_Level=20 via live Modbus TCP (" + sim.RequestCount + " requests so far).");
+
+                        shot1 = V31CaptureScreenshot(client, "State1");
+                        int w1, h1;
+                        V31PngDims(shot1, out w1, out h1);
+                        Assert.True(w1 > 200 && h1 > 110, "Screenshot1 dims must exceed modal size (got " + w1 + "x" + h1 + ").");
+                        V31SavePng(shot1, "v31-runtime-state1.png");
+
+                        // Flip the PLC to State 2.
+                        sim.SetState(true, 85);
+                        _output.WriteLine("V31 StepH simulator flipped to State2 (Pump_Run=1, Tank_Level=85); polling CtAPI...");
+                        string lastDesc2 = "(none yet)";
+                        bool state2 = false;
+                        DateTime deadline2 = DateTime.UtcNow.AddSeconds(150);
+                        while (DateTime.UtcNow < deadline2 && !state2)
+                        {
+                            List<int> ownedNow2 = _fixture.SnapshotRuntimePids()
+                                .Where(p => !runtimeBefore.Contains(p)).ToList();
+                            if (ownedNow2.Count > 0 && !modalDone)
+                            {
+                                modalDone = _fixture.DismissRuntimeDemoModeModal(ownedNow2);
+                            }
+
+                            Dictionary<string, string> values2 = V31TryReadTags(client);
+                            string desc2 = values2 == null
+                                ? "(read_tags not ok yet)"
+                                : "Pump_Run=" + (values2.ContainsKey(V31PumpTag) ? values2[V31PumpTag] : "(absent)")
+                                    + " Tank_Level=" + (values2.ContainsKey(V31TankTag) ? values2[V31TankTag] : "(absent)");
+                            if (!string.Equals(desc2, lastDesc2, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V31 StepH State2 poll: " + desc2 + ".");
+                                lastDesc2 = desc2;
+                            }
+
+                            if (V31TagEquals(values2, V31PumpTag, 1) && V31TagEquals(values2, V31TankTag, 85))
+                            {
+                                state2 = true;
+                            }
+                            else
+                            {
+                                Thread.Sleep(2000);
+                            }
+                        }
+
+                        Assert.True(state2,
+                            "Runtime never served State2 (Pump_Run=1, Tank_Level=85) within 150s. Last: " + lastDesc2
+                            + ". Simulator requests=" + sim.RequestCount + ".");
+                        _output.WriteLine("V31 StepH State2 SERVED: Pump_Run=1 Tank_Level=85 via live Modbus TCP.");
+
+                        Thread.Sleep(1500);
+                        shot2 = V31CaptureScreenshot(client, "State2");
+                        int w2, h2;
+                        V31PngDims(shot2, out w2, out h2);
+                        Assert.True(w2 > 200 && h2 > 110, "Screenshot2 dims must exceed modal size (got " + w2 + "x" + h2 + ").");
+                        V31SavePng(shot2, "v31-runtime-state2.png");
+
+                        int changedPixels, totalPixels;
+                        V31PixelDiff(shot1, shot2, "State1 vs State2", out changedPixels, out totalPixels);
+                        double pct = totalPixels > 0 ? 100.0 * changedPixels / totalPixels : 0;
+                        Assert.True(changedPixels > 1000 && pct > 1.0,
+                            "Animated runtime proof: screenshots must differ substantially (changed="
+                            + changedPixels + " pixels, " + pct.ToString("0.00", CultureInfo.InvariantCulture)
+                            + "%); got changed=" + changedPixels + " pct=" + pct.ToString("0.00", CultureInfo.InvariantCulture) + ".");
+                        _output.WriteLine(
+                            "V31 RUNTIME_ANIMATION_PROVED: State1 vs State2 screenshots differ by "
+                            + changedPixels + " pixels (" + pct.ToString("0.00", CultureInfo.InvariantCulture)
+                            + "% > 1% threshold) — Symbol Set, fill level, threshold colour, state text and movement updated live.");
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            JObject stopEnv = V31Call(client, "runtime_stop", Args("project_name", V31Project), "runtime_stop");
+                            _output.WriteLine("V31 StepH runtime_stop verdict: ok=" + V31IsOk(stopEnv)
+                                + (V31IsOk(stopEnv) ? string.Empty : " verbatim=" + V31ErrText(stopEnv)) + ".");
+                        }
+                        catch (Exception ex)
+                        {
+                            _output.WriteLine("V31 StepH runtime_stop threw (teardown backstop follows): " + ex.GetType().Name + ": " + ex.Message);
+                        }
+
+                        _fixture.TeardownRuntimeProcesses(runtimeBefore);
+                        List<int> runtimeAfter = _fixture.SnapshotRuntimePids();
+                        _output.WriteLine(
+                            "V31 StepH runtime pids after teardown: [" + string.Join(", ", runtimeAfter.Select(p => p.ToString()).ToArray())
+                            + "] (before-set preserved verbatim).");
+                        Assert.True(new HashSet<int>(runtimeAfter).SetEquals(runtimeBefore),
+                            "Runtime teardown must leave exactly the before-set (foreign pids untouched, owned pids gone).");
+                    }
+                }
+
+                _output.WriteLine("V31 simulator total Modbus requests served: " + sim.RequestCount + ".");
+            }
+
+            // Hygiene: real files byte-identical, zero Citect processes.
+            string masterHashAfter = FileSha256(realMasterPath);
+            string iniHashAfter = FileSha256(realIniPath);
+            _output.WriteLine("V31 real MASTER.DBF sha256(after)=" + masterHashAfter + " (unchanged=" + (masterHashAfter == masterHashBefore) + ").");
+            _output.WriteLine("V31 real citect.ini sha256(after)=" + iniHashAfter + " (unchanged=" + (iniHashAfter == iniHashBefore) + ").");
+            Assert.Equal(masterHashBefore, masterHashAfter);
+            Assert.Equal(iniHashBefore, iniHashAfter);
+
+            var leftover = new List<string>();
+            foreach (string procName in new[] { "CtDraw32", "CitectIDE", "CtCmp32", "Citect32", "RuntimeManager", "SE.SCADA.RuntimeManager.BackEndHost" })
+            {
+                foreach (Process p in Process.GetProcessesByName(procName))
+                {
+                    leftover.Add(procName + " PID " + p.Id);
+                    p.Dispose();
+                }
+            }
+
+            _output.WriteLine("V31 leftover Citect processes: [" + string.Join(", ", leftover.ToArray()) + "] (expected none).");
+            Assert.Empty(leftover);
+            _output.WriteLine("V31 gate complete: stdio 55 tools, animated page inspect round-trip, 0-error compile, configure, State1/State2 CtAPI reads, two-screenshot pixel-diff — all proved.");
+        }
+
+        private static bool V31NameContains(string name, params string[] tokens)
+        {
+            string lowered = (name ?? string.Empty).ToLowerInvariant();
+            foreach (string token in tokens)
+            {
+                if (lowered.IndexOf(token, StringComparison.Ordinal) >= 0) return true;
+            }
+
+            return false;
+        }
+
+        private static string V31SymbolStem(string name)
+        {
+            string s = (name ?? string.Empty).Trim().ToLowerInvariant();
+            foreach (string suffix in new[] { "_off", "-off", "_on", "-on", "_grey", "_gray", "_green", "_red", "_closed", "_open", "_stop", "_run", "off", "on" })
+            {
+                if (s.EndsWith(suffix, StringComparison.Ordinal))
+                {
+                    s = s.Substring(0, s.Length - suffix.Length).TrimEnd('_', '-');
+                    break;
+                }
+            }
+
+            return s;
+        }
+
+        /// <summary>Ranked (offLibrary, offName, onLibrary, onName) Symbol
+        /// pairs for the Symbol Set: same-library off-like/on-like pairs
+        /// first (shared stems boosted), then any distinct same-library
+        /// pair. Pure ranking over search results — the placement loop is
+        /// the live proof.</summary>
+        private static List<Tuple<string, string, string, string>> V31RankSymbolPairs(List<JObject> pool)
+        {
+            var scored = new List<Tuple<int, Tuple<string, string, string, string>>>();
+            var byLibrary = new Dictionary<string, List<JObject>>(StringComparer.OrdinalIgnoreCase);
+            foreach (JObject entry in pool)
+            {
+                string library = V31Str(entry, "library");
+                if (string.IsNullOrWhiteSpace(library)) continue;
+                List<JObject> group;
+                if (!byLibrary.TryGetValue(library, out group))
+                {
+                    group = new List<JObject>();
+                    byLibrary[library] = group;
+                }
+
+                group.Add(entry);
+            }
+
+            foreach (KeyValuePair<string, List<JObject>> groupPair in byLibrary)
+            {
+                string library = groupPair.Key;
+                List<JObject> group = groupPair.Value;
+                if (group.Count < 2) continue;
+                var offs = group.Where(e => V31NameContains(V31Str(e, "name"), "off", "stop", "closed", "grey", "gray", "red")).ToList();
+                var ons = group.Where(e => V31NameContains(V31Str(e, "name"), "_on", "-on", "run", "open", "green")).ToList();
+                foreach (JObject off in offs)
+                {
+                    foreach (JObject on in ons)
+                    {
+                        string offName = V31Str(off, "name");
+                        string onName = V31Str(on, "name");
+                        if (string.Equals(offName, onName, StringComparison.OrdinalIgnoreCase)) continue;
+                        int score = 10;
+                        if (string.Equals(V31SymbolStem(offName), V31SymbolStem(onName), StringComparison.Ordinal)) score += 5;
+                        scored.Add(Tuple.Create(score, Tuple.Create(library, offName, library, onName)));
+                    }
+                }
+
+                // Fallback distinct pairs within this library (score 1).
+                for (int i = 0; i < group.Count; i++)
+                {
+                    for (int j = i + 1; j < group.Count; j++)
+                    {
+                        string a = V31Str(group[i], "name");
+                        string b = V31Str(group[j], "name");
+                        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) continue;
+                        scored.Add(Tuple.Create(1, Tuple.Create(library, a, library, b)));
+                    }
+                }
+            }
+
+            return scored
+                .OrderByDescending(s => s.Item1)
+                .Select(s => s.Item2)
+                .ToList();
+        }
+
+        /// <summary>Ticket #48 in-process Modbus TCP PLC simulator
+        /// (ephemeral 127.0.0.1 port): FC01/FC02 coils, FC03/FC04 holding
+        /// registers (INT Tank_Level at wire offset 0 = Citect 40001),
+        /// FC05/FC06/FC15/FC16 writes. Coil wire offset 0 = Citect 00001
+        /// (Pump_Run DIGITAL). State flips are programmatic. Modbus
+        /// exceptions use standard codes; unknown unit ids are echoed
+        /// (tolerant — Citect MODNET sends the configured ADDR).</summary>
+        private sealed class V31ModbusSimulator : IDisposable
+        {
+            private readonly TcpListener _listener;
+            private readonly Thread _acceptThread;
+            private readonly List<TcpClient> _clients = new List<TcpClient>();
+            private readonly object _clientGate = new object();
+            private readonly object _stateGate = new object();
+            private volatile bool _stopped;
+            private bool _pumpOn;
+            private int _tankLevel;
+            private int _requestCount;
+
+            public V31ModbusSimulator(bool pumpOn, int tankLevel)
+            {
+                _pumpOn = pumpOn;
+                _tankLevel = tankLevel;
+                _listener = new TcpListener(IPAddress.Loopback, 0);
+                _listener.Start();
+                Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+                _acceptThread = new Thread(AcceptLoop);
+                _acceptThread.IsBackground = true;
+                _acceptThread.Start();
+            }
+
+            public int Port { get; private set; }
+
+            public int RequestCount { get { return _requestCount; } }
+
+            public void SetState(bool pumpOn, int tankLevel)
+            {
+                lock (_stateGate)
+                {
+                    _pumpOn = pumpOn;
+                    _tankLevel = tankLevel;
+                }
+            }
+
+            private bool PumpOnNow()
+            {
+                lock (_stateGate) return _pumpOn;
+            }
+
+            private int TankLevelNow()
+            {
+                lock (_stateGate) return _tankLevel;
+            }
+
+            private void SetPump(bool on, int? level)
+            {
+                lock (_stateGate)
+                {
+                    _pumpOn = on;
+                    if (level.HasValue) _tankLevel = level.Value;
+                }
+            }
+
+            private void AcceptLoop()
+            {
+                while (!_stopped)
+                {
+                    TcpClient client;
+                    try
+                    {
+                        client = _listener.AcceptTcpClient();
+                    }
+                    catch
+                    {
+                        break;
+                    }
+
+                    lock (_clientGate) _clients.Add(client);
+                    var thread = new Thread(delegate () { Serve(client); });
+                    thread.IsBackground = true;
+                    thread.Start();
+                }
+            }
+
+            private static byte[] ReadExactly(NetworkStream stream, int count)
+            {
+                var buffer = new byte[count];
+                int offset = 0;
+                while (offset < count)
+                {
+                    int read = stream.Read(buffer, offset, count - offset);
+                    if (read <= 0) return null;
+                    offset += read;
+                }
+
+                return buffer;
+            }
+
+            private static int ReadBe16(byte[] bytes, int offset)
+            {
+                return (bytes[offset] << 8) | bytes[offset + 1];
+            }
+
+            private static void WriteBe16(byte[] bytes, int offset, int value)
+            {
+                bytes[offset] = (byte)((value >> 8) & 0xFF);
+                bytes[offset + 1] = (byte)(value & 0xFF);
+            }
+
+            private static byte[] Frame(int txn, byte unit, byte[] body)
+            {
+                var frame = new byte[7 + body.Length];
+                WriteBe16(frame, 0, txn);
+                WriteBe16(frame, 2, 0);
+                WriteBe16(frame, 4, body.Length + 1);
+                frame[6] = unit;
+                Array.Copy(body, 0, frame, 7, body.Length);
+                return frame;
+            }
+
+            private static byte[] ExceptionFrame(int txn, byte unit, byte function, byte code)
+            {
+                return Frame(txn, unit, new[] { (byte)(function | 0x80), code });
+            }
+
+            private byte[] Answer(byte[] frame)
+            {
+                Interlocked.Increment(ref _requestCount);
+                if (frame.Length < 8) return null;
+                int txn = ReadBe16(frame, 0);
+                byte unit = frame[6];
+                byte function = frame[7];
+                int bodyLength = frame.Length - 8;
+                var body = new byte[bodyLength];
+                if (bodyLength > 0) Array.Copy(frame, 8, body, 0, bodyLength);
+
+                switch (function)
+                {
+                    case 0x01: // Read Coils
+                    case 0x02: // Read Discrete Inputs
+                        {
+                            if (body.Length < 4) return ExceptionFrame(txn, unit, function, 0x03);
+                            int start = ReadBe16(body, 0);
+                            int qty = ReadBe16(body, 2);
+                            if (qty == 0 || qty > 2000) return ExceptionFrame(txn, unit, function, 0x03);
+                            var packed = new byte[(qty + 7) / 8];
+                            bool pump = PumpOnNow();
+                            for (int i = 0; i < qty; i++)
+                            {
+                                bool on = start + i == 0 && pump;
+                                if (on) packed[i / 8] |= (byte)(1 << (i % 8));
+                            }
+
+                            var reply = new byte[2 + packed.Length];
+                            reply[0] = function;
+                            reply[1] = (byte)packed.Length;
+                            Array.Copy(packed, 0, reply, 2, packed.Length);
+                            return Frame(txn, unit, reply);
+                        }
+
+                    case 0x03: // Read Holding Registers
+                    case 0x04: // Read Input Registers
+                        {
+                            if (body.Length < 4) return ExceptionFrame(txn, unit, function, 0x03);
+                            int start = ReadBe16(body, 0);
+                            int qty = ReadBe16(body, 2);
+                            if (qty == 0 || qty > 125) return ExceptionFrame(txn, unit, function, 0x03);
+                            int level = TankLevelNow();
+                            var reply = new byte[2 + qty * 2];
+                            reply[0] = function;
+                            reply[1] = (byte)(qty * 2);
+                            for (int i = 0; i < qty; i++)
+                            {
+                                int value = start + i == 0 ? level & 0xFFFF : 0;
+                                WriteBe16(reply, 2 + i * 2, value);
+                            }
+
+                            return Frame(txn, unit, reply);
+                        }
+
+                    case 0x05: // Write Single Coil
+                        {
+                            if (body.Length < 4) return ExceptionFrame(txn, unit, function, 0x03);
+                            int addr = ReadBe16(body, 0);
+                            int value = ReadBe16(body, 2);
+                            if (value != 0x0000 && value != 0xFF00) return ExceptionFrame(txn, unit, function, 0x03);
+                            if (addr == 0) SetPump(value == 0xFF00, null);
+                            var reply = new byte[5];
+                            reply[0] = function;
+                            Array.Copy(body, 0, reply, 1, 4);
+                            return Frame(txn, unit, reply);
+                        }
+
+                    case 0x06: // Write Single Register
+                        {
+                            if (body.Length < 4) return ExceptionFrame(txn, unit, function, 0x03);
+                            int addr = ReadBe16(body, 0);
+                            int value = ReadBe16(body, 2);
+                            if (addr == 0) SetPump(PumpOnNow(), (short)value);
+                            var reply = new byte[5];
+                            reply[0] = function;
+                            Array.Copy(body, 0, reply, 1, 4);
+                            return Frame(txn, unit, reply);
+                        }
+
+                    case 0x0F: // Write Multiple Coils
+                        {
+                            if (body.Length < 6) return ExceptionFrame(txn, unit, function, 0x03);
+                            int addr = ReadBe16(body, 0);
+                            int qty = ReadBe16(body, 2);
+                            int byteCount = body[4];
+                            if (qty == 0 || qty > 1968 || byteCount != (qty + 7) / 8 || body.Length < 5 + byteCount)
+                            {
+                                return ExceptionFrame(txn, unit, function, 0x03);
+                            }
+
+                            if (addr <= 0 && 0 < addr + qty)
+                            {
+                                bool on = (body[5] & 0x01) != 0;
+                                SetPump(on, null);
+                            }
+
+                            var reply = new byte[5];
+                            reply[0] = function;
+                            WriteBe16(reply, 1, addr);
+                            WriteBe16(reply, 3, qty);
+                            return Frame(txn, unit, reply);
+                        }
+
+                    case 0x10: // Write Multiple Registers
+                        {
+                            if (body.Length < 6) return ExceptionFrame(txn, unit, function, 0x03);
+                            int addr = ReadBe16(body, 0);
+                            int qty = ReadBe16(body, 2);
+                            int byteCount = body[4];
+                            if (qty == 0 || qty > 123 || byteCount != qty * 2 || body.Length < 5 + byteCount)
+                            {
+                                return ExceptionFrame(txn, unit, function, 0x03);
+                            }
+
+                            if (addr <= 0 && 0 < addr + qty)
+                            {
+                                int value = ReadBe16(body, 5);
+                                SetPump(PumpOnNow(), (short)value);
+                            }
+
+                            var reply = new byte[5];
+                            reply[0] = function;
+                            WriteBe16(reply, 1, addr);
+                            WriteBe16(reply, 3, qty);
+                            return Frame(txn, unit, reply);
+                        }
+
+                    default:
+                        return ExceptionFrame(txn, unit, function, 0x01);
+                }
+            }
+
+            private void Serve(TcpClient client)
+            {
+                try
+                {
+                    using (client)
+                    {
+                        NetworkStream stream = client.GetStream();
+                        while (!_stopped)
+                        {
+                            byte[] header = ReadExactly(stream, 7);
+                            if (header == null) break;
+                            int length = ReadBe16(header, 4);
+                            if (length < 1) break;
+                            byte[] rest = ReadExactly(stream, length - 1);
+                            if (rest == null) break;
+                            var frame = new byte[7 + rest.Length];
+                            Array.Copy(header, 0, frame, 0, 7);
+                            Array.Copy(rest, 0, frame, 7, rest.Length);
+                            byte[] reply = Answer(frame);
+                            if (reply == null) break;
+                            stream.Write(reply, 0, reply.Length);
+                            stream.Flush();
+                        }
+                    }
+                }
+                catch
+                {
+                    // Client dropped / listener stopped: close quietly.
+                }
+                finally
+                {
+                    lock (_clientGate) _clients.Remove(client);
+                }
+            }
+
+            public void Dispose()
+            {
+                _stopped = true;
+                try { _listener.Stop(); } catch { }
+                lock (_clientGate)
+                {
+                    foreach (TcpClient client in _clients)
+                    {
+                        try { client.Close(); } catch { }
+                    }
+
+                    _clients.Clear();
+                }
+
+                try { _acceptThread.Join(2000); } catch { }
+            }
+        }
+
         private Dictionary<string, object> CompileLiveV3(string label)
         {
             ToolResult compile = _fixture.Call("compile_project", Args(
@@ -3214,8 +4893,14 @@ namespace CitechMcp.Tests
             private readonly object _gate = new object();
             private int _seq;
 
+            /// <summary>Per-call response timeout (ticket #48: graphics/compile
+            /// stdio calls can exceed the 180 s lane default, so the V3.1 gate
+            /// raises it per client; existing lanes keep the default).</summary>
+            public int CallTimeoutMs { get; set; }
+
             private LiveStdioClient(Process process)
             {
+                CallTimeoutMs = ResponseTimeoutMs;
                 _process = process;
                 Thread stdoutReader = new Thread(delegate ()
                 {
@@ -3280,6 +4965,77 @@ namespace CitechMcp.Tests
                 var client = new LiveStdioClient(process);
                 client.SendInitialize();
                 return client;
+            }
+
+            /// <summary>Ticket #48: isolated stdio server pinned to a TEMP
+            /// user root only (<c>--user-root</c> CLI flag plus
+            /// <c>CITECHMCP_USER_ROOT</c> env, same value) so no tool call
+            /// through this client can touch the real User root / registry /
+            /// <c>citect.ini</c>. Citect home discovery stays registry-based
+            /// (read-only).</summary>
+            public static LiveStdioClient StartIsolated(string userRootPath)
+            {
+                string exe = LocateServerExe();
+                if (exe == null)
+                {
+                    throw LiveSkip.Because(
+                        "LiveCitect V3.1 gate skipped: CitechMcp.Server.exe not found. "
+                        + "Build the solution first: dotnet build -p:Platform=x86");
+                }
+
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = "--user-root " + Quote(userRootPath),
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                startInfo.EnvironmentVariables.Remove("CITECHMCP_CITECT_HOME");
+                startInfo.EnvironmentVariables["CITECHMCP_USER_ROOT"] = userRootPath;
+
+                var process = new Process { StartInfo = startInfo };
+                process.Start();
+                var client = new LiveStdioClient(process);
+                client.CallTimeoutMs = ResponseTimeoutMs;
+                client.SendInitialize();
+                return client;
+            }
+
+            /// <summary><c>tools/list</c> over this session; returns the raw
+            /// tools array (ticket #48 asserts exactly 55).</summary>
+            public JArray ListTools()
+            {
+                int id = ++_seq;
+                var request = new JObject
+                {
+                    { "jsonrpc", "2.0" },
+                    { "id", id },
+                    { "method", "tools/list" },
+                    { "params", new JObject() }
+                };
+                SendRaw(request.ToString(Formatting.None));
+                JObject frame = WaitForId(id);
+                JArray tools = frame["result"] != null ? frame["result"]["tools"] as JArray : null;
+                if (tools == null)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "tools/list returned no tools array. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                return tools;
+            }
+
+            /// <summary>Tail of the server stderr log captured so far (failure
+            /// diagnostics for the V3.1 gate).</summary>
+            public string StderrTail()
+            {
+                lock (_gate)
+                {
+                    return string.Join("\n", _stderrLines.ToArray());
+                }
             }
 
             private static string Quote(string argument)
@@ -3396,7 +5152,7 @@ namespace CitechMcp.Tests
 
             private JObject WaitForId(int id)
             {
-                long deadline = Environment.TickCount + ResponseTimeoutMs;
+                long deadline = Environment.TickCount + (CallTimeoutMs > 0 ? CallTimeoutMs : ResponseTimeoutMs);
                 while (Environment.TickCount < deadline)
                 {
                     List<string> snapshot;
@@ -4854,7 +6610,8 @@ namespace CitechMcp.Tests
                     || _variant == RegistryVariant.MinimalAlignedG3
                     || _variant == RegistryVariant.RegisteredExampleTabG4
                     || _variant == RegistryVariant.RegisteredExampleOnlyG4b
-                    || _variant == RegistryVariant.ValveDemoV3)
+                    || _variant == RegistryVariant.ValveDemoV3
+                    || _variant == RegistryVariant.AnimDemoV31)
                 {
                     // V2: verbatim byte copy (no engine rewrite, no
                     // PATH remap) + empty placeholder folders for
@@ -4910,7 +6667,7 @@ namespace CitechMcp.Tests
             private void CopyStarterCtz(string starterDirectory, string realUserRoot)
             {
                 string dataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                if (_variant == RegistryVariant.ValveDemoV3)
+                if (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31)
                 {
                     // Ticket #41: copy EVERY installed starter archive so
                     // list_starter_styles discovery from the temp sibling
@@ -4964,7 +6721,7 @@ namespace CitechMcp.Tests
                     Path.Combine(realUserRoot, "Library_Controls"),
                     Path.Combine(_userRoot, "Library_Controls"));
 
-                if (_variant == RegistryVariant.ValveDemoV3)
+                if (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31)
                 {
                     // Ticket #41: the V3 gate searches/places real industrial
                     // Symbols/Genies/Templates across the FULL active Include
@@ -5263,7 +7020,7 @@ namespace CitechMcp.Tests
                     _output.WriteLine("Alt-ini appended missing [CTEDIT] keys: " + string.Join(", ", missing.ToArray()) + ".");
                 }
 
-                if (_variant == RegistryVariant.ValveDemoV3)
+                if (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31)
                 {
                     // Ticket #41: seed a stale machine-local [Page]Startup in
                     // the TEMP ini so configure_computer_setup's conditional
@@ -5338,7 +7095,7 @@ namespace CitechMcp.Tests
                 // configure_computer_setup / runtime_start, i.e.
                 // <temp root>\Data\Config\citect.ini beside the temp
                 // <temp root>\Data\User root.
-                string configDirectory = _variant == RegistryVariant.ValveDemoV3
+                string configDirectory = (_variant == RegistryVariant.ValveDemoV3 || _variant == RegistryVariant.AnimDemoV31)
                     ? Path.Combine(_root, "Data", "Config")
                     : Path.Combine(_root, "Config");
                 Directory.CreateDirectory(configDirectory);
@@ -5818,6 +7575,7 @@ namespace CitechMcp.Tests
                         break;
 
                     case RegistryVariant.ValveDemoV3:
+                    case RegistryVariant.AnimDemoV31:
                         // Ticket #41: keep exactly the active Starter-Style
                         // chain registered (verbatim rows) so Studio/Builder
                         // resolve the chain from the temp root. SA default:
