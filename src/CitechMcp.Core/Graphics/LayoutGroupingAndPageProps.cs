@@ -154,17 +154,33 @@ namespace CitechMcp.Core.Graphics
         }
 
         /// <summary>
-        /// Compute the anchor-preserving Put matrix. <paramref name="a0"/>..<paramref name="d0"/>
-        /// are the pre-Put linear part (carried for completeness — the locked
-        /// formula derives the local anchor from <paramref name="h0"/>/<paramref name="k0"/> only).
+        /// Compute the anchor-preserving Put matrix. Inverts the pre-Put
+        /// linear part <paramref name="a0"/>..<paramref name="d0"/> (row-vector
+        /// convention <c>x' = a0*lx + c0*ly + h0</c>, <c>y' = b0*lx + d0*ly + k0</c>)
+        /// so both fresh/reopened objects (<c>M0 = I</c>) and chained unsaved
+        /// same-batch transforms recover the exact local anchor <c>(lx, ly)</c>.
         /// </summary>
         public static AffineMatrix ComputeAnchorPreserving(
             double scaleX, double scaleY, double rotateDeg,
             double a0, double b0, double c0, double d0, double h0, double k0,
             double anchorX, double anchorY)
         {
-            double lx = anchorX - h0;
-            double ly = anchorY - k0;
+            double dx = anchorX - h0;
+            double dy = anchorY - k0;
+            double det = a0 * d0 - b0 * c0;
+            double lx;
+            double ly;
+            if (Math.Abs(det) > 1e-9)
+            {
+                lx = (d0 * dx - c0 * dy) / det;
+                ly = (-b0 * dx + a0 * dy) / det;
+            }
+            else
+            {
+                lx = dx;
+                ly = dy;
+            }
+
             return ComputeRequested(scaleX, scaleY, rotateDeg, lx, ly, anchorX, anchorY);
         }
 

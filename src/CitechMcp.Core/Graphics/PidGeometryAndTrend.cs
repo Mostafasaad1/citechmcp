@@ -47,6 +47,9 @@ namespace CitechMcp.Core.Graphics
     {
         public int Index { get; set; }
 
+        /// <summary>True when <see cref="Index"/> was explicitly assigned (parsed or explicitly requested for slot placement).</summary>
+        public bool HasExplicitIndex { get; set; }
+
         public string Expression { get; set; }
 
         /// <summary>TrueColor pen colour (direct RGB 0x00RRGGBB, optional flashing), or null for the default vivid colour.</summary>
@@ -343,11 +346,13 @@ namespace CitechMcp.Core.Graphics
                         return false;
                     }
 
+                    int typedSlot = typedPen.HasExplicitIndex || typedPen.Index != 0 ? typedPen.Index : position;
                     parsed.Add(new TrendPen
                     {
-                        Index = position,
+                        Index = typedSlot,
+                        HasExplicitIndex = typedPen.HasExplicitIndex || typedPen.Index != 0,
                         Expression = typedPen.Expression,
-                        Color = typedPen.Color ?? DefaultPenColor(position)
+                        Color = typedPen.Color ?? DefaultPenColor(typedSlot >= 0 && typedSlot < MaxTrendPens ? typedSlot : position)
                     });
                     position++;
                     continue;
@@ -388,7 +393,7 @@ namespace CitechMcp.Core.Graphics
                     penIndex = suppliedIndex;
                 }
 
-                GraphicsColorValue color = DefaultPenColor(position);
+                GraphicsColorValue color = DefaultPenColor(penIndex >= 0 && penIndex < MaxTrendPens ? penIndex : position);
                 object colorValue;
                 if (TryGet(pen, "color", out colorValue) && colorValue != null)
                 {
@@ -408,7 +413,7 @@ namespace CitechMcp.Core.Graphics
                     }
                 }
 
-                parsed.Add(new TrendPen { Index = penIndex, Expression = expression, Color = color });
+                parsed.Add(new TrendPen { Index = penIndex, HasExplicitIndex = true, Expression = expression, Color = color });
                 position++;
             }
 
@@ -561,12 +566,37 @@ namespace CitechMcp.Core.Graphics
                 return false;
             }
 
+            bool checkDuplicateIndices = false;
+            for (int i = 0; i < pens.Count; i++)
+            {
+                TrendPen pen = pens[i];
+                if (pen != null && (pen.HasExplicitIndex || pen.Index != 0))
+                {
+                    checkDuplicateIndices = true;
+                    break;
+                }
+            }
+
+            var seenIndices = checkDuplicateIndices ? new HashSet<int>() : null;
             for (int i = 0; i < pens.Count; i++)
             {
                 TrendPen pen = pens[i];
                 if (pen == null)
                 {
                     error = prefix + "[" + i + "] must not be null.";
+                    return false;
+                }
+
+                if (pen.Index < 0 || pen.Index >= MaxTrendPens)
+                {
+                    error = prefix + "[" + i + "].index must be between 0 and " + (MaxTrendPens - 1)
+                        + "; got " + pen.Index + ".";
+                    return false;
+                }
+
+                if (seenIndices != null && !seenIndices.Add(pen.Index))
+                {
+                    error = prefix + "[" + i + "].index (" + pen.Index + ") duplicates an earlier pen slot.";
                     return false;
                 }
 

@@ -88,9 +88,15 @@ navigation work a legend cannot.
   top-left. One header per card, sentence case, verb-led where useful
   ("Tank 101 Level").
 - **KPI values**: 18–22pt bold, centered in their card, numeric. Always set
-  an explicit `display_format` (e.g. `%.1f`, weight/pressure units as the
-  Template dictates) via the numeric display binding so decimals never
-  jitter at runtime.
+  an explicit `display_format` using Citect numeric format syntax (e.g.
+  `###.#` or `####.##`, plus units as the Template dictates) via the numeric
+  display binding so decimals never jitter at runtime.
+- **Buttons (`button.font`)**: Citect compiles `PGBUTTON.DBF FONT` against
+  project-defined logical font names in `fonts.DBF` (e.g. `SA_Button`,
+  `ButtonFont`, `System`), **not** raw OS font face names like `"Segoe UI"`
+  (which fail `compile_project` with `E2026 Invalid font name`). Omit
+  `button.font` or pass a logical font from `fonts.DBF`; reserve OS font
+  face names (`Segoe UI`, `Arial`, `Consolas`) for `Text` objects (`font`).
 - **Units & labels**: 10–11pt, muted colour (`#94A3B8` dark / `#5B6770`
   light), directly beneath or beside the value it describes ("kPa", "%",
   "m³/h"). A value without a unit label is a defect.
@@ -131,7 +137,7 @@ navigation work a legend cannot.
 Author in that order in one batch wherever possible (see recipe below): the
 order objects are placed *is* their initial Z-order, so cards first, pipes
 second, equipment third, text fourth, controls last. Use later
-`arrange_objects` (tickets #53/#54) only to correct mistakes.
+`arrange_objects` only to correct mistakes.
 
 ## 5. Single-Batch Authoring Recipe (`$ref` + Inline `properties`)
 

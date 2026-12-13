@@ -2412,6 +2412,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                     // group_objects op in this batch are exempt (same
                     // precedent as the lock exemption).
                     var groupedChildAns = new HashSet<int>();
+                    var lockedAns = new HashSet<int>();
                     for (int mutationIndex = 0; mutationIndex < mutations.Count; mutationIndex++)
                     {
                         if (string.Equals(mutations[mutationIndex].Operation, "group_objects", StringComparison.Ordinal))
@@ -2419,6 +2420,32 @@ namespace CitechMcp.Server.GraphicsBuilder
                             foreach (int groupedAn in ResolveDeleteTargetsOnSta(mutations[mutationIndex], mutationIndex, resolvedRefs))
                             {
                                 groupedChildAns.Add(groupedAn);
+                            }
+                        }
+                        else if (string.Equals(mutations[mutationIndex].Operation, "arrange_objects", StringComparison.Ordinal)
+                            && ArrangeLocksObject(mutations[mutationIndex]))
+                        {
+                            foreach (int lockedAn in ResolveDeleteTargetsOnSta(mutations[mutationIndex], mutationIndex, resolvedRefs))
+                            {
+                                lockedAns.Add(lockedAn);
+                            }
+                        }
+                    }
+
+                    // V3.2 review fix: if a batch creates/groups an object and
+                    // later deletes or ungroups that same AN in the same batch,
+                    // the earlier result's expectedPresent check must not trigger
+                    // a false rollback; the later delete/ungroup still asserts
+                    // !present.Contains(an).
+                    var deletedOrUngroupedAns = new HashSet<int>();
+                    foreach (GraphicsMutationResult result in results)
+                    {
+                        if (string.Equals(result.Operation, "delete_objects", StringComparison.Ordinal)
+                            || string.Equals(result.Operation, "ungroup_object", StringComparison.Ordinal))
+                        {
+                            foreach (int removedAn in result.AnimationNumbers)
+                            {
+                                deletedOrUngroupedAns.Add(removedAn);
                             }
                         }
                     }
@@ -2438,7 +2465,14 @@ namespace CitechMcp.Server.GraphicsBuilder
                         foreach (int an in result.AnimationNumbers)
                         {
                             bool expectedPresent = !isDelete;
-                            if (expectedPresent && groupedChildAns.Contains(an)) continue;
+                            if (expectedPresent
+                                && (groupedChildAns.Contains(an)
+                                    || deletedOrUngroupedAns.Contains(an)
+                                    || lockedAns.Contains(an)))
+                            {
+                                continue;
+                            }
+
                             if (expectedPresent && !present.Contains(an))
                             {
                                 throw VerificationFailure(projectName, pageName, result, an, expectedPresent);
@@ -3093,10 +3127,48 @@ namespace CitechMcp.Server.GraphicsBuilder
                     "'trend.pixels_per_sample' must be between 1 and 32; got " + pixelsPerSample + ".");
             }
 
-            var args = new List<object> { (short)samples, (short)pixelsPerSample };
-            for (int i = 0; i < 8; i++)
+            var slots = new TrendPen[PidGeometryAndTrendParser.MaxTrendPens];
+            if (trend.Pens != null)
             {
-                TrendPen pen = trend.Pens != null && i < trend.Pens.Count ? trend.Pens[i] : null;
+                bool useExplicitSlots = false;
+                for (int p = 0; p < trend.Pens.Count; p++)
+                {
+                    TrendPen candidate = trend.Pens[p];
+                    if (candidate != null && (candidate.HasExplicitIndex || candidate.Index != 0))
+                    {
+                        useExplicitSlots = true;
+                        break;
+                    }
+                }
+
+                for (int p = 0; p < trend.Pens.Count; p++)
+                {
+                    TrendPen pen = trend.Pens[p];
+                    if (pen == null) continue;
+                    int slot = useExplicitSlots ? pen.Index : p;
+                    if (slot < 0 || slot >= PidGeometryAndTrendParser.MaxTrendPens)
+                    {
+                        throw AnimationValidationFailed(
+                            GraphicsAnimationCompatibility.CategoryTrend,
+                            "'trend.pens[" + p + "].index' must be between 0 and "
+                            + (PidGeometryAndTrendParser.MaxTrendPens - 1) + "; got " + slot + ".");
+                    }
+
+                    if (slots[slot] != null)
+                    {
+                        throw AnimationValidationFailed(
+                            GraphicsAnimationCompatibility.CategoryTrend,
+                            "'trend.pens' specifies duplicate pen slot index " + slot + ".");
+                    }
+
+                    slots[slot] = pen;
+                }
+            }
+
+            var args = new List<object> { (short)samples, (short)pixelsPerSample };
+            for (int i = 0; i < PidGeometryAndTrendParser.MaxTrendPens; i++)
+            {
+                TrendPen pen = slots[i];
                 string expression = pen != null ? (pen.Expression ?? string.Empty) : string.Empty;
                 int onRgb = 0;
                 int offRgb = 0;
@@ -3685,6 +3757,7 @@ namespace CitechMcp.Server.GraphicsBuilder
         {
             RequireProjectName(projectName);
             RequirePageName(pageName);
+            ThrowIfModalDialog();
             return RunSta<PageAppearanceInfo>("ReadPageAppearance", _pageTimeout, delegate
             {
                 EnsureAttachedOnSta(projectName);
@@ -4000,7 +4073,7 @@ namespace CitechMcp.Server.GraphicsBuilder
             AffineScaleProperties affine = ResolveAffineScale(mutation);
             if (affine != null)
             {
-                ApplyAffineScaleOnSta(affine);
+                ApplyAffineScaleOnSta(mutation, affine);
             }
 
             if (properties.TryGetValue("text", out value) && value != null)
@@ -4083,7 +4156,7 @@ namespace CitechMcp.Server.GraphicsBuilder
             if (properties.TryGetValue("display_value", out value) && value != null)
             {
                 string expression = Convert.ToString(value, CultureInfo.InvariantCulture);
-                short displayType = DisplayTypeFromBag(properties);
+                short displayType = DisplayTypeFromBag(properties, mutation.DisplayFormat);
                 try
                 {
                     InvokeOnSta(
@@ -4188,26 +4261,42 @@ namespace CitechMcp.Server.GraphicsBuilder
         /// compute the local-origin-preserving matrix, then
         /// <c>AttributeTransformationMatrixPut(A, B, C, D, H, K)</c>.
         /// </summary>
-        private void ApplyAffineScaleOnSta(AffineScaleProperties spec)
+        private void ApplyAffineScaleOnSta(GraphicsPageMutation mutation, AffineScaleProperties spec)
         {
-            ComInvocationResult matrixResult = InvokeOnSta(
-                MemberAttributeTransformationMatrixGet,
-                ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double());
-            double a0 = matrixResult != null ? (matrixResult.OutDouble(0) ?? 1.0) : 1.0;
-            double b0 = matrixResult != null ? (matrixResult.OutDouble(1) ?? 0.0) : 0.0;
-            double c0 = matrixResult != null ? (matrixResult.OutDouble(2) ?? 0.0) : 0.0;
-            double d0 = matrixResult != null ? (matrixResult.OutDouble(3) ?? 1.0) : 1.0;
-            double h0 = matrixResult != null ? (matrixResult.OutDouble(4) ?? 0.0) : 0.0;
-            double k0 = matrixResult != null ? (matrixResult.OutDouble(5) ?? 0.0) : 0.0;
+            string currentMember = MemberAttributeTransformationMatrixGet;
+            try
+            {
+                ComInvocationResult matrixResult = InvokeOnSta(
+                    MemberAttributeTransformationMatrixGet,
+                    ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double());
+                double a0 = matrixResult != null ? (matrixResult.OutDouble(0) ?? 1.0) : 1.0;
+                double b0 = matrixResult != null ? (matrixResult.OutDouble(1) ?? 0.0) : 0.0;
+                double c0 = matrixResult != null ? (matrixResult.OutDouble(2) ?? 0.0) : 0.0;
+                double d0 = matrixResult != null ? (matrixResult.OutDouble(3) ?? 1.0) : 1.0;
+                double h0 = matrixResult != null ? (matrixResult.OutDouble(4) ?? 0.0) : 0.0;
+                double k0 = matrixResult != null ? (matrixResult.OutDouble(5) ?? 0.0) : 0.0;
 
-            double anchorX = Convert.ToDouble(InvokeOnSta(MemberAttributeX).ReturnValue, CultureInfo.InvariantCulture);
-            double anchorY = Convert.ToDouble(InvokeOnSta(MemberAttributeY).ReturnValue, CultureInfo.InvariantCulture);
+                currentMember = MemberAttributeX;
+                double anchorX = Convert.ToDouble(InvokeOnSta(MemberAttributeX).ReturnValue, CultureInfo.InvariantCulture);
+                currentMember = MemberAttributeY;
+                double anchorY = Convert.ToDouble(InvokeOnSta(MemberAttributeY).ReturnValue, CultureInfo.InvariantCulture);
 
-            AffineMatrix matrix = AffineTransformMath.ComputeAnchorPreserving(
-                spec, a0, b0, c0, d0, h0, k0, anchorX, anchorY);
-            InvokeOnSta(
-                MemberAttributeTransformationMatrixPut,
-                matrix.A, matrix.B, matrix.C, matrix.D, matrix.H, matrix.K);
+                AffineMatrix matrix = AffineTransformMath.ComputeAnchorPreserving(
+                    spec, a0, b0, c0, d0, h0, k0, anchorX, anchorY);
+                currentMember = MemberAttributeTransformationMatrixPut;
+                InvokeOnSta(
+                    MemberAttributeTransformationMatrixPut,
+                    matrix.A, matrix.B, matrix.C, matrix.D, matrix.H, matrix.K);
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                int an = TargetAnimationNumber(mutation);
+                string property = spec.ScaleX.HasValue ? "scale_x"
+                    : spec.ScaleY.HasValue ? "scale_y"
+                    : "rotate_deg";
+                throw VisualComValidationFailed(currentMember, property, an, SafeReadClassOnSta(), ex);
+            }
         }
 
         /// <summary>
@@ -4767,14 +4856,53 @@ namespace CitechMcp.Server.GraphicsBuilder
 
             PropertyPutOnSta(onMember, color.OnRgb);
             PropertyPutOnSta(offMember, color.OffRgb);
-            if (isFill)
+            if (isFill && IsAutoFillableShapeClassOnSta(SafeReadClassOnSta()))
             {
-                string normalizedClass = GraphicsAnimationCompatibility.NormalizeClass(SafeReadClassOnSta());
-                if (string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassSquareV3, StringComparison.Ordinal)
-                    || string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassCircleV2, StringComparison.Ordinal))
+                PropertyPutOnSta(MemberAttributeSetFill, true);
+            }
+        }
+
+        /// <summary>
+        /// True when the selected object class is a fillable vector shape
+        /// whose fresh COM default leaves <c>AttributeSetFill</c> off
+        /// (<c>SquareV3</c>, <c>CircleV2</c>, <c>Pipe</c>, and closed
+        /// <c>PolyLineV2</c>). Open polylines (<c>AttributePolygonOpen == 1</c>)
+        /// and non-shape classes (<c>Text</c>, <c>Button</c>, <c>Line</c>) return false.
+        /// </summary>
+        private bool IsAutoFillableShapeClassOnSta(string objectClass)
+        {
+            string normalizedClass = GraphicsAnimationCompatibility.NormalizeClass(objectClass);
+            if (string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassSquareV3, StringComparison.Ordinal)
+                || string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassCircleV2, StringComparison.Ordinal)
+                || string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassPipe, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassPolyLineV2, StringComparison.Ordinal))
+            {
+                return !IsOpenPolylineOnSta();
+            }
+
+            return false;
+        }
+
+        private bool IsOpenPolylineOnSta()
+        {
+            try
+            {
+                ComInvocationResult openResult = InvokeOnSta(MemberAttributePolygonOpen);
+                if (openResult != null && openResult.ReturnValue != null)
                 {
-                    PropertyPutOnSta(MemberAttributeSetFill, true);
+                    return Convert.ToInt32(openResult.ReturnValue, CultureInfo.InvariantCulture) != 0;
                 }
+
+                return false;
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                return false;
             }
         }
 
@@ -5634,11 +5762,10 @@ namespace CitechMcp.Server.GraphicsBuilder
                 }
             }
 
-            // Fresh SquareV3/CircleV2 shapes are unfilled (ADR-0020 §2):
-            // the dynamic fill only renders once SetFill is on.
-            string normalizedClass = GraphicsAnimationCompatibility.NormalizeClass(objectClass);
-            if (string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassSquareV3, StringComparison.Ordinal)
-                || string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassCircleV2, StringComparison.Ordinal))
+            // Fresh fillable shapes (SquareV3/CircleV2/Pipe/closed PolyLineV2)
+            // are unfilled by default (ADR-0020 §2 / ADR-0021 §6): the dynamic
+            // fill only renders once AttributeSetFill is on.
+            if (IsAutoFillableShapeClassOnSta(objectClass))
             {
                 PropertyPutOnSta(MemberAttributeSetFill, true);
             }
@@ -5738,7 +5865,9 @@ namespace CitechMcp.Server.GraphicsBuilder
                 : null;
         }
 
-        private short DisplayTypeFromBag(IReadOnlyDictionary<string, object> properties)
+        private short DisplayTypeFromBag(
+            IReadOnlyDictionary<string, object> properties,
+            string explicitDisplayFormat = null)
         {
             object explicitType;
             if (properties.TryGetValue("display_value_type", out explicitType) && explicitType != null)
@@ -5764,7 +5893,8 @@ namespace CitechMcp.Server.GraphicsBuilder
             // so the format round-tripped as null. An explicit
             // display_value_type above still wins.
             object formatValue;
-            if (properties.TryGetValue("display_format", out formatValue) && formatValue != null)
+            if (!string.IsNullOrEmpty(explicitDisplayFormat)
+                || (properties.TryGetValue("display_format", out formatValue) && formatValue != null))
             {
                 return 3;
             }

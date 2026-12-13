@@ -1329,17 +1329,17 @@ namespace CitechMcp.Core.Graphics
                         continue;
                     }
 
-                    if (pair.Value == null)
-                    {
-                        targetCleared.Add(GraphicsAnimationCompatibility.CategoryTrend);
-                        continue;
-                    }
-
                     if (isInline && string.Equals(parsed.Kind, "place_trend", StringComparison.Ordinal))
                     {
                         issues.Add(OpIssue(i, "properties.trend",
                             "operations[" + i + "].properties must not contain 'trend' on a place_trend operation; "
                             + "the Trend configuration is already supplied by the top-level samples/pixels_per_sample/pens fields."));
+                        continue;
+                    }
+
+                    if (pair.Value == null)
+                    {
+                        targetCleared.Add(GraphicsAnimationCompatibility.CategoryTrend);
                         continue;
                     }
 
