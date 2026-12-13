@@ -1045,6 +1045,29 @@ namespace CitechMcp.Core.Graphics
                 if (obj.TextOnColorEx.HasValue) entry["text_on_color_ex"] = obj.TextOnColorEx.Value;
                 if (obj.TextOffColorEx.HasValue) entry["text_off_color_ex"] = obj.TextOffColorEx.Value;
                 if (obj.DisplayValue != null) entry["display_value"] = DisplayValueToDictionary(obj.DisplayValue);
+                // Ticket #46 gated animation read-back: emitted only when
+                // the bridge populated the DTO (un-animated objects stay
+                // compact); fill_level/display_states are additionally
+                // class-gated here so an incompatible DTO never leaks.
+                if (obj.FillColorAnimation != null)
+                {
+                    entry["fill_color_animation"] = FillAndDisplayAnimationWire.FillColorAnimationToDictionary(obj.FillColorAnimation);
+                }
+
+                if (obj.FillLevel != null
+                    && GraphicsAnimationCompatibility.IsCompatible(obj.ObjectType, GraphicsAnimationCompatibility.CategoryFillLevel))
+                {
+                    entry["fill_level"] = FillAndDisplayAnimationWire.FillLevelToDictionary(obj.FillLevel);
+                }
+
+                if (obj.DisplayStates != null
+                    && string.Equals(
+                        GraphicsAnimationCompatibility.NormalizeClass(obj.ObjectType),
+                        GraphicsAnimationCompatibility.ClassText,
+                        StringComparison.Ordinal))
+                {
+                    entry["display_states"] = FillAndDisplayAnimationWire.DisplayStatesToDictionary(obj.DisplayStates);
+                }
                 if (obj.Button != null) entry["button"] = ButtonToDictionary(obj.Button);
                 if (obj.Touch != null) entry["touch"] = TouchToDictionary(obj.Touch);
                 if (obj.AccessGeneral != null) entry["access_general"] = AccessGeneralToDictionary(obj.AccessGeneral);

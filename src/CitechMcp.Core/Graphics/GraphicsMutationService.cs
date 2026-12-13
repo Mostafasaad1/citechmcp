@@ -137,6 +137,9 @@ namespace CitechMcp.Core.Graphics
             public GraphicsColorValue FillColorValue;
             public GraphicsColorValue LineColorValue;
             public GraphicsColorValue TextColorValue;
+            public FillColorAnimationProperties FillColorAnimation;
+            public FillLevelProperties FillLevel;
+            public DisplayStatesProperties DisplayStates;
 
             public GraphicsPageMutation ToDto()
             {
@@ -167,7 +170,10 @@ namespace CitechMcp.Core.Graphics
                         : new HashSet<string>(StringComparer.OrdinalIgnoreCase),
                     FillColorValue = FillColorValue,
                     LineColorValue = LineColorValue,
-                    TextColorValue = TextColorValue
+                    TextColorValue = TextColorValue,
+                    FillColorAnimation = FillColorAnimation,
+                    FillLevel = FillLevel,
+                    DisplayStates = DisplayStates
                 };
                 return dto;
             }
@@ -586,12 +592,13 @@ namespace CitechMcp.Core.Graphics
             {
                 string supplied = (pair.Key ?? string.Empty).Trim();
 
-                // Ticket #44 foundation: structured animation keys are
-                // recognized now so explicit-null clearing can be tracked
-                // (ClearedProperties) ahead of the #45-#47 authoring
-                // slices. A non-null animation value is still rejected
-                // fail-fast with zero Builder calls (exactly like unknown
-                // keys today); omitting the key preserves any binding.
+                // Ticket #44 foundation + #46 authoring: structured
+                // animation keys are recognized so explicit-null clearing
+                // can be tracked (ClearedProperties). The #46 categories
+                // (fill_color_animation, fill_level, display_states) parse
+                // offline into typed DTOs now; every other non-null
+                // animation value is still rejected fail-fast with zero
+                // Builder calls; omitting the key preserves any binding.
                 if (GraphicsAnimationCompatibility.IsAnimationCategory(supplied))
                 {
                     string animationKey = GraphicsAnimationCompatibility.NormalizeCategory(supplied);
@@ -608,9 +615,11 @@ namespace CitechMcp.Core.Graphics
                         continue;
                     }
 
-                    issues.Add(OpIssue(i, "properties." + animationKey,
-                        "operations[" + i + "].properties['" + animationKey + "'] animation authoring is not yet supported in this build; "
-                        + "pass explicit null to clear the animation or omit the key to preserve the existing binding."));
+                    if (!TryParseAnimationProperty(parsed, issues, animationKey, pair.Value))
+                    {
+                        continue;
+                    }
+
                     continue;
                 }
 
@@ -649,6 +658,12 @@ namespace CitechMcp.Core.Graphics
                 {
                     parsed.Properties[canonical] = pair.Value;
                 }
+            }
+
+            if (parsed.DisplayStates != null && parsed.Properties.ContainsKey("display_value"))
+            {
+                issues.Add(OpIssue(i, "properties.display_states",
+                    "operations[" + i + "].properties supplies both 'display_value' and 'display_states'; pass only one display binding per operation."));
             }
 
             if (parsed.Properties.ContainsKey("display_value_type") && !parsed.Properties.ContainsKey("display_value"))
@@ -738,6 +753,67 @@ namespace CitechMcp.Core.Graphics
                     return true;
             }
 
+            return false;
+        }
+
+        /// <summary>
+        /// Parse one structured #46 animation block offline into its
+        /// typed DTO (ticket #46, ADR-0020 §1/§3). Unsupported animation
+        /// categories keep the #44 fail-fast rejection.
+        /// </summary>
+        private static bool TryParseAnimationProperty(
+            ParsedOperation parsed, List<object> issues, string animationKey, object value)
+        {
+            int i = parsed.Index;
+            string error;
+            if (string.Equals(animationKey, GraphicsAnimationCompatibility.CategoryFillColorAnimation, StringComparison.Ordinal))
+            {
+                FillColorAnimationProperties dto;
+                if (!FillAndDisplayAnimationParser.TryParseFillColorAnimation(value, out dto, out error))
+                {
+                    issues.Add(OpIssue(i, "properties." + animationKey,
+                        "operations[" + i + "].properties['" + animationKey + "'] " + error));
+                    return false;
+                }
+
+                parsed.FillColorAnimation = dto;
+                parsed.Properties[animationKey] = dto;
+                return true;
+            }
+
+            if (string.Equals(animationKey, GraphicsAnimationCompatibility.CategoryFillLevel, StringComparison.Ordinal))
+            {
+                FillLevelProperties dto;
+                if (!FillAndDisplayAnimationParser.TryParseFillLevel(value, out dto, out error))
+                {
+                    issues.Add(OpIssue(i, "properties." + animationKey,
+                        "operations[" + i + "].properties['" + animationKey + "'] " + error));
+                    return false;
+                }
+
+                parsed.FillLevel = dto;
+                parsed.Properties[animationKey] = dto;
+                return true;
+            }
+
+            if (string.Equals(animationKey, GraphicsAnimationCompatibility.CategoryDisplayStates, StringComparison.Ordinal))
+            {
+                DisplayStatesProperties dto;
+                if (!FillAndDisplayAnimationParser.TryParseDisplayStates(value, out dto, out error))
+                {
+                    issues.Add(OpIssue(i, "properties." + animationKey,
+                        "operations[" + i + "].properties['" + animationKey + "'] " + error));
+                    return false;
+                }
+
+                parsed.DisplayStates = dto;
+                parsed.Properties[animationKey] = dto;
+                return true;
+            }
+
+            issues.Add(OpIssue(i, "properties." + animationKey,
+                "operations[" + i + "].properties['" + animationKey + "'] animation authoring is not yet supported in this build; "
+                + "pass explicit null to clear the animation or omit the key to preserve the existing binding."));
             return false;
         }
 
@@ -1169,6 +1245,29 @@ namespace CitechMcp.Core.Graphics
                         if (parsed.Properties.TryGetValue(field, out value))
                         {
                             ScanExpression(parsed.Index, field, value as string ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                        }
+                    }
+
+                    // Ticket #46: animation expressions (ADR 0004) warn
+                    // non-blocking exactly like the legacy fields above.
+                    if (parsed.FillColorAnimation != null && parsed.FillColorAnimation.Expressions != null)
+                    {
+                        foreach (string expression in parsed.FillColorAnimation.Expressions)
+                        {
+                            ScanExpression(parsed.Index, "fill_color_animation", expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                        }
+                    }
+
+                    if (parsed.FillLevel != null)
+                    {
+                        ScanExpression(parsed.Index, "fill_level", parsed.FillLevel.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                    }
+
+                    if (parsed.DisplayStates != null && parsed.DisplayStates.Expressions != null)
+                    {
+                        foreach (string expression in parsed.DisplayStates.Expressions)
+                        {
+                            ScanExpression(parsed.Index, "display_states", expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
                         }
                     }
                 }

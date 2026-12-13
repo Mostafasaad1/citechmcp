@@ -157,6 +157,17 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberAlarmIndicatorGetEquipHierarchy = "AlarmIndicatorGetEquipHierarchy";
         private const string MemberAlarmIndicatorGetInclude = "AlarmIndicatorGetInclude";
         private const string MemberPropertiesDisplayValueGet = "PropertiesDisplayValueGet";
+        // Ticket #46 animation lane (ADR-0020 TLB/Addendum §1/§5).
+        private const string MemberPropertiesFillColourPut = "PropertiesFillColourPut";
+        private const string MemberPropertiesFillColourColourPut = "PropertiesFillColourColourPut";
+        private const string MemberPropertiesFillColourColourPutEx = "PropertiesFillColourColourPutEx";
+        private const string MemberPropertiesFillColourGet = "PropertiesFillColourGet";
+        private const string MemberPropertiesFillColourColourGetEx = "PropertiesFillColourColourGetEx";
+        private const string MemberPropertiesFillLevelPut = "PropertiesFillLevelPut";
+        private const string MemberPropertiesFillLevelPutEx = "PropertiesFillLevelPutEx";
+        private const string MemberPropertiesFillLevelGetEx = "PropertiesFillLevelGetEx";
+        private const string MemberPropertiesDisplayValueTextPut = "PropertiesDisplayValueTextPut";
+        private const string MemberPropertiesDisplayValueTextGet = "PropertiesDisplayValueTextGet";
         private const string MemberPropertiesButtonGet = "PropertiesButtonGet";
         private const string MemberPropertiesButtonGetEx = "PropertiesButtonGetEx";
         private const string MemberPropertiesInputTouchGet = "PropertiesInputTouchGet";
@@ -534,6 +545,15 @@ namespace CitechMcp.Server.GraphicsBuilder
             obj.FillColorValue = StructuredColor(obj.FillOnColorEx, obj.FillOffColorEx, obj.FillColor);
             obj.LineColorValue = StructuredColor(obj.LineOnColorEx, obj.LineOffColorEx, obj.LineColor);
 
+            // Ticket #46 gated animation read-back: fill-colour is read on
+            // every class (omitted when un-animated); fill_level only on
+            // compatible classes (never Text/Button/Line).
+            obj.FillColorAnimation = TryReadFillColorAnimationOnSta(obj);
+            if (GraphicsAnimationCompatibility.IsCompatible(objectClass, GraphicsAnimationCompatibility.CategoryFillLevel))
+            {
+                obj.FillLevel = TryReadFillLevelOnSta(obj);
+            }
+
             if (!isGenie)
             {
                 obj.Visibility = TryReadPropertyStringOnSta(MemberPropertyVisibility, obj);
@@ -552,6 +572,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 obj.TextOffColorEx = TryReadPropertyIntOnSta(MemberAttributeTextOffColourEx, obj);
                 obj.TextColorValue = StructuredColor(obj.TextOnColorEx, obj.TextOffColorEx, obj.TextColor);
                 obj.DisplayValue = TryReadDisplayValueOnSta(obj);
+                obj.DisplayStates = TryReadDisplayStatesOnSta(obj, obj.DisplayValue);
             }
 
             if (isButton)
@@ -614,6 +635,184 @@ namespace CitechMcp.Server.GraphicsBuilder
                     ToStringOrNull(result.Out(4)),
                     ToStringOrNull(result.Out(5))
                 }
+            };
+        }
+
+        /// <summary>
+        /// Fill-colour animation read-back (#46, ADR-0020 §6): omitted
+        /// when every expression is empty (un-animated); otherwise states
+        /// are read via <c>GetEx</c> across the mode range, treating a
+        /// COM failure (notably the index-0 post-reopen persistence
+        /// quirk) or an unassigned 0xFF000000 slot as unassigned, never
+        /// as an error. RPC session loss still aborts inspection.
+        /// </summary>
+        private FillColorAnimationProperties TryReadFillColorAnimationOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(
+                    MemberPropertiesFillColourGet,
+                    ComOut.Int16(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(),
+                    ComOut.Bool(), ComOut.Double(), ComOut.Double());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+
+            if (result == null) return null;
+            int? type = ToInt32OrNull(result.Out(0));
+            if (!type.HasValue) return null;
+            string mode = FillAndDisplayAnimationParser.FillColorCodeToMode(type.Value);
+            if (mode == null) return null;
+
+            var rawExpressions = new List<string>
+            {
+                ToStringOrNull(result.Out(1)) ?? string.Empty,
+                ToStringOrNull(result.Out(2)) ?? string.Empty,
+                ToStringOrNull(result.Out(3)) ?? string.Empty,
+                ToStringOrNull(result.Out(4)) ?? string.Empty,
+                ToStringOrNull(result.Out(5)) ?? string.Empty
+            };
+            List<string> expressions = FillAndDisplayAnimationParser.TrimTrailingEmptyExpressions(rawExpressions);
+            if (expressions.Count == 0) return null;
+
+            var dto = new FillColorAnimationProperties
+            {
+                ModeCode = type.Value,
+                Expressions = expressions,
+                RangeEnabled = result.OutBool(6) ?? false,
+                RangeMin = result.OutDouble(7) ?? 0.0,
+                RangeMax = result.OutDouble(8) ?? 0.0,
+                States = new List<FillColorAnimationState>()
+            };
+
+            int maxIndex = FillAndDisplayAnimationParser.FillColorMaxIndex(type.Value);
+            var states = new List<FillColorAnimationState>();
+            for (int idx = 0; idx <= maxIndex; idx++)
+            {
+                ComInvocationResult stateResult;
+                try
+                {
+                    stateResult = InvokeOnSta(
+                        MemberPropertiesFillColourColourGetEx,
+                        (short)idx, ComOut.Int32(), ComOut.Int32(), ComOut.Int16(), ComOut.Int16());
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                    continue;
+                }
+
+                if (stateResult == null) continue;
+                GraphicsColorValue color = GraphicsColorValue.DecodeOnOff(
+                    stateResult.OutInt32(1), stateResult.OutInt32(2));
+                if (color == null) continue;
+
+                var state = new FillColorAnimationState { Index = idx, Color = color };
+                if (type.Value == 3)
+                {
+                    state.Limit = stateResult.OutInt16(3) ?? 0;
+                    state.OperatorCode = stateResult.OutInt16(4) ?? 0;
+                }
+
+                states.Add(state);
+            }
+
+            dto.States = states;
+            return dto;
+        }
+
+        /// <summary>
+        /// Fill-level read-back (#46): omitted when the expression is
+        /// empty; background colour decoded via
+        /// <see cref="GraphicsColorValue.DecodeOnOff"/> (the unassigned
+        /// 0xFF000000 sentinel decodes to null, never a colour).
+        /// Caller gates by <c>fill_level</c> compatibility.
+        /// </summary>
+        private FillLevelProperties TryReadFillLevelOnSta(GraphicsPageObject obj)
+        {
+            ComInvocationResult result;
+            try
+            {
+                result = InvokeOnSta(
+                    MemberPropertiesFillLevelGetEx,
+                    ComOut.Str(), ComOut.Bool(), ComOut.Double(), ComOut.Double(),
+                    ComOut.Int16(), ComOut.Int16(), ComOut.Int16(), ComOut.Int32(), ComOut.Int32());
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                return null;
+            }
+
+            if (result == null) return null;
+            string expression = ToStringOrNull(result.Out(0));
+            if (string.IsNullOrEmpty(expression)) return null;
+
+            return new FillLevelProperties
+            {
+                Expression = expression,
+                RangeEnabled = result.OutBool(1) ?? false,
+                RangeMin = result.OutDouble(2) ?? 0.0,
+                RangeMax = result.OutDouble(3) ?? 0.0,
+                OffsetMin = ToInt32OrNull(result.Out(4)) ?? 0,
+                OffsetMax = ToInt32OrNull(result.Out(5)) ?? 0,
+                DirectionCode = ToInt32OrNull(result.Out(6)) ?? 0,
+                BackgroundColor = GraphicsColorValue.DecodeOnOff(result.OutInt32(7), result.OutInt32(8))
+            };
+        }
+
+        /// <summary>
+        /// Display-states read-back (#46): derived from the already-read
+        /// <c>PropertiesDisplayValueGet</c> outs (<see cref="DisplayValueProperties"/>)
+        /// so plain static Text objects (default type 0, expression "")
+        /// never emit a spurious block and never probe TextGet. Only
+        /// type 0 (on_off) / 1 (multistate) with a non-empty expression
+        /// populates; non-empty text slots are included.
+        /// </summary>
+        private DisplayStatesProperties TryReadDisplayStatesOnSta(GraphicsPageObject obj, DisplayValueProperties displayValue)
+        {
+            if (displayValue == null || !displayValue.Type.HasValue) return null;
+            int type = displayValue.Type.Value;
+            if (type != 0 && type != 1) return null;
+
+            List<string> expressions = FillAndDisplayAnimationParser.TrimTrailingEmptyExpressions(
+                displayValue.Values ?? new List<string>());
+            if (expressions.Count == 0) return null;
+
+            int maxIndex = type == 0 ? 1 : 31;
+            var states = new List<DisplayStateEntry>();
+            for (int idx = 0; idx <= maxIndex; idx++)
+            {
+                ComInvocationResult result;
+                try
+                {
+                    result = InvokeOnSta(
+                        MemberPropertiesDisplayValueTextGet,
+                        (short)idx, ComOut.Str());
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw BuilderSessionLost(ex, obj.ProjectName, obj.PageName, obj.AnimationNumber);
+                    continue;
+                }
+
+                if (result == null) continue;
+                string text = ToStringOrNull(result.Out(1));
+                if (!string.IsNullOrEmpty(text))
+                {
+                    states.Add(new DisplayStateEntry { Index = idx, Text = text });
+                }
+            }
+
+            return new DisplayStatesProperties
+            {
+                ModeCode = type,
+                Expressions = expressions,
+                States = states
             };
         }
 
@@ -1804,12 +2003,17 @@ namespace CitechMcp.Server.GraphicsBuilder
             ApplyStaticColorOnSta(mutation, "text_color", mutation.TextColorValue,
                 MemberAttributeTextColour, MemberAttributeTextOnColourEx, MemberAttributeTextOffColourEx, isFill: false);
 
-            // Explicit-null animation clears (ticket #44 foundation):
-            // mutation.ClearedProperties distinguishes "clear this
-            // animation" from "omitted, preserve". The per-category COM
-            // clear sequences land with the #45-#47 animation slices;
-            // until then cleared keys carry no bag value and no COM call
-            // is made for them here.
+            // Ticket #46 animations: explicit-null clears run first
+            // (mutation.ClearedProperties distinguishes "clear" from
+            // "omitted, preserve"), then structured writes. Running
+            // clears first keeps a display_states clear from clobbering a
+            // legacy display_value write later in this method (both use
+            // PropertiesDisplayValuePut); the two non-null forms are
+            // mutually exclusive at the Core layer regardless.
+            ApplyAnimationClearsOnSta(mutation);
+            ApplyFillColorAnimationOnSta(mutation);
+            ApplyFillLevelOnSta(mutation);
+            ApplyDisplayStatesOnSta(mutation);
 
             if (properties.TryGetValue("visibility", out value) && value != null)
             {
@@ -1915,6 +2119,289 @@ namespace CitechMcp.Server.GraphicsBuilder
             if (isFill)
             {
                 PropertyPutOnSta(MemberAttributeSetFill, true);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Ticket #46 animation writes/clears (ADR-0020 §1/§3/§4/§5)
+        // ------------------------------------------------------------------
+
+        private static bool IsCleared(GraphicsPageMutation mutation, string animationKey)
+        {
+            if (mutation == null || mutation.ClearedProperties == null) return false;
+            foreach (string key in mutation.ClearedProperties)
+            {
+                if (string.Equals(key, animationKey, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+
+            return false;
+        }
+
+        private static int TargetAnimationNumber(GraphicsPageMutation mutation)
+        {
+            if (mutation.AnimationNumber.HasValue) return mutation.AnimationNumber.Value;
+            return BagInt(mutation.Properties, "an", 0);
+        }
+
+        private static ToolException AnimationValidationFailed(string animationKey, string message)
+        {
+            return new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Animation '" + animationKey + "' failed validation: " + message,
+                new Dictionary<string, object>
+                {
+                    { "property", animationKey },
+                    { "animation", animationKey },
+                    { "reason", "invalid_animation" }
+                });
+        }
+
+        private static T ResolveBagAnimation<T>(GraphicsPageMutation mutation, string key, Func<object, T> parse)
+        {
+            IReadOnlyDictionary<string, object> properties =
+                mutation.Properties ?? new Dictionary<string, object>();
+            object bagValue;
+            if (!properties.TryGetValue(key, out bagValue) || bagValue == null) return default(T);
+            if (bagValue is T) return (T)bagValue;
+            return parse(bagValue);
+        }
+
+        private FillColorAnimationProperties ResolveFillColorAnimation(GraphicsPageMutation mutation)
+        {
+            if (mutation.FillColorAnimation != null) return mutation.FillColorAnimation;
+            return ResolveBagAnimation(mutation, "fill_color_animation", delegate(object bag)
+            {
+                FillColorAnimationProperties dto; string error;
+                if (!FillAndDisplayAnimationParser.TryParseFillColorAnimation(bag, out dto, out error))
+                {
+                    throw AnimationValidationFailed("fill_color_animation", error);
+                }
+
+                return dto;
+            });
+        }
+
+        private FillLevelProperties ResolveFillLevel(GraphicsPageMutation mutation)
+        {
+            if (mutation.FillLevel != null) return mutation.FillLevel;
+            return ResolveBagAnimation(mutation, "fill_level", delegate(object bag)
+            {
+                FillLevelProperties dto; string error;
+                if (!FillAndDisplayAnimationParser.TryParseFillLevel(bag, out dto, out error))
+                {
+                    throw AnimationValidationFailed("fill_level", error);
+                }
+
+                return dto;
+            });
+        }
+
+        private DisplayStatesProperties ResolveDisplayStates(GraphicsPageMutation mutation)
+        {
+            if (mutation.DisplayStates != null) return mutation.DisplayStates;
+            return ResolveBagAnimation(mutation, "display_states", delegate(object bag)
+            {
+                DisplayStatesProperties dto; string error;
+                if (!FillAndDisplayAnimationParser.TryParseDisplayStates(bag, out dto, out error))
+                {
+                    throw AnimationValidationFailed("display_states", error);
+                }
+
+                return dto;
+            });
+        }
+
+        private void ApplyAnimationClearsOnSta(GraphicsPageMutation mutation)
+        {
+            if (IsCleared(mutation, GraphicsAnimationCompatibility.CategoryFillColorAnimation))
+            {
+                // ADR-0020 §5 locked clear sequence.
+                InvokeOnSta(
+                    MemberPropertiesFillColourPut,
+                    (short)0, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty,
+                    false, 0.0, 0.0);
+            }
+
+            if (IsCleared(mutation, GraphicsAnimationCompatibility.CategoryFillLevel))
+            {
+                InvokeOnSta(
+                    MemberPropertiesFillLevelPutEx,
+                    string.Empty, false, 0.0, 0.0, (short)0, (short)0, (short)0, 0, 0);
+            }
+
+            if (IsCleared(mutation, GraphicsAnimationCompatibility.CategoryDisplayStates))
+            {
+                ClearDisplayStatesOnSta();
+            }
+        }
+
+        private void ClearDisplayStatesOnSta()
+        {
+            // ADR-0020 §5: empty every used text slot first (slot 0 always,
+            // plus any non-empty slot probed via TextGet; a probe failure
+            // on an unused/out-of-mode slot is simply "empty"), THEN the
+            // all-empty DisplayValuePut(3, ...) that clears stale slot 0.
+            var slotsToEmpty = new List<int> { 0 };
+            for (int idx = 0; idx <= 31; idx++)
+            {
+                string text = null;
+                try
+                {
+                    ComInvocationResult result = InvokeOnSta(
+                        MemberPropertiesDisplayValueTextGet, (short)idx, ComOut.Str());
+                    if (result != null) text = ToStringOrNull(result.Out(1));
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw;
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(text) && !slotsToEmpty.Contains(idx))
+                {
+                    slotsToEmpty.Add(idx);
+                }
+            }
+
+            slotsToEmpty.Sort();
+            foreach (int idx in slotsToEmpty)
+            {
+                InvokeOnSta(MemberPropertiesDisplayValueTextPut, (short)idx, string.Empty);
+            }
+
+            InvokeOnSta(
+                MemberPropertiesDisplayValuePut,
+                (short)3, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty);
+        }
+
+        private void ApplyFillColorAnimationOnSta(GraphicsPageMutation mutation)
+        {
+            FillColorAnimationProperties dto = ResolveFillColorAnimation(mutation);
+            if (dto == null) return;
+
+            int an = TargetAnimationNumber(mutation);
+            string objectClass = SafeReadClassOnSta();
+            GraphicsAnimationCompatibility.ThrowIfIncompatible(
+                an, objectClass, GraphicsAnimationCompatibility.CategoryFillColorAnimation);
+
+            FillColorAnimationProperties validated; string error;
+            if (!FillAndDisplayAnimationParser.ValidateFillColorAnimation(dto, out validated, out error))
+            {
+                throw AnimationValidationFailed("fill_color_animation", error);
+            }
+
+            string[] padded = FillAndDisplayAnimationParser.PadExpressions(validated.Expressions);
+            InvokeOnSta(
+                MemberPropertiesFillColourPut,
+                (short)validated.ModeCode,
+                padded[0], padded[1], padded[2], padded[3], padded[4],
+                validated.RangeEnabled, (double)validated.RangeMin, (double)validated.RangeMax);
+
+            if (validated.States != null)
+            {
+                foreach (FillColorAnimationState state in validated.States)
+                {
+                    if (state == null || state.Color == null) continue;
+                    if (state.Color.IsPalette)
+                    {
+                        InvokeOnSta(
+                            MemberPropertiesFillColourColourPut,
+                            (short)state.Index, (short)state.Color.PaletteIndex.Value,
+                            (short)state.Limit, (short)state.OperatorCode);
+                    }
+                    else
+                    {
+                        InvokeOnSta(
+                            MemberPropertiesFillColourColourPutEx,
+                            (short)state.Index, state.Color.OnRgb, state.Color.OffRgb,
+                            (short)state.Limit, (short)state.OperatorCode);
+                    }
+                }
+            }
+
+            // Fresh SquareV3/CircleV2 shapes are unfilled (ADR-0020 §2):
+            // the dynamic fill only renders once SetFill is on.
+            string normalizedClass = GraphicsAnimationCompatibility.NormalizeClass(objectClass);
+            if (string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassSquareV3, StringComparison.Ordinal)
+                || string.Equals(normalizedClass, GraphicsAnimationCompatibility.ClassCircleV2, StringComparison.Ordinal))
+            {
+                PropertyPutOnSta(MemberAttributeSetFill, true);
+            }
+        }
+
+        private void ApplyFillLevelOnSta(GraphicsPageMutation mutation)
+        {
+            FillLevelProperties dto = ResolveFillLevel(mutation);
+            if (dto == null) return;
+
+            int an = TargetAnimationNumber(mutation);
+            string objectClass = SafeReadClassOnSta();
+            GraphicsAnimationCompatibility.ThrowIfIncompatible(
+                an, objectClass, GraphicsAnimationCompatibility.CategoryFillLevel);
+
+            FillLevelProperties validated; string error;
+            if (!FillAndDisplayAnimationParser.ValidateFillLevel(dto, out validated, out error))
+            {
+                throw AnimationValidationFailed("fill_level", error);
+            }
+
+            if (validated.BackgroundColor != null && validated.BackgroundColor.IsPalette)
+            {
+                InvokeOnSta(
+                    MemberPropertiesFillLevelPut,
+                    validated.Expression ?? string.Empty,
+                    validated.RangeEnabled, (double)validated.RangeMin, (double)validated.RangeMax,
+                    (short)validated.OffsetMin, (short)validated.OffsetMax,
+                    (short)validated.DirectionCode, (short)validated.BackgroundColor.PaletteIndex.Value);
+            }
+            else
+            {
+                int backOn = validated.BackgroundColor != null
+                    ? validated.BackgroundColor.OnRgb
+                    : unchecked((int)0xFF000000);
+                int backOff = validated.BackgroundColor != null
+                    ? validated.BackgroundColor.OffRgb
+                    : unchecked((int)0xFF000000);
+                InvokeOnSta(
+                    MemberPropertiesFillLevelPutEx,
+                    validated.Expression ?? string.Empty,
+                    validated.RangeEnabled, (double)validated.RangeMin, (double)validated.RangeMax,
+                    (short)validated.OffsetMin, (short)validated.OffsetMax,
+                    (short)validated.DirectionCode, backOn, backOff);
+            }
+        }
+
+        private void ApplyDisplayStatesOnSta(GraphicsPageMutation mutation)
+        {
+            DisplayStatesProperties dto = ResolveDisplayStates(mutation);
+            if (dto == null) return;
+
+            int an = TargetAnimationNumber(mutation);
+            string objectClass = SafeReadClassOnSta();
+            GraphicsAnimationCompatibility.ThrowIfIncompatible(
+                an, objectClass, GraphicsAnimationCompatibility.CategoryDisplayStates);
+
+            DisplayStatesProperties validated; string error;
+            if (!FillAndDisplayAnimationParser.ValidateDisplayStates(dto, out validated, out error))
+            {
+                throw AnimationValidationFailed("display_states", error);
+            }
+
+            string[] padded = FillAndDisplayAnimationParser.PadExpressions(validated.Expressions);
+            InvokeOnSta(
+                MemberPropertiesDisplayValuePut,
+                (short)validated.ModeCode,
+                padded[0], padded[1], padded[2], padded[3], padded[4]);
+
+            if (validated.States != null)
+            {
+                foreach (DisplayStateEntry state in validated.States)
+                {
+                    if (state == null) continue;
+                    InvokeOnSta(
+                        MemberPropertiesDisplayValueTextPut,
+                        (short)state.Index, state.Text ?? string.Empty);
+                }
             }
         }
 

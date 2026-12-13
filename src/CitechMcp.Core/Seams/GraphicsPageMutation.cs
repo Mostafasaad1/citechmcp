@@ -88,6 +88,15 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Typed static text colour (legacy palette or TrueColor), when set via the service.</summary>
         public GraphicsColorValue TextColorValue { get; set; }
+
+        /// <summary>Typed dynamic fill colour animation (#46), when set via the service or a direct DTO caller.</summary>
+        public FillColorAnimationProperties FillColorAnimation { get; set; }
+
+        /// <summary>Typed proportional fill level (#46), when set via the service or a direct DTO caller.</summary>
+        public FillLevelProperties FillLevel { get; set; }
+
+        /// <summary>Typed multi-state display text (#46), when set via the service or a direct DTO caller.</summary>
+        public DisplayStatesProperties DisplayStates { get; set; }
     }
 
     /// <summary>Outcome of one applied operation in a mutation batch.</summary>

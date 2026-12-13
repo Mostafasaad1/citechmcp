@@ -94,6 +94,15 @@ namespace CitechMcp.Core.Seams
         /// <summary><c>PropertiesButtonGet</c>/<c>PropertiesButtonGetEx</c> read-back; Button-class objects only.</summary>
         public ButtonProperties Button { get; set; }
 
+        /// <summary>Dynamic fill colour read-back (#46); null when un-animated (all expressions empty).</summary>
+        public FillColorAnimationProperties FillColorAnimation { get; set; }
+
+        /// <summary>Fill-level read-back (#46); null when un-animated or the class rejects <c>fill_level</c>.</summary>
+        public FillLevelProperties FillLevel { get; set; }
+
+        /// <summary>Display-state text read-back (#46); Text-class only, null unless type 0/1 with a non-empty expression.</summary>
+        public DisplayStatesProperties DisplayStates { get; set; }
+
         /// <summary><c>PropertiesInputTouchGet</c> (Down action) read-back; non-<b>Genie</b> objects only.</summary>
         public TouchProperties Touch { get; set; }
 
