@@ -216,6 +216,34 @@ namespace CitechMcp.Tests
         }
 
         /// <summary>
+        /// WaterPlantV32 live evidence (2026-12-13): PGTREND is a
+        /// known-key table on its PAGE-first header (vendor probe on a
+        /// temp copy: ReIndex.exe PAGE exits 0 recreating pgtrend.NDX).
+        /// A missing PGTREND.NDX must be rebuilt by pack (on PAGE) so
+        /// compile does not stop with F4019 "File not indexed".
+        /// </summary>
+        [Fact]
+        public void Pack_WithIndexRebuilder_RebuildsMissingPgTrendIndexOnPageKey()
+        {
+            WriteDbf(Path.Combine(_projectDirectory, "PGTREND.DBF"),
+                new[] { "PAGE", "AN", "TRENDNO" }, new[] { 'C', 'C', 'C' }, new[] { 20, 8, 8 },
+                new object[] { false, "WaterOverview", "1", "1" });
+
+            var rebuilder = new FakeProjectIndexRebuilder();
+            _context.IndexRebuilder = rebuilder;
+
+            ToolResult result = Dispatch("pack_project", Args(Project));
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            List<object> rebuilt = Assert.IsType<List<object>>(data["indexes_rebuilt"]);
+            Assert.Contains("PGTREND.NDX", rebuilt.Select(Convert.ToString).ToList());
+            Assert.Contains(rebuilder.Requests,
+                r => r.DbfFileName == "PGTREND.DBF" && r.KeyColumn == "PAGE");
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "PGTREND.NDX")));
+        }
+
+        /// <summary>
         /// ADR 0011 failure path: a per-table rebuild failure keeps pack
         /// successful (ok:true), reports indexes_rebuilt without the
         /// failed table, and carries a warning (compile will surface any

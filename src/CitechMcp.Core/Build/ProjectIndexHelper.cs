@@ -60,6 +60,16 @@ namespace CitechMcp.Core.Build
             // byte-size identical to the known-good CoolingLoopV3
             // starter-shipped index.
             map["pgtouch"] = "PAGE";
+            // WaterPlantV32 live evidence (2026-12-13): native pack
+            // rewrites PGTREND.DBF when a page holding a Trend Object
+            // is recreated (deleted trend rows removed), deletes its
+            // stale .NDX, and (without this mapping) never rebuilds
+            // it, leaving compile with F4019 "File not indexed" on
+            // PGTREND.DBF. Vendor probe on a temp copy of the captured
+            // WaterPlantV32 pgtrend.DBF (header first field PAGE, then
+            // AN/TRENDNO/PEN1..): ReIndex.exe with PAGE exits 0
+            // ("result: 0") and recreates pgtrend.NDX.
+            map["pgtrend"] = "PAGE";
             // Phase N live probe: vendor ReIndex rejects EQUIP on its
             // logical identity NAME (exit 9) and accepts CLUSTER
             // (exit 0, index created) — the vendor DbaIndexManager key
