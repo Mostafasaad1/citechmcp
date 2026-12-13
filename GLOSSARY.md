@@ -130,9 +130,17 @@ _Avoid_: Master page, layout, base page
 A fixed library graphic placed on a **Graphics Page**, catalogued by type and library. Unlike a **Genie**, a **Symbol** takes no substitution parameters.
 _Avoid_: Genie, widget
 
+**Symbol Set**:
+A multi-state object placed on a **Graphics Page** that switches between library **Symbols** at **Runtime** based on **Variable Tags** or Cicode expressions, including animated frame sequences.
+_Avoid_: Sprite sheet, state icon, multi-symbol
+
 **Primitive**:
 A basic native graphic object placed directly on a **Graphics Page**, belonging to no library file.
 _Avoid_: Shape, drawing object
+
+**Animation**:
+A **Runtime**-evaluated dynamic binding on a **Graphics Page** object—such as fill colour, flashing, fill level, state text, movement, scaling, rotation, slider control, or visibility—driven by **Variable Tags** or Cicode expressions.
+_Avoid_: Transition, keyframe, effect
 
 **AN (Animation Number)**:
 The stable numeric identifier assigned by Graphics Builder to an object placed on a **Graphics Page**, used as the stateless handle for edits.
