@@ -1104,13 +1104,16 @@ namespace CitechMcp.Tests
         [Fact]
         public void NonNullAnimationValueRejectedUntilAnimationSlicesLand()
         {
+            // Tickets #45/#47 landed symbol_set and movement/scaling/rotation/
+            // slider/touch/access; fill_level (ticket #46) still rejects
+            // non-null values fail-fast until its slice lands.
             ToolResult result = Call(MutateArgs(Op(
                 "kind", "set_properties",
                 "an", 11,
                 "properties", new Dictionary<string, object>
                 {
                     {
-                        "rotation", new Dictionary<string, object>
+                        "fill_level", new Dictionary<string, object>
                         {
                             { "expression", "Tank_Level" }
                         }

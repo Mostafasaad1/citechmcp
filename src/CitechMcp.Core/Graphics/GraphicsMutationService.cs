@@ -138,6 +138,12 @@ namespace CitechMcp.Core.Graphics
             public GraphicsColorValue LineColorValue;
             public GraphicsColorValue TextColorValue;
             public SymbolSetBinding SymbolSet;
+            public MovementAnimationSpec Movement;
+            public ScalingAnimationSpec Scaling;
+            public TransformationAxisSpec Rotation;
+            public SliderAnimationSpec Slider;
+            public MultiTouchSpec Touch;
+            public AccessSpec Access;
 
             public GraphicsPageMutation ToDto()
             {
@@ -169,7 +175,13 @@ namespace CitechMcp.Core.Graphics
                     FillColorValue = FillColorValue,
                     LineColorValue = LineColorValue,
                     TextColorValue = TextColorValue,
-                    SymbolSet = SymbolSet
+                    SymbolSet = SymbolSet,
+                    Movement = Movement,
+                    Scaling = Scaling,
+                    Rotation = Rotation,
+                    Slider = Slider,
+                    Touch = Touch,
+                    Access = Access
                 };
                 return dto;
             }
@@ -644,14 +656,12 @@ namespace CitechMcp.Core.Graphics
             {
                 string supplied = (pair.Key ?? string.Empty).Trim();
 
-                // Ticket #44 foundation: structured animation keys are
-                // recognized now so explicit-null clearing can be tracked
-                // (ClearedProperties) ahead of the #45-#47 authoring
-                // slices. Ticket #45 lands symbol_set authoring: a
-                // non-null symbol_set block is parsed/validated here
-                // (offline catalog check later); every other non-null
-                // animation value is still rejected fail-fast with zero
-                // Builder calls; omitting the key preserves any binding.
+                // Tickets #44/#45/#47: recognized animation keys track
+                // explicit-null clearing (ClearedProperties); symbol_set (#45)
+                // and movement/scaling/rotation/slider/touch/access (#47)
+                // parse into typed DTOs, while remaining categories (#46)
+                // reject non-null values fail-fast with zero Builder calls.
+                // Omitting a key preserves existing bindings.
                 if (GraphicsAnimationCompatibility.IsAnimationCategory(supplied))
                 {
                     string animationKey = GraphicsAnimationCompatibility.NormalizeCategory(supplied);
@@ -688,9 +698,20 @@ namespace CitechMcp.Core.Graphics
                         continue;
                     }
 
-                    issues.Add(OpIssue(i, "properties." + animationKey,
-                        "operations[" + i + "].properties['" + animationKey + "'] animation authoring is not yet supported in this build; "
-                        + "pass explicit null to clear the animation or omit the key to preserve the existing binding."));
+                    if (!IsTransformTouchAccessCategory(animationKey))
+                    {
+                        issues.Add(OpIssue(i, "properties." + animationKey,
+                            "operations[" + i + "].properties['" + animationKey + "'] animation authoring is not yet supported in this build; "
+                            + "pass explicit null to clear the animation or omit the key to preserve the existing binding."));
+                        continue;
+                    }
+
+                    string parseError;
+                    if (!TryParseTransformTouchAccess(parsed, animationKey, pair.Value, out parseError))
+                    {
+                        issues.Add(OpIssue(i, "properties." + animationKey,
+                            "operations[" + i + "].properties['" + animationKey + "'] " + parseError));
+                    }
                     continue;
                 }
 
@@ -729,6 +750,16 @@ namespace CitechMcp.Core.Graphics
                 {
                     parsed.Properties[canonical] = pair.Value;
                 }
+            }
+
+            // Ticket #47 mutual exclusion (ADR-0020): legacy touch_cicode
+            // is shorthand for touch.down, so supplying both in one
+            // set_properties operation (touch:null counts as supplied)
+            // fails fast with zero Builder calls.
+            if (seen.Contains("touch") && seen.Contains("touch_cicode"))
+            {
+                issues.Add(OpIssue(i, "properties.touch",
+                    "operations[" + i + "].properties supplies both 'touch_cicode' and 'touch'; they are mutually exclusive — pass only one (legacy 'touch_cicode' remains supported as touch.down)."));
             }
 
             if (parsed.Properties.ContainsKey("display_value_type") && !parsed.Properties.ContainsKey("display_value"))
@@ -819,6 +850,74 @@ namespace CitechMcp.Core.Graphics
             }
 
             return false;
+        }
+
+        private static bool IsTransformTouchAccessCategory(string animationKey)
+        {
+            return string.Equals(animationKey, GraphicsAnimationCompatibility.CategoryMovement, StringComparison.Ordinal)
+                || string.Equals(animationKey, GraphicsAnimationCompatibility.CategoryScaling, StringComparison.Ordinal)
+                || string.Equals(animationKey, GraphicsAnimationCompatibility.CategoryRotation, StringComparison.Ordinal)
+                || string.Equals(animationKey, GraphicsAnimationCompatibility.CategorySlider, StringComparison.Ordinal)
+                || string.Equals(animationKey, GraphicsAnimationCompatibility.CategoryTouch, StringComparison.Ordinal)
+                || string.Equals(animationKey, GraphicsAnimationCompatibility.CategoryAccess, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Parse one #47 animation block into its typed DTO field plus a
+        /// normalized wire mirror in the Properties bag (ticket #47).
+        /// Returns false with a validation message on any parse failure.
+        /// </summary>
+        private static bool TryParseTransformTouchAccess(ParsedOperation parsed, string animationKey, object value, out string error)
+        {
+            error = null;
+            switch (animationKey)
+            {
+                case GraphicsAnimationCompatibility.CategoryMovement:
+                    MovementAnimationSpec movement;
+                    if (!TransformTouchAccessParser.TryParseMovement(value, out movement, out error)) return false;
+                    parsed.Movement = movement;
+                    parsed.Properties["movement"] = TransformTouchAccessParser.MovementToWire(movement);
+                    return true;
+
+                case GraphicsAnimationCompatibility.CategoryScaling:
+                    ScalingAnimationSpec scaling;
+                    if (!TransformTouchAccessParser.TryParseScaling(value, out scaling, out error)) return false;
+                    parsed.Scaling = scaling;
+                    parsed.Properties["scaling"] = TransformTouchAccessParser.ScalingToWire(scaling);
+                    return true;
+
+                case GraphicsAnimationCompatibility.CategoryRotation:
+                    TransformationAxisSpec rotation;
+                    if (!TransformTouchAccessParser.TryParseRotation(value, out rotation, out error)) return false;
+                    parsed.Rotation = rotation;
+                    parsed.Properties["rotation"] = TransformTouchAccessParser.RotationToWire(rotation);
+                    return true;
+
+                case GraphicsAnimationCompatibility.CategorySlider:
+                    SliderAnimationSpec slider;
+                    if (!TransformTouchAccessParser.TryParseSlider(value, out slider, out error)) return false;
+                    parsed.Slider = slider;
+                    parsed.Properties["slider"] = TransformTouchAccessParser.SliderToWire(slider);
+                    return true;
+
+                case GraphicsAnimationCompatibility.CategoryTouch:
+                    MultiTouchSpec touch;
+                    if (!TransformTouchAccessParser.TryParseTouch(value, out touch, out error)) return false;
+                    parsed.Touch = touch;
+                    parsed.Properties["touch"] = TransformTouchAccessParser.TouchToWire(touch);
+                    return true;
+
+                case GraphicsAnimationCompatibility.CategoryAccess:
+                    AccessSpec access;
+                    if (!TransformTouchAccessParser.TryParseAccess(value, out access, out error)) return false;
+                    parsed.Access = access;
+                    parsed.Properties["access"] = TransformTouchAccessParser.AccessToWire(access);
+                    return true;
+
+                default:
+                    error = "animation authoring is not yet supported in this build.";
+                    return false;
+            }
         }
 
         private static void AssignColorValue(ParsedOperation parsed, string canonical, GraphicsColorValue color)
@@ -1321,10 +1420,64 @@ namespace CitechMcp.Core.Graphics
                     {
                         ScanSymbolSetExpressions(parsed, "symbol_set.expressions", tagNames, equipmentNames, warnings, seen);
                     }
+
+                    // Ticket #47: every new animation expression runs
+                    // through the same ADR-0004 PlainTokenReference scan
+                    // (non-blocking warnings[]).
+                    if (parsed.Movement != null)
+                    {
+                        ScanAxis(parsed, "movement.horizontal", parsed.Movement.Horizontal, tagNames, equipmentNames, warnings, seen);
+                        ScanAxis(parsed, "movement.vertical", parsed.Movement.Vertical, tagNames, equipmentNames, warnings, seen);
+                    }
+
+                    if (parsed.Scaling != null)
+                    {
+                        ScanAxis(parsed, "scaling.horizontal", parsed.Scaling.Horizontal, tagNames, equipmentNames, warnings, seen);
+                        ScanAxis(parsed, "scaling.vertical", parsed.Scaling.Vertical, tagNames, equipmentNames, warnings, seen);
+                    }
+
+                    ScanAxis(parsed, "rotation", parsed.Rotation, tagNames, equipmentNames, warnings, seen);
+
+                    if (parsed.Slider != null)
+                    {
+                        ScanAxis(parsed, "slider.horizontal", parsed.Slider.Horizontal, tagNames, equipmentNames, warnings, seen);
+                        ScanAxis(parsed, "slider.vertical", parsed.Slider.Vertical, tagNames, equipmentNames, warnings, seen);
+                        ScanAxis(parsed, "slider.rotational", parsed.Slider.Rotational, tagNames, equipmentNames, warnings, seen);
+                    }
+
+                    if (parsed.Touch != null)
+                    {
+                        ScanTouchAction(parsed, "touch.down", parsed.Touch.Down, tagNames, equipmentNames, warnings, seen);
+                        ScanTouchAction(parsed, "touch.up", parsed.Touch.Up, tagNames, equipmentNames, warnings, seen);
+                        ScanTouchAction(parsed, "touch.repeat", parsed.Touch.Repeat, tagNames, equipmentNames, warnings, seen);
+                    }
+
+                    if (parsed.Access != null && parsed.Access.Disable != null)
+                    {
+                        ScanExpression(parsed.Index, "access.disable", parsed.Access.Disable.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+                    }
                 }
             }
 
             return warnings;
+        }
+
+        private static void ScanAxis(
+            ParsedOperation parsed, string field, TransformationAxisSpec axis,
+            HashSet<string> tagNames, HashSet<string> equipmentNames,
+            List<object> warnings, HashSet<string> seen)
+        {
+            if (axis == null) return;
+            ScanExpression(parsed.Index, field, axis.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
+        }
+
+        private static void ScanTouchAction(
+            ParsedOperation parsed, string field, TouchActionSpec action,
+            HashSet<string> tagNames, HashSet<string> equipmentNames,
+            List<object> warnings, HashSet<string> seen)
+        {
+            if (action == null) return;
+            ScanExpression(parsed.Index, field, action.Expression ?? string.Empty, tagNames, equipmentNames, warnings, seen);
         }
 
         /// <summary>

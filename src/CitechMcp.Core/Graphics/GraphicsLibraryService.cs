@@ -1072,8 +1072,9 @@ namespace CitechMcp.Core.Graphics
                 if (obj.TextOffColorEx.HasValue) entry["text_off_color_ex"] = obj.TextOffColorEx.Value;
                 if (obj.DisplayValue != null) entry["display_value"] = DisplayValueToDictionary(obj.DisplayValue);
                 if (obj.Button != null) entry["button"] = ButtonToDictionary(obj.Button);
-                if (obj.Touch != null) entry["touch"] = TouchToDictionary(obj.Touch);
+                AddTouchEntry(entry, obj);
                 if (obj.AccessGeneral != null) entry["access_general"] = AccessGeneralToDictionary(obj.AccessGeneral);
+                AddTransformAccessEntries(entry, obj);
                 if (obj.GenieLibrary != null) entry["genie_library"] = obj.GenieLibrary;
                 if (obj.GenieName != null) entry["genie_name"] = obj.GenieName;
                 if (obj.GenieKind.HasValue) entry["genie_kind"] = obj.GenieKind.Value;
@@ -1211,8 +1212,167 @@ namespace CitechMcp.Core.Graphics
             if (touch.Action.HasValue) entry["action"] = touch.Action.Value;
             if (touch.Expression != null) entry["expression"] = touch.Expression;
             if (touch.LogMessage != null) entry["log_message"] = touch.LogMessage;
-            if (touch.RepeatRate.HasValue) entry["repeat_rate"] = touch.RepeatRate.Value;
+            // nRepeatRate always reads back 0 in Citect (ADR-0020 §1): omit 0.
+            if (touch.RepeatRate.HasValue && touch.RepeatRate.Value != 0) entry["repeat_rate"] = touch.RepeatRate.Value;
             return entry;
+        }
+
+        /// <summary>
+        /// Touch emission (ticket #47): the multi-action shape
+        /// (<c>down</c>/<c>up</c>/<c>repeat</c>) when any action has a
+        /// non-empty expression, carrying the legacy V1–V3 fields
+        /// (<c>action</c>/<c>expression</c>/<c>log_message</c>/<c>repeat_rate</c>
+        /// from the Down read) additively; otherwise the legacy shape only
+        /// when a Down expression exists. All-empty touch stays compact.
+        /// </summary>
+        private static void AddTouchEntry(Dictionary<string, object> entry, GraphicsPageObject obj)
+        {
+            if (obj.TouchActions != null && obj.TouchActions.HasAnyExpression)
+            {
+                var touch = obj.Touch != null
+                    ? TouchToDictionary(obj.Touch)
+                    : new Dictionary<string, object>();
+                Dictionary<string, object> down = TouchActionToDictionary(obj.TouchActions.Down);
+                if (down != null) touch["down"] = down;
+                Dictionary<string, object> up = TouchActionToDictionary(obj.TouchActions.Up);
+                if (up != null) touch["up"] = up;
+                Dictionary<string, object> repeat = TouchActionToDictionary(obj.TouchActions.Repeat);
+                if (repeat != null) touch["repeat"] = repeat;
+                entry["touch"] = touch;
+                return;
+            }
+
+            if (obj.Touch != null && !string.IsNullOrEmpty(obj.Touch.Expression))
+            {
+                entry["touch"] = TouchToDictionary(obj.Touch);
+            }
+        }
+
+        private static Dictionary<string, object> TouchActionToDictionary(TouchActionSpec action)
+        {
+            if (action == null || string.IsNullOrEmpty(action.Expression)) return null;
+            var entry = new Dictionary<string, object>
+            {
+                { "expression", action.Expression }
+            };
+            if (!string.IsNullOrEmpty(action.LogMessage)) entry["log_message"] = action.LogMessage;
+            if (action.RepeatRate.HasValue && action.RepeatRate.Value != 0) entry["repeat_rate"] = action.RepeatRate.Value;
+            return entry;
+        }
+
+        /// <summary>
+        /// Additive #47 inspect blocks (movement/scaling/rotation/slider/
+        /// access), emitted only for axes/fields with a non-empty
+        /// expression or non-default value so un-animated objects stay
+        /// compact (ADR-0020 §5 gating).
+        /// </summary>
+        private static void AddTransformAccessEntries(Dictionary<string, object> entry, GraphicsPageObject obj)
+        {
+            if (obj.Movement != null)
+            {
+                var movement = new Dictionary<string, object>();
+                Dictionary<string, object> horizontal = AxisToDictionary(obj.Movement.Horizontal, includeCentre: false, sliderStyle: false);
+                if (horizontal != null) movement["horizontal"] = horizontal;
+                Dictionary<string, object> vertical = AxisToDictionary(obj.Movement.Vertical, includeCentre: false, sliderStyle: false);
+                if (vertical != null) movement["vertical"] = vertical;
+                if (movement.Count > 0) entry["movement"] = movement;
+            }
+
+            if (obj.Scaling != null)
+            {
+                var scaling = new Dictionary<string, object>();
+                Dictionary<string, object> horizontal = AxisToDictionary(obj.Scaling.Horizontal, includeCentre: true, sliderStyle: false);
+                if (horizontal != null) scaling["horizontal"] = horizontal;
+                Dictionary<string, object> vertical = AxisToDictionary(obj.Scaling.Vertical, includeCentre: true, sliderStyle: false);
+                if (vertical != null) scaling["vertical"] = vertical;
+                if (scaling.Count > 0) entry["scaling"] = scaling;
+            }
+
+            Dictionary<string, object> rotation = AxisToDictionary(obj.Rotation, includeCentre: true, sliderStyle: false);
+            if (rotation != null) entry["rotation"] = rotation;
+
+            if (obj.Slider != null)
+            {
+                var slider = new Dictionary<string, object>();
+                Dictionary<string, object> horizontal = AxisToDictionary(obj.Slider.Horizontal, includeCentre: false, sliderStyle: true);
+                if (horizontal != null) slider["horizontal"] = horizontal;
+                Dictionary<string, object> vertical = AxisToDictionary(obj.Slider.Vertical, includeCentre: false, sliderStyle: true);
+                if (vertical != null) slider["vertical"] = vertical;
+                Dictionary<string, object> rotational = AxisToDictionary(obj.Slider.Rotational, includeCentre: true, sliderStyle: true);
+                if (rotational != null) slider["rotational"] = rotational;
+                if (slider.Count > 0) entry["slider"] = slider;
+            }
+
+            Dictionary<string, object> access = AccessToDictionary(obj.Access);
+            if (access != null) entry["access"] = access;
+        }
+
+        private static Dictionary<string, object> AxisToDictionary(TransformationAxisSpec axis, bool includeCentre, bool sliderStyle)
+        {
+            if (axis == null || string.IsNullOrEmpty(axis.Expression)) return null;
+            var entry = new Dictionary<string, object>
+            {
+                { "expression", axis.Expression }
+            };
+            if (sliderStyle)
+            {
+                if (axis.ContinuousUpdate.HasValue) entry["continuous_update"] = axis.ContinuousUpdate.Value;
+            }
+            else if (axis.RangeEnabled.HasValue)
+            {
+                entry["range_enabled"] = axis.RangeEnabled.Value;
+            }
+
+            if (axis.RangeMin.HasValue) entry["range_min"] = axis.RangeMin.Value;
+            if (axis.RangeMax.HasValue) entry["range_max"] = axis.RangeMax.Value;
+            if (axis.OffsetMin.HasValue) entry["offset_min"] = axis.OffsetMin.Value;
+            if (axis.OffsetMax.HasValue) entry["offset_max"] = axis.OffsetMax.Value;
+            if (includeCentre)
+            {
+                if (axis.CustomCentre.HasValue) entry["custom_centre"] = axis.CustomCentre.Value;
+                if (axis.CentreOffsetRight.HasValue) entry["centre_offset_right"] = axis.CentreOffsetRight.Value;
+                if (axis.CentreOffsetDown.HasValue) entry["centre_offset_down"] = axis.CentreOffsetDown.Value;
+            }
+
+            return entry;
+        }
+
+        private static Dictionary<string, object> AccessToDictionary(AccessSpec access)
+        {
+            if (access == null) return null;
+            bool generalEmpty = string.IsNullOrEmpty(access.Name)
+                && string.IsNullOrEmpty(access.Description)
+                && string.IsNullOrEmpty(access.Tooltip)
+                && IsDefaultEmptyAreaPrivilege(access.Area)
+                && IsDefaultEmptyAreaPrivilege(access.Privilege)
+                && string.IsNullOrEmpty(access.LogDevice);
+            bool disableEmpty = access.Disable == null
+                || (string.IsNullOrEmpty(access.Disable.Expression)
+                    && access.Disable.InsufficientPrivilege != true);
+            if (generalEmpty && disableEmpty) return null;
+
+            var entry = new Dictionary<string, object>();
+            if (!string.IsNullOrEmpty(access.Name)) entry["name"] = access.Name;
+            if (!string.IsNullOrEmpty(access.Description)) entry["description"] = access.Description;
+            if (!string.IsNullOrEmpty(access.Tooltip)) entry["tooltip"] = access.Tooltip;
+            if (!IsDefaultEmptyAreaPrivilege(access.Area)) entry["area"] = access.Area;
+            if (!IsDefaultEmptyAreaPrivilege(access.Privilege)) entry["privilege"] = access.Privilege;
+            if (!string.IsNullOrEmpty(access.LogDevice)) entry["log_device"] = access.LogDevice;
+            if (access.Disable != null && !disableEmpty)
+            {
+                var disable = new Dictionary<string, object>();
+                if (access.Disable.Expression != null) disable["expression"] = access.Disable.Expression;
+                if (access.Disable.InsufficientPrivilege.HasValue) disable["insufficient_privilege"] = access.Disable.InsufficientPrivilege.Value;
+                if (!string.IsNullOrEmpty(access.Disable.Style)) disable["style"] = access.Disable.Style;
+                entry["disable"] = disable;
+            }
+
+            return entry;
+        }
+
+        private static bool IsDefaultEmptyAreaPrivilege(string value)
+        {
+            return string.IsNullOrEmpty(value) || string.Equals(value.Trim(), "0", StringComparison.Ordinal);
         }
 
         private static Dictionary<string, object> AccessGeneralToDictionary(AccessGeneralProperties access)
