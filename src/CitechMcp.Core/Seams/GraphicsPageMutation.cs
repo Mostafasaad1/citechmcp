@@ -98,6 +98,15 @@ namespace CitechMcp.Core.Seams
         /// </summary>
         public SymbolSetBinding SymbolSet { get; set; }
 
+        /// <summary>Typed dynamic fill colour animation (#46), when set via the service or a direct DTO caller.</summary>
+        public FillColorAnimationProperties FillColorAnimation { get; set; }
+
+        /// <summary>Typed proportional fill level (#46), when set via the service or a direct DTO caller.</summary>
+        public FillLevelProperties FillLevel { get; set; }
+
+        /// <summary>Typed multi-state display text (#46), when set via the service or a direct DTO caller.</summary>
+        public DisplayStatesProperties DisplayStates { get; set; }
+
         /// <summary>Typed <c>movement</c> block (ticket #47; actions 0/1), when set via the service.</summary>
         public MovementAnimationSpec Movement { get; set; }
 

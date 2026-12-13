@@ -1102,11 +1102,11 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void NonNullAnimationValueRejectedUntilAnimationSlicesLand()
+        public void InvalidAnimationPayloadRejectedBeforeTouchingBuilder()
         {
-            // Tickets #45/#47 landed symbol_set and movement/scaling/rotation/
-            // slider/touch/access; fill_level (ticket #46) still rejects
-            // non-null values fail-fast until its slice lands.
+            // All 10 V3.1 animation slices (#45/#46/#47) have landed;
+            // malformed animation payloads still fail fast at validation
+            // with zero Builder calls.
             ToolResult result = Call(MutateArgs(Op(
                 "kind", "set_properties",
                 "an", 11,
@@ -1115,7 +1115,8 @@ namespace CitechMcp.Tests
                     {
                         "fill_level", new Dictionary<string, object>
                         {
-                            { "expression", "Tank_Level" }
+                            { "expression", "Tank_Level" },
+                            { "direction", "diagonal" }
                         }
                     }
                 })));
