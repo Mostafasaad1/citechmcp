@@ -188,6 +188,34 @@ namespace CitechMcp.Tests
         }
 
         /// <summary>
+        /// ReactorAnimV31 live evidence (2026-12-13): PGTOUCH is a
+        /// known-key table on its PAGE-first header (vendor probe:
+        /// ReIndex.exe PAGE exits 0 recreating a 43520-byte index).
+        /// A missing PGTOUCH.NDX must be rebuilt by pack (on PAGE) so
+        /// compile does not stop with F4019 "File not indexed".
+        /// </summary>
+        [Fact]
+        public void Pack_WithIndexRebuilder_RebuildsMissingPgTouchIndexOnPageKey()
+        {
+            WriteDbf(Path.Combine(_projectDirectory, "PGTOUCH.DBF"),
+                new[] { "PAGE", "AN" }, new[] { 'C', 'C' }, new[] { 20, 8 },
+                new object[] { false, "ReactorOverview", "1" });
+
+            var rebuilder = new FakeProjectIndexRebuilder();
+            _context.IndexRebuilder = rebuilder;
+
+            ToolResult result = Dispatch("pack_project", Args(Project));
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            List<object> rebuilt = Assert.IsType<List<object>>(data["indexes_rebuilt"]);
+            Assert.Contains("PGTOUCH.NDX", rebuilt.Select(Convert.ToString).ToList());
+            Assert.Contains(rebuilder.Requests,
+                r => r.DbfFileName == "PGTOUCH.DBF" && r.KeyColumn == "PAGE");
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "PGTOUCH.NDX")));
+        }
+
+        /// <summary>
         /// ADR 0011 failure path: a per-table rebuild failure keeps pack
         /// successful (ok:true), reports indexes_rebuilt without the
         /// failed table, and carries a warning (compile will surface any

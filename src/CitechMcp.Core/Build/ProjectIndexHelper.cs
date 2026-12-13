@@ -49,6 +49,17 @@ namespace CitechMcp.Core.Build
             // and recreates a 73216-byte pgbutton.NDX (same PAGE-first
             // convention as pgdynobj).
             map["pgbutton"] = "PAGE";
+            // ReactorAnimV31 live evidence (2026-12-13): native pack
+            // rewrites PGTOUCH.DBF when page recreation leaves deleted
+            // touch rows, deletes its stale .NDX, and (without this
+            // mapping) never rebuilds it, leaving compile with F4019
+            // "File not indexed" on PGTOUCH.DBF. Vendor probe on a temp
+            // copy of the captured ReactorAnimV31 pgtouch.DBF (header
+            // first field PAGE): ReIndex.exe with PAGE exits 0
+            // ("result: 0") and recreates a 43520-byte pgtouch.NDX —
+            // byte-size identical to the known-good CoolingLoopV3
+            // starter-shipped index.
+            map["pgtouch"] = "PAGE";
             // Phase N live probe: vendor ReIndex rejects EQUIP on its
             // logical identity NAME (exit 9) and accepts CLUSTER
             // (exit 0, index created) — the vendor DbaIndexManager key
