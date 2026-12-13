@@ -211,6 +211,37 @@ namespace CitechMcp.Server.GraphicsBuilder
         private const string MemberPropertiesSymbolSetGet = "PropertiesSymbolSetGet";
         private const string MemberPropertiesSymbolSetSymbolPut = "PropertiesSymbolSetSymbolPut";
         private const string MemberPropertiesSymbolSetSymbolGetEx = "PropertiesSymbolSetSymbolGetEx";
+        // Ticket #54 layout/grouping lane (ADR-0021 §7): Z-order/orientation
+        // operate on the currently selected object; grouping selects via
+        // PageSelectObjectAdd then PageGroupSelectedObjects.
+        private const string MemberPageSelectObjectAdd = "PageSelectObjectAdd";
+        private const string MemberPageGroupSelectedObjects = "PageGroupSelectedObjects";
+        private const string MemberPageUngroupSelectedObject = "PageUngroupSelectedObject";
+        private const string MemberPositionBringToFront = "PositionBringToFront";
+        private const string MemberPositionSendToBack = "PositionSendToBack";
+        private const string MemberPositionBringForwards = "PositionBringForwards";
+        private const string MemberPositionSendBackwards = "PositionSendBackwards";
+        private const string MemberPositionRotate = "PositionRotate";
+        private const string MemberPositionMirrorHorizontal = "PositionMirrorHorizontal";
+        private const string MemberPositionMirrorVertical = "PositionMirrorVertical";
+        private const string MemberLockObject = "LockObject";
+        // Ticket #54 affine lane (ADR-0021 §8): row-vector 6xR8 matrix.
+        private const string MemberAttributeTransformationMatrixGet = "AttributeTransformationMatrixGet";
+        private const string MemberAttributeTransformationMatrixPut = "AttributeTransformationMatrixPut";
+        // Ticket #54 merge-safe page lane (ADR-0021 §9).
+        private const string MemberPageAppearanceGetEx = "PageAppearanceGetEx";
+        private const string MemberPageAppearanceSetEx = "PageAppearanceSetEx";
+        private const string MemberPageEventsGetEx = "PageEventsGetEx";
+        private const string MemberPageEventsPutEx = "PageEventsPutEx";
+        private const string MemberPageTitle = "PageTitle";
+        private const string MemberPageDescription = "PageDescription";
+        private const string MemberPageArea = "PageArea";
+        private const string MemberPageScanTime = "PageScanTime";
+        private const string MemberPageLogDevice = "PageLogDevice";
+        private const string MemberPagePrevious = "PagePrevious";
+        private const string MemberPageNext = "PageNext";
+        private const string MemberPageClusterName = "PageClusterName";
+        private const string MemberPageClusterInherit = "PageClusterInherit";
 
         // Property-put members (TLB invkind 4; see ADR 0008).
         private const string MemberAttributeFillColour = "AttributeFillColour";
@@ -2241,7 +2272,16 @@ namespace CitechMcp.Server.GraphicsBuilder
                         EnumerateOnSta(projectName, pageName, false).Select(o => o.AnimationNumber));
                     foreach (GraphicsMutationResult result in results)
                     {
-                        bool isDelete = string.Equals(result.Operation, "delete_objects", StringComparison.Ordinal);
+                        bool isDelete = string.Equals(result.Operation, "delete_objects", StringComparison.Ordinal)
+                            || string.Equals(result.Operation, "ungroup_object", StringComparison.Ordinal);
+                        // Ticket #54: a locked object disappears from
+                        // enumeration and PageSelectObject reads hollow
+                        // (ADR-0021 §7), so lock targets are exempt from
+                        // the post-save presence check.
+                        bool skipPresenceCheck = string.Equals(result.Operation, "arrange_objects", StringComparison.Ordinal)
+                            && result.OperationIndex >= 0 && result.OperationIndex < mutations.Count
+                            && ArrangeLocksObject(mutations[result.OperationIndex]);
+                        if (skipPresenceCheck) continue;
                         foreach (int an in result.AnimationNumbers)
                         {
                             bool expectedPresent = !isDelete;
@@ -2440,6 +2480,130 @@ namespace CitechMcp.Server.GraphicsBuilder
                         AnimationNumbers = deleted,
                         ObjectType = null
                     };
+
+                case "arrange_objects":
+                    {
+                        ArrangeObjectsSpec arrange = ResolveArrangeSpec(mutation, operationIndex);
+                        List<int> arrangeTargets = ResolveArrangeTargetsOnSta(mutation, operationIndex, resolvedRefs);
+                        if (arrangeTargets.Count == 0)
+                        {
+                            throw new ToolException(
+                                ToolErrorCode.ValidationFailed,
+                                "Operation 'arrange_objects' at index " + operationIndex + " requires a target AN ('an' or non-empty 'ans').",
+                                new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", operation } });
+                        }
+
+                        foreach (int arrangeTargetAn in arrangeTargets)
+                        {
+                            InvokeOnSta(MemberPageSelectObject, (short)arrangeTargetAn);
+                            if (arrange.ZOrder != null)
+                            {
+                                InvokeOnSta(ZOrderMember(arrange.ZOrder));
+                            }
+
+                            if (arrange.Rotate90.HasValue)
+                            {
+                                for (int rotation = 0; rotation < arrange.Rotate90.Value; rotation++)
+                                {
+                                    InvokeOnSta(MemberPositionRotate);
+                                }
+                            }
+
+                            if (arrange.MirrorHorizontal == true)
+                            {
+                                InvokeOnSta(MemberPositionMirrorHorizontal);
+                            }
+
+                            if (arrange.MirrorVertical == true)
+                            {
+                                InvokeOnSta(MemberPositionMirrorVertical);
+                            }
+
+                            if (arrange.Lock == true)
+                            {
+                                InvokeOnSta(MemberLockObject);
+                            }
+                        }
+
+                        var arrangeWarnings = new List<string>();
+                        if (arrange.Lock == true) arrangeWarnings.Add(LayoutWarningMessages.LockObjectOneWay);
+                        return new GraphicsMutationResult
+                        {
+                            OperationIndex = operationIndex,
+                            Operation = operation,
+                            AnimationNumbers = arrangeTargets,
+                            ObjectType = null,
+                            Warnings = arrangeWarnings
+                        };
+                    }
+
+                case "group_objects":
+                    {
+                        List<int> groupTargets = ResolveDeleteTargetsOnSta(mutation, operationIndex, resolvedRefs);
+                        if (groupTargets.Count < 2 || new HashSet<int>(groupTargets).Count != groupTargets.Count)
+                        {
+                            throw new ToolException(
+                                ToolErrorCode.ValidationFailed,
+                                "Operation 'group_objects' at index " + operationIndex + " requires at least 2 distinct target ANs.",
+                                new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", operation } });
+                        }
+
+                        InvokeOnSta(MemberPageSelectObject, (short)groupTargets[0]);
+                        for (int targetIndex = 1; targetIndex < groupTargets.Count; targetIndex++)
+                        {
+                            InvokeOnSta(MemberPageSelectObjectAdd, (short)groupTargets[targetIndex]);
+                        }
+
+                        InvokeOnSta(MemberPageGroupSelectedObjects);
+                        int groupAn = ReadAnimationNumberOnSta();
+                        ApplyInlinePropertiesAfterPlacementOnSta(mutation, groupAn);
+                        RegisterResolvedRef(resolvedRefs, mutation, groupAn);
+                        return PlacementResult(operationIndex, operation, groupAn, "Group");
+                    }
+
+                case "ungroup_object":
+                    {
+                        int groupTarget = ResolveSingleTargetOnSta(mutation, operationIndex, resolvedRefs);
+                        InvokeOnSta(MemberPageSelectObject, (short)groupTarget);
+                        string groupClass = ReadClassOnSta();
+                        if (!string.Equals((groupClass ?? string.Empty).Trim(), "Group", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new ToolException(
+                                ToolErrorCode.ValidationFailed,
+                                "Operation 'ungroup_object' at index " + operationIndex + " targets AN " + groupTarget
+                                + ", which is not a Group (AttributeClass '" + (groupClass ?? "(unknown)") + "'); ungroup refused.",
+                                new Dictionary<string, object>
+                                {
+                                    { "operation_index", operationIndex },
+                                    { "operation", operation },
+                                    { "an", groupTarget },
+                                    { "object_class", groupClass },
+                                    { "reason", "not_a_group" }
+                                });
+                        }
+
+                        InvokeOnSta(MemberPageUngroupSelectedObject);
+                        return new GraphicsMutationResult
+                        {
+                            OperationIndex = operationIndex,
+                            Operation = operation,
+                            AnimationNumbers = new List<int> { groupTarget },
+                            ObjectType = "Group"
+                        };
+                    }
+
+                case "set_page_properties":
+                    {
+                        PagePropertiesSpec pageSpec = ResolvePagePropertiesSpec(mutation, operationIndex);
+                        ApplyPagePropertiesOnSta(pageSpec);
+                        return new GraphicsMutationResult
+                        {
+                            OperationIndex = operationIndex,
+                            Operation = operation,
+                            AnimationNumbers = new List<int>(),
+                            ObjectType = null
+                        };
+                    }
 
                 default:
                     throw new ToolException(
@@ -2986,13 +3150,465 @@ namespace CitechMcp.Server.GraphicsBuilder
             return targets;
         }
 
+        // ------------------------------------------------------------------
+        // Ticket #54: arrange / group / ungroup / page-properties helpers
+        // ------------------------------------------------------------------
+
+        private static void ValidateArrangeSpec(ArrangeObjectsSpec spec, int operationIndex)
+        {
+            if (spec == null || !spec.HasAnyAction)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'arrange_objects' at index " + operationIndex + " requires at least one action field (z_order, rotate_90, mirror_horizontal, mirror_vertical, lock).",
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "arrange_objects" } });
+            }
+
+            string normalizedZOrder;
+            if (spec.ZOrder != null)
+            {
+                if (!ArrangeObjectsSpec.TryNormalizeZOrder(spec.ZOrder, out normalizedZOrder))
+                {
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "Operation 'arrange_objects' at index " + operationIndex + ".z_order must be one of: front, back, forward, backward.",
+                        new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "arrange_objects" }, { "property", "z_order" } });
+                }
+
+                spec.ZOrder = normalizedZOrder;
+            }
+
+            if (spec.Rotate90.HasValue && (spec.Rotate90.Value < 1 || spec.Rotate90.Value > 3))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'arrange_objects' at index " + operationIndex + ".rotate_90 must be an integer between 1 and 3.",
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "arrange_objects" }, { "property", "rotate_90" } });
+            }
+
+            if (spec.Lock == false)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'arrange_objects' at index " + operationIndex + ": " + LayoutWarningMessages.LockFalseUnsupported,
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "arrange_objects" }, { "property", "lock" }, { "reason", "unlock_unsupported" } });
+            }
+        }
+
+        private static ArrangeObjectsSpec ResolveArrangeSpec(GraphicsPageMutation mutation, int operationIndex)
+        {
+            if (mutation.Arrange != null)
+            {
+                ValidateArrangeSpec(mutation.Arrange, operationIndex);
+                return mutation.Arrange;
+            }
+
+            ArrangeObjectsSpec parsed;
+            string error;
+            if (PagePropertiesParser.TryParseArrangeBag(mutation.Properties, out parsed, out error))
+            {
+                return parsed;
+            }
+
+            throw new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Operation 'arrange_objects' at index " + operationIndex + " failed validation: " + error,
+                new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "arrange_objects" } });
+        }
+
+        private static string ZOrderMember(string zOrder)
+        {
+            switch ((zOrder ?? string.Empty).Trim().ToLowerInvariant())
+            {
+                case "front": return MemberPositionBringToFront;
+                case "back": return MemberPositionSendToBack;
+                case "forward": return MemberPositionBringForwards;
+                case "backward": return MemberPositionSendBackwards;
+                default: return MemberPositionBringToFront;
+            }
+        }
+
+        private static bool ArrangeLocksObject(GraphicsPageMutation mutation)
+        {
+            if (mutation == null) return false;
+            if (mutation.Arrange != null && mutation.Arrange.Lock == true) return true;
+            object value;
+            bool locked;
+            return mutation.Properties != null
+                && mutation.Properties.TryGetValue("lock", out value)
+                && PagePropertiesParser.TryParseBoolValue(value, out locked)
+                && locked;
+        }
+
+        private static List<int> ResolveArrangeTargetsOnSta(
+            GraphicsPageMutation mutation, int operationIndex, Dictionary<string, int> resolvedRefs)
+        {
+            List<int> targets = ResolveDeleteTargetsOnSta(mutation, operationIndex, resolvedRefs);
+            if (targets.Count > 0)
+            {
+                if (!mutation.AnimationNumber.HasValue) mutation.AnimationNumber = targets[0];
+                return targets;
+            }
+
+            if (!string.IsNullOrWhiteSpace(mutation.TargetRef))
+            {
+                int resolved = ResolveRefOnSta(resolvedRefs, mutation.TargetRef, operationIndex);
+                mutation.AnimationNumber = resolved;
+                return new List<int> { resolved };
+            }
+
+            if (mutation.AnimationNumber.HasValue)
+            {
+                return new List<int> { mutation.AnimationNumber.Value };
+            }
+
+            object bagAn;
+            if (mutation.Properties != null && mutation.Properties.TryGetValue("an", out bagAn) && bagAn != null)
+            {
+                string refName = bagAn as string;
+                if (refName != null && refName.Trim().StartsWith("$", StringComparison.Ordinal))
+                {
+                    int resolved = ResolveRefOnSta(resolvedRefs, refName, operationIndex);
+                    mutation.AnimationNumber = resolved;
+                    return new List<int> { resolved };
+                }
+
+                int numeric = Convert.ToInt32(bagAn, CultureInfo.InvariantCulture);
+                mutation.AnimationNumber = numeric;
+                return new List<int> { numeric };
+            }
+
+            return targets;
+        }
+
+        private static int ResolveSingleTargetOnSta(
+            GraphicsPageMutation mutation, int operationIndex, Dictionary<string, int> resolvedRefs)
+        {
+            if (!string.IsNullOrWhiteSpace(mutation.TargetRef))
+            {
+                int resolved = ResolveRefOnSta(resolvedRefs, mutation.TargetRef, operationIndex);
+                mutation.AnimationNumber = resolved;
+                return resolved;
+            }
+
+            if (mutation.AnimationNumber.HasValue) return mutation.AnimationNumber.Value;
+
+            object bagAn;
+            if (mutation.Properties != null && mutation.Properties.TryGetValue("an", out bagAn) && bagAn != null)
+            {
+                string refName = bagAn as string;
+                if (refName != null && refName.Trim().StartsWith("$", StringComparison.Ordinal))
+                {
+                    int resolved = ResolveRefOnSta(resolvedRefs, refName, operationIndex);
+                    mutation.AnimationNumber = resolved;
+                    return resolved;
+                }
+
+                int numeric = Convert.ToInt32(bagAn, CultureInfo.InvariantCulture);
+                mutation.AnimationNumber = numeric;
+                return numeric;
+            }
+
+            throw new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Operation at index " + operationIndex + " requires a target AN ('an').",
+                new Dictionary<string, object> { { "operation_index", operationIndex }, { "reason", "missing_target" } });
+        }
+
+        private static void ValidatePagePropertiesSpec(PagePropertiesSpec spec, int operationIndex)
+        {
+            if (spec == null || !spec.HasAny)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'set_page_properties' at index " + operationIndex + " requires at least one field.",
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "set_page_properties" } });
+            }
+
+            if (spec.BackgroundColor != null && spec.BackgroundColor.IsPalette)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'set_page_properties' at index " + operationIndex + ".background_color legacy palette colours are not accepted: PageAppearanceSetEx takes direct RGB (0x00RRGGBB), so pass a TrueColor \"#RRGGBB\" string.",
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "property", "background_color" } });
+            }
+
+            if ((spec.Width.HasValue && (spec.Width.Value < 1 || spec.Width.Value > 32767))
+                || (spec.Height.HasValue && (spec.Height.Value < 1 || spec.Height.Value > 32767)))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'set_page_properties' at index " + operationIndex + " width/height must be integers between 1 and 32767.",
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "set_page_properties" } });
+            }
+
+            if (spec.Resolution.HasValue && (spec.Resolution.Value < 0 || spec.Resolution.Value > 7))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'set_page_properties' at index " + operationIndex + ".resolution must be an integer between 0 and 7.",
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "property", "resolution" } });
+            }
+
+            string normalized;
+            string error;
+            if (spec.HasArea && !PagePropertiesParser.TryParseBoundedDecimalOrEmpty(spec.Area, 255, out normalized, out error))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'set_page_properties' at index " + operationIndex + ".area " + error,
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "property", "area" } });
+            }
+
+            if (spec.HasScanTime && !PagePropertiesParser.TryParseBoundedDecimalOrEmpty(spec.ScanTime, 60000, out normalized, out error))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Operation 'set_page_properties' at index " + operationIndex + ".scan_time " + error,
+                    new Dictionary<string, object> { { "operation_index", operationIndex }, { "property", "scan_time" } });
+            }
+        }
+
+        private static PagePropertiesSpec ResolvePagePropertiesSpec(GraphicsPageMutation mutation, int operationIndex)
+        {
+            if (mutation.PageProperties != null)
+            {
+                ValidatePagePropertiesSpec(mutation.PageProperties, operationIndex);
+                return mutation.PageProperties;
+            }
+
+            PagePropertiesSpec parsed;
+            string error;
+            if (PagePropertiesParser.TryParseBag(mutation.Properties, out parsed, out error))
+            {
+                return parsed;
+            }
+
+            throw new ToolException(
+                ToolErrorCode.ValidationFailed,
+                "Operation 'set_page_properties' at index " + operationIndex + " failed validation: " + error,
+                new Dictionary<string, object> { { "operation_index", operationIndex }, { "operation", "set_page_properties" } });
+        }
+
+        private static PageAppearanceInfo PageAppearanceFromGetEx(ComInvocationResult result)
+        {
+            if (result == null) return new PageAppearanceInfo();
+            var info = new PageAppearanceInfo
+            {
+                ProjectName = result.OutString(0),
+                Style = result.OutString(1),
+                Template = result.OutString(2),
+                Resolution = result.OutInt16(3),
+                Titlebar = result.OutBool(4),
+                Width = result.OutInt16(5),
+                Height = result.OutInt16(6),
+                BackOn = result.OutInt32(7),
+                BackOff = result.OutInt32(8)
+            };
+            info.BackgroundColor = GraphicsColorValue.DecodeOnOff(info.BackOn, info.BackOff);
+            return info;
+        }
+
+        private static PageEventsProperties EventsFromGetEx(ComInvocationResult result)
+        {
+            if (result == null) return new PageEventsProperties();
+            return new PageEventsProperties
+            {
+                OnEntry = result.OutString(0) ?? string.Empty,
+                OnExit = result.OutString(1) ?? string.Empty,
+                WhileShown = result.OutString(2) ?? string.Empty,
+                OnShown = result.OutString(3) ?? string.Empty,
+                OnActivate = result.OutString(4) ?? string.Empty,
+                OnDeactivate = result.OutString(5) ?? string.Empty
+            };
+        }
+
+        private static ToolException PageComFailure(string member, ComInvocationException ex)
+        {
+            return new ToolException(
+                ToolErrorCode.InternalError,
+                "Graphics Builder COM call '" + member + "' failed with HRESULT 0x" + ex.HResultCode.ToString("X8")
+                + (string.IsNullOrEmpty(ex.Description) ? "." : ". Server reported: " + ex.Description),
+                new Dictionary<string, object>
+                {
+                    { "member", member },
+                    { "hresult", "0x" + ex.HResultCode.ToString("X8") }
+                });
+        }
+
+        /// <summary>
+        /// Merge-safe page update (ADR-0021 §9): appearance merges through
+        /// GetEx → SetEx preserving linked style/template, only supplied
+        /// metadata properties are written, and page events merge through
+        /// GetEx → PutEx (explicit null clears that event).
+        /// </summary>
+        private void ApplyPagePropertiesOnSta(PagePropertiesSpec spec)
+        {
+            if (spec.HasAnyAppearance)
+            {
+                ComInvocationResult appearanceResult;
+                try
+                {
+                    appearanceResult = InvokeOnSta(
+                        MemberPageAppearanceGetEx,
+                        ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Int16(), ComOut.Bool(),
+                        ComOut.Int16(), ComOut.Int16(), ComOut.Int32(), ComOut.Int32());
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw;
+                    throw PageComFailure(MemberPageAppearanceGetEx, ex);
+                }
+
+                PageAppearanceInfo merged = PageAppearanceMerger.MergeAppearance(
+                    PageAppearanceFromGetEx(appearanceResult), spec);
+                try
+                {
+                    InvokeOnSta(
+                        MemberPageAppearanceSetEx,
+                        merged.Style ?? string.Empty,
+                        merged.Template ?? string.Empty,
+                        (short)(merged.Resolution ?? 0),
+                        merged.Titlebar ?? false,
+                        (short)(merged.Width ?? 0),
+                        (short)(merged.Height ?? 0),
+                        merged.BackOn ?? 0,
+                        merged.BackOff ?? (merged.BackOn ?? 0));
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw;
+                    throw PageComFailure(MemberPageAppearanceSetEx, ex);
+                }
+            }
+
+            if (spec.HasTitle) PropertyPutOnSta(MemberPageTitle, spec.Title ?? string.Empty);
+            if (spec.HasDescription) PropertyPutOnSta(MemberPageDescription, spec.Description ?? string.Empty);
+            if (spec.HasArea) PropertyPutOnSta(MemberPageArea, spec.Area ?? string.Empty);
+            if (spec.HasScanTime) PropertyPutOnSta(MemberPageScanTime, spec.ScanTime ?? string.Empty);
+            if (spec.HasLogDevice) PropertyPutOnSta(MemberPageLogDevice, spec.LogDevice ?? string.Empty);
+            if (spec.HasPreviousPage) PropertyPutOnSta(MemberPagePrevious, spec.PreviousPage ?? string.Empty);
+            if (spec.HasNextPage) PropertyPutOnSta(MemberPageNext, spec.NextPage ?? string.Empty);
+            if (spec.HasCluster) PropertyPutOnSta(MemberPageClusterName, spec.Cluster ?? string.Empty);
+            if (spec.ClusterInherit.HasValue) PropertyPutOnSta(MemberPageClusterInherit, spec.ClusterInherit.Value);
+
+            if (spec.PageEvents != null)
+            {
+                ComInvocationResult eventsResult;
+                try
+                {
+                    eventsResult = InvokeOnSta(
+                        MemberPageEventsGetEx,
+                        ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str());
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw;
+                    throw PageComFailure(MemberPageEventsGetEx, ex);
+                }
+
+                PageEventsProperties mergedEvents = PageAppearanceMerger.MergeEvents(
+                    EventsFromGetEx(eventsResult), spec.PageEvents);
+                string[] values = mergedEvents.OrderedValues();
+                try
+                {
+                    InvokeOnSta(MemberPageEventsPutEx, values[0], values[1], values[2], values[3], values[4], values[5]);
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw;
+                    throw PageComFailure(MemberPageEventsPutEx, ex);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Read page appearance/metadata/events for inspect (#54, ADR-0021 §9).
+        /// A non-RPC <c>PageAppearanceGetEx</c> failure returns null
+        /// (unavailable); RPC session loss rethrows so the session is reset.
+        /// </summary>
+        public PageAppearanceInfo ReadPageAppearance(string projectName, string pageName)
+        {
+            RequireProjectName(projectName);
+            RequirePageName(pageName);
+            return RunSta<PageAppearanceInfo>("ReadPageAppearance", _pageTimeout, delegate
+            {
+                EnsureAttachedOnSta(projectName);
+                EnsurePageOpenOnSta(projectName, pageName);
+                try
+                {
+                    ComInvocationResult appearanceResult = InvokeOnSta(
+                        MemberPageAppearanceGetEx,
+                        ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Int16(), ComOut.Bool(),
+                        ComOut.Int16(), ComOut.Int16(), ComOut.Int32(), ComOut.Int32());
+                    PageAppearanceInfo info = PageAppearanceFromGetEx(appearanceResult);
+                    info.Title = TryReadPagePropertyStringOnSta(MemberPageTitle);
+                    info.Description = TryReadPagePropertyStringOnSta(MemberPageDescription);
+                    info.Area = TryReadPagePropertyStringOnSta(MemberPageArea);
+                    info.ScanTime = TryReadPagePropertyStringOnSta(MemberPageScanTime);
+                    info.LogDevice = TryReadPagePropertyStringOnSta(MemberPageLogDevice);
+                    info.PreviousPage = TryReadPagePropertyStringOnSta(MemberPagePrevious);
+                    info.NextPage = TryReadPagePropertyStringOnSta(MemberPageNext);
+                    info.Cluster = TryReadPagePropertyStringOnSta(MemberPageClusterName);
+                    info.ClusterInherit = TryReadPagePropertyBoolOnSta(MemberPageClusterInherit);
+                    try
+                    {
+                        ComInvocationResult eventsResult = InvokeOnSta(
+                            MemberPageEventsGetEx,
+                            ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str(), ComOut.Str());
+                        info.PageEvents = EventsFromGetEx(eventsResult);
+                    }
+                    catch (ComInvocationException ex)
+                    {
+                        if (IsRpcSessionLoss(ex)) throw;
+                    }
+
+                    return info;
+                }
+                catch (ComInvocationException ex)
+                {
+                    if (IsRpcSessionLoss(ex)) throw;
+                    return null;
+                }
+            });
+        }
+
+        private string TryReadPagePropertyStringOnSta(string member)
+        {
+            try
+            {
+                ComInvocationResult result = _invoker.InvokePropertyGet(_application, member);
+                return ToStringOrNull(result != null ? result.ReturnValue : null);
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                return null;
+            }
+        }
+
+        private bool? TryReadPagePropertyBoolOnSta(string member)
+        {
+            try
+            {
+                ComInvocationResult result = _invoker.InvokePropertyGet(_application, member);
+                return ToBooleanOrNull(result != null ? result.ReturnValue : null);
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                return null;
+            }
+        }
+
         private static readonly string[] InlinePropertyBagKeys =
         {
             "fill_color", "line_color", "text_color", "visibility",
             "display_value", "display_value_type", "touch_cicode",
             "alarm_indicator", "alarm_indicator_enabled",
             "symbol_set", "fill_color_animation", "fill_level", "display_states",
-            "movement", "scaling", "rotation", "slider", "touch", "access", "trend"
+            "movement", "scaling", "rotation", "slider", "touch", "access", "trend",
+            "scale_x", "scale_y", "rotate_deg"
         };
 
         private static bool MutationHasInlineProperties(GraphicsPageMutation mutation)
@@ -3017,7 +3633,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 || mutation.FillLevel != null || mutation.DisplayStates != null
                 || mutation.Movement != null || mutation.Scaling != null
                 || mutation.Rotation != null || mutation.Slider != null
-                || mutation.Touch != null || mutation.Access != null) return true;
+                || mutation.Touch != null || mutation.Access != null || mutation.AffineScale != null) return true;
             if (!isTrendPlacement && mutation.Trend != null) return true;
             if (!isSymbolSetPlacement && mutation.SymbolSet != null) return true;
             if (mutation.Properties != null)
@@ -3107,7 +3723,8 @@ namespace CitechMcp.Server.GraphicsBuilder
                 Slider = mutation.Slider,
                 Touch = mutation.Touch,
                 Access = mutation.Access,
-                Trend = isPlaceTrendInline && !inlineHasTrend ? null : mutation.Trend
+                Trend = isPlaceTrendInline && !inlineHasTrend ? null : mutation.Trend,
+                AffineScale = mutation.AffineScale
             };
 
             mutation.AnimationNumber = placedAn;
@@ -3190,6 +3807,15 @@ namespace CitechMcp.Server.GraphicsBuilder
                 if (!hasX) newX = Convert.ToInt32(InvokeOnSta(MemberAttributeX).ReturnValue);
                 if (!hasY) newY = Convert.ToInt32(InvokeOnSta(MemberAttributeY).ReturnValue);
                 InvokeOnSta(MemberPositionAt, (short)newX, (short)newY);
+            }
+
+            // Ticket #54 affine scaling (ADR-0021 §8): read the pre-Put
+            // matrix + page anchor AFTER any PositionAt move, then Put the
+            // anchor-preserving matrix (local-origin rule for composites).
+            AffineScaleProperties affine = ResolveAffineScale(mutation);
+            if (affine != null)
+            {
+                ApplyAffineScaleOnSta(affine);
             }
 
             if (properties.TryGetValue("text", out value) && value != null)
@@ -3309,6 +3935,87 @@ namespace CitechMcp.Server.GraphicsBuilder
             {
                 PropertyPutOnSta(MemberAlarmIndicatorSetEnabled, Convert.ToBoolean(value, CultureInfo.InvariantCulture));
             }
+        }
+
+        /// <summary>
+        /// Resolve the affine spec (ticket #54): typed DTO wins, else the
+        /// <c>scale_x</c>/<c>scale_y</c>/<c>rotate_deg</c> bag mirror is
+        /// parsed+validated through the same Core parser. Null when absent.
+        /// </summary>
+        private static AffineScaleProperties ResolveAffineScale(GraphicsPageMutation mutation)
+        {
+            if (mutation.AffineScale != null)
+            {
+                AffineScaleProperties spec = mutation.AffineScale;
+                if (spec.HasAny)
+                {
+                    if ((spec.ScaleX.HasValue && !AffineTransformMath.IsValidScale(spec.ScaleX.Value))
+                        || (spec.ScaleY.HasValue && !AffineTransformMath.IsValidScale(spec.ScaleY.Value)))
+                    {
+                        throw new ToolException(
+                            ToolErrorCode.ValidationFailed,
+                            "Affine scaling failed validation: scale_x/scale_y must be finite numbers between 0.05 and 20.0.",
+                            new Dictionary<string, object> { { "property", "scale_x" }, { "reason", "invalid_affine_scale" } });
+                    }
+
+                    if (spec.RotateDeg.HasValue && !AffineTransformMath.IsValidRotateDeg(spec.RotateDeg.Value))
+                    {
+                        throw new ToolException(
+                            ToolErrorCode.ValidationFailed,
+                            "Affine scaling failed validation: rotate_deg must be a finite number between -360 and 360.",
+                            new Dictionary<string, object> { { "property", "rotate_deg" }, { "reason", "invalid_affine_scale" } });
+                    }
+                }
+
+                return spec.HasAny ? spec : null;
+            }
+
+            AffineScaleProperties parsed;
+            string error;
+            if (PagePropertiesParser.TryParseAffineBag(mutation.Properties, out parsed, out error))
+            {
+                return parsed;
+            }
+
+            if (mutation.Properties != null
+                && (mutation.Properties.ContainsKey("scale_x") || mutation.Properties.ContainsKey("scale_y") || mutation.Properties.ContainsKey("rotate_deg")))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Affine scaling failed validation: " + error,
+                    new Dictionary<string, object> { { "property", "scale_x" }, { "reason", "invalid_affine_scale" } });
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Anchor-preserving affine Put (ADR-0021 §8): ALWAYS read the
+        /// pre-Put matrix (<c>AttributeTransformationMatrixGet</c> 6×R8 outs)
+        /// and the page anchor (<c>AttributeX</c>/<c>AttributeY</c>) on STA,
+        /// compute the local-origin-preserving matrix, then
+        /// <c>AttributeTransformationMatrixPut(A, B, C, D, H, K)</c>.
+        /// </summary>
+        private void ApplyAffineScaleOnSta(AffineScaleProperties spec)
+        {
+            ComInvocationResult matrixResult = InvokeOnSta(
+                MemberAttributeTransformationMatrixGet,
+                ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double());
+            double a0 = matrixResult != null ? (matrixResult.OutDouble(0) ?? 1.0) : 1.0;
+            double b0 = matrixResult != null ? (matrixResult.OutDouble(1) ?? 0.0) : 0.0;
+            double c0 = matrixResult != null ? (matrixResult.OutDouble(2) ?? 0.0) : 0.0;
+            double d0 = matrixResult != null ? (matrixResult.OutDouble(3) ?? 1.0) : 1.0;
+            double h0 = matrixResult != null ? (matrixResult.OutDouble(4) ?? 0.0) : 0.0;
+            double k0 = matrixResult != null ? (matrixResult.OutDouble(5) ?? 0.0) : 0.0;
+
+            double anchorX = Convert.ToDouble(InvokeOnSta(MemberAttributeX).ReturnValue, CultureInfo.InvariantCulture);
+            double anchorY = Convert.ToDouble(InvokeOnSta(MemberAttributeY).ReturnValue, CultureInfo.InvariantCulture);
+
+            AffineMatrix matrix = AffineTransformMath.ComputeAnchorPreserving(
+                spec, a0, b0, c0, d0, h0, k0, anchorX, anchorY);
+            InvokeOnSta(
+                MemberAttributeTransformationMatrixPut,
+                matrix.A, matrix.B, matrix.C, matrix.D, matrix.H, matrix.K);
         }
 
         /// <summary>
