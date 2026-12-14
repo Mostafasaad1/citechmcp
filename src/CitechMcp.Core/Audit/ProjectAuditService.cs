@@ -465,6 +465,9 @@ namespace CitechMcp.Core.Audit
             }
 
             CicodeScanResult scan = CicodeReferenceScanner.Scan(location, expression);
+            bool isTrendPen = graphics != null
+                && !string.IsNullOrEmpty(graphics.Field)
+                && graphics.Field.StartsWith("trend.pens", StringComparison.OrdinalIgnoreCase);
             foreach (CicodeIdentifierOccurrence occurrence in scan.Occurrences)
             {
                 if (!IsDanglingCandidate(snapshot, null, occurrence))
@@ -473,6 +476,13 @@ namespace CitechMcp.Core.Audit
                 }
 
                 string symbolKey = CicodeReferenceScanner.Normalize(occurrence.Identifier);
+                if (isTrendPen
+                    && (snapshot.TrendNames.Contains(symbolKey)
+                        || snapshot.TrendNames.Contains(CicodeReferenceScanner.LastSegment(symbolKey))))
+                {
+                    continue;
+                }
+
                 if (findingsBySymbol.ContainsKey(symbolKey))
                 {
                     continue;
@@ -484,11 +494,16 @@ namespace CitechMcp.Core.Audit
                     RuleId = "dangling_tag_reference",
                     Location = location,
                     Symbol = occurrence.Identifier,
-                    Message = "Tag reference '" + occurrence.Identifier + "' at " + location
-                        + " does not resolve to a live Variable Tag in the Project or its Include chain.",
-                    Remediation = graphics != null
-                        ? "Bind the Graphics Page object to an existing Variable Tag or create the missing Variable Tag."
-                        : "Create the Variable Tag, fix the spelling, or remove the dangling reference."
+                    Message = isTrendPen
+                        ? "Trend pen reference '" + occurrence.Identifier + "' at " + location
+                            + " does not resolve to a live Trend Tag or Variable Tag in the Project or its Include chain."
+                        : "Tag reference '" + occurrence.Identifier + "' at " + location
+                            + " does not resolve to a live Variable Tag in the Project or its Include chain.",
+                    Remediation = isTrendPen
+                        ? "Bind the Trend Object pen to an existing Trend Tag or Variable Tag."
+                        : (graphics != null
+                            ? "Bind the Graphics Page object to an existing Variable Tag or create the missing Variable Tag."
+                            : "Create the Variable Tag, fix the spelling, or remove the dangling reference.")
                 };
             }
         }
@@ -951,17 +966,22 @@ namespace CitechMcp.Core.Audit
                     fields["TRIG"] = FieldString(record, "TRIG");
                 }
 
+                string trendName = FieldString(record, "NAME");
                 snapshot.Trends.Add(new TrendInfo
                 {
                     Slot = slot,
                     TableFileName = trends.ActualFileName,
                     Index = record.Index,
-                    Name = FieldString(record, "NAME"),
+                    Name = trendName,
                     Expr = FieldString(record, "EXPR"),
                     Cluster = FieldString(record, "CLUSTER"),
                     Equip = FieldString(record, "EQUIP"),
                     ReferenceFields = fields
                 });
+                if (trendName.Length > 0)
+                {
+                    snapshot.TrendNames.Add(CicodeReferenceScanner.Normalize(trendName));
+                }
             }
 
             LoadedTable equipment = LoadTable(snapshot, slot, "equip");
@@ -1193,6 +1213,15 @@ namespace CitechMcp.Core.Audit
             snapshot.GraphicsPagesScanned = 0;
             foreach (PageInfo page in snapshot.PageRows)
             {
+                // Scope Graphics Builder page scanning to the audited Project's
+                // own PAGES.DBF: opening inherited vendor/Include pages (such as
+                // SA_Include / Tab_Style_Include templates) stalls COM on
+                // ActiveX modals and emits false vendor-template findings.
+                if (!ReferenceEquals(page.Slot, snapshot.Own))
+                {
+                    continue;
+                }
+
                 snapshot.GraphicsPagesScanned++;
                 IReadOnlyList<GraphicsPageObject> objects;
                 try
@@ -2266,6 +2295,7 @@ namespace CitechMcp.Core.Audit
                 TagDisplayByNormalized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 Alarms = new List<AlarmRowInfo>();
                 Trends = new List<TrendInfo>();
+                TrendNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 EquipmentRows = new List<EquipmentInfo>();
                 Equipment = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 Clusters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2289,6 +2319,7 @@ namespace CitechMcp.Core.Audit
             public Dictionary<string, string> TagDisplayByNormalized;
             public List<AlarmRowInfo> Alarms;
             public List<TrendInfo> Trends;
+            public HashSet<string> TrendNames;
             public List<EquipmentInfo> EquipmentRows;
             public HashSet<string> Equipment;
             public HashSet<string> Clusters;

@@ -1058,6 +1058,53 @@ namespace CitechMcp.Tests
             Assert.Contains(dangling, f => string.Equals(Convert.ToString(f["symbol"]), "MissingDynamicTag", StringComparison.OrdinalIgnoreCase));
         }
 
+        [Fact]
+        public void AuditGraphicsPagesAcceptsTrendTagsOnTrendPensAndFlagsMissingPens()
+        {
+            _bridge.PageObjects = new List<GraphicsPageObject>
+            {
+                new GraphicsPageObject
+                {
+                    AnimationNumber = 20,
+                    ObjectType = "Trend",
+                    Trend = new TrendProperties
+                    {
+                        Pens = new List<TrendPen>
+                        {
+                            new TrendPen { Expression = "TrendMain" },
+                            new TrendPen { Expression = "Cluster1.TrendMain" },
+                            new TrendPen { Expression = "Tr_NoSuchTrend" }
+                        }
+                    }
+                }
+            };
+
+            Dictionary<string, object> data = Audit(Args("project_name", MainProject, "include_graphics_pages", true));
+            List<Dictionary<string, object>> dangling = FindingsByRule(data, "dangling_tag_reference");
+
+            Assert.DoesNotContain(dangling, f => string.Equals(Convert.ToString(f["symbol"]), "TrendMain", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(dangling, f => string.Equals(Convert.ToString(f["symbol"]), "Cluster1.TrendMain", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(dangling, f => string.Equals(Convert.ToString(f["symbol"]), "Tr_NoSuchTrend", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Fact]
+        public void AuditGraphicsPagesScansOwnProjectPagesOnlySkippingIncludedLibraryPages()
+        {
+            RewriteTable(ProjectDir(IncludeProject), "pages.DBF",
+                Row(Tuple.Create("NAME", "VendorAlarmTemplate")),
+                Row(Tuple.Create("NAME", "VendorHelpPage")));
+
+            Dictionary<string, object> data = Audit(Args(
+                "project_name", MainProject,
+                "include_graphics_pages", true));
+
+            // MainProject has 2 own pages (MainPage, SecondPage); IncludeProject's
+            // vendor pages must NOT be opened in Graphics Builder.
+            Assert.Equal(2, Convert.ToInt32(data["graphics_pages_scanned"]));
+            Assert.DoesNotContain(_bridge.CallLog, call => call.IndexOf("VendorAlarmTemplate", StringComparison.OrdinalIgnoreCase) >= 0);
+            Assert.DoesNotContain(_bridge.CallLog, call => call.IndexOf("VendorHelpPage", StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
         // --------------------------------------------------------------
         // Tool registration / schema
         // --------------------------------------------------------------
