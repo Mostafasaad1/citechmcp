@@ -38,6 +38,7 @@ namespace CitechMcp.Tests.Fakes
             Alarms = new List<RuntimeAlarmRow>();
             AllCicodeExpressions = new List<string>();
             AllAlarmFilters = new List<string>();
+            AllWriteAttempts = new List<string>();
             TrendSamplesToReturn = new List<RuntimeTrendSampleRaw>();
         }
 
@@ -117,6 +118,9 @@ namespace CitechMcp.Tests.Fakes
 
         /// <summary>Issue #73: every server filter passed to ListLiveAlarms, in order.</summary>
         public List<string> AllAlarmFilters { get; }
+
+        /// <summary>Issue #74: every attempted tag write as "tag=value" in order (including restores).</summary>
+        public List<string> AllWriteAttempts { get; }
 
         /// <summary>Issue #73: raw trend samples returned by QueryTrendSamples verbatim.</summary>
         public List<RuntimeTrendSampleRaw> TrendSamplesToReturn { get; set; }
@@ -249,6 +253,7 @@ namespace CitechMcp.Tests.Fakes
             Record("WriteTag");
             LastWriteTagName = tagName;
             LastWriteValue = value;
+            AllWriteAttempts.Add(tagName + "=" + value);
 
             if (LoadFailure != null)
             {

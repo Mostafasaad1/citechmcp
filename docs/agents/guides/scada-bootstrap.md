@@ -177,3 +177,30 @@ blank page instead:
    screens on the target machine.
 4. Verify in the Visual QA guide (`citech://guides/visual-qa`): preview
    the startup page and confirm it renders live at Runtime.
+
+## 11. V4.0 engineering tools — I/O import, static audit, project archives
+
+- **`import_io_list` (Canonical I/O Map):** ingest a PLC register map as
+  inline JSON rows, inline CSV, or a CSV/JSON file describing Variable
+  Tags plus optional declarative Alarms and Trend Tags. Always preview
+  with `dry_run: true` first (read-only diff, safe while Studio/Runtime
+  are open), then import live with `conflict_policy` `upsert` (default),
+  `skip`, or `fail`. The import pre-validates every row before writing
+  a single byte, so a bad row refuses the whole batch with zero partial
+  writes.
+- **`audit_project` / `find_tag_references` (static Cross-Reference
+  Audit):** run these offline, before `pack_project` → `compile_project`,
+  to catch duplicate `(Cluster, IO Device, Address)` assignments,
+  dangling tag references, orphan Variable Tags, broken
+  Cluster/IO Device/Alarm Category/Equipment links, missing startup
+  pages, and missing/circular Includes. `find_tag_references` traces
+  one tag across the DBF tables and `.ci` Cicode Files (comments and
+  string literals never false-trigger); Graphics Page scanning is
+  opt-in (`include_graphics_pages: true`).
+- **`export_project_archive` / `import_project_archive` (portable
+  `.ctz`):** export a registered Project to a clean `.ctz` ZIP
+  (compiled/transient artifacts excluded by default;
+  `include_compiled: true` opts back in). Import always lands in a
+  **brand-new Project name only** — it refuses existing Projects and
+  existing folders, guards against zip-slip entry paths, and surfaces
+  missing local Includes as non-blocking warnings.

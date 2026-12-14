@@ -63,6 +63,10 @@ namespace CitechMcp.Server
     /// <c>runtime_query_trends</c> (read-only) and
     /// <c>runtime_alarm_action</c> (behind the Runtime Write Gate), over
     /// the extended CtAPI find/get-property native seam.
+    /// Issue #74 (V4.0, ADR-0024) adds <c>runtime_run_fat</c> (63 → 64),
+    /// the stateless declarative FAT Suite runner over the Runtime
+    /// service seam with pre-flight Write Gate, finally auto-restore,
+    /// and out-of-Project reports.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -132,6 +136,7 @@ namespace CitechMcp.Server
             registry.Register(RuntimeListAlarmsTool.CreateDefinition());
             registry.Register(RuntimeAlarmActionTool.CreateDefinition());
             registry.Register(RuntimeQueryTrendsTool.CreateDefinition());
+            registry.Register(RuntimeRunFatTool.CreateDefinition());
             return registry;
         }
 

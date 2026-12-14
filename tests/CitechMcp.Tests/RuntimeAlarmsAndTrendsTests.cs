@@ -1215,15 +1215,15 @@ namespace CitechMcp.Tests
         }
 
         // ------------------------------------------------------------------
-        // Schema / composition — exactly 63 tools
+        // Schema / composition — exactly 64 tools (Issue #74 adds runtime_run_fat)
         // ------------------------------------------------------------------
 
         [Fact]
-        public void ProductionRegistryHasExactly63ToolsIncludingNewRuntimeTools()
+        public void ProductionRegistryHasExactly64ToolsIncludingNewRuntimeTools()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
 
-            Assert.Equal(63, registry.Definitions.Count);
+            Assert.Equal(64, registry.Definitions.Count);
             ToolDefinition list;
             ToolDefinition action;
             ToolDefinition trends;

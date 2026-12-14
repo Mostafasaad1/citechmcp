@@ -41,6 +41,20 @@ Palette/pens: `citech://guides/theme.json` · P&ID geometry:
 6. One `mutate_graphics_page` batch (Z-order), then verify live at
    Runtime (pointer moves, curves plot after `SAMPLEPER` wait, alarms
    flash only when unacknowledged) via `citech-visual-qa`.
+7. **V4.0 Runtime Commissioning:** prove live state with the Runtime
+   tools instead of screenshots — `runtime_list_alarms` (read-only),
+   `runtime_query_trends` (read-only, spike-locked 8-arg `TRNQUERY`,
+   ascending sort + valid-sample statistics), gated
+   `runtime_alarm_action` (`--allow-runtime-writes` required; Tag-form
+   `AlarmAckTag`/`AlarmDisableTag`/`AlarmEnableTag` only — AN/list
+   forms return `274` and are never sent; ack state lives in
+   `STATENUMERIC`, the `STATE` text does not change on ack), and
+   `runtime_run_fat` for one declarative commissioning suite
+   (`write_tag` → poll `assert_tags`/`assert_alarms`/`assert_trends` →
+   `alarm_action` / `call_cicode`) with finally auto-restore of every
+   modified tag and optional JSON/Markdown reports saved **outside**
+   the Project directory. Pure read-only FAT suites run without the
+   write gate; any mutating step refuses the whole suite before step 0.
 
 ### Copy-paste recipe — MovementHorizontal pointer + SP tick + trend card
 
@@ -81,6 +95,17 @@ inside the same trend card (guide §2).
   `#0F172A` text on `#F59E0B` (Medium) — white-on-yellow fails WCAG.
 - **If you see** a frozen plausible value on comms loss → **do** show
   Data Quality `#C084FC` outline + `?`/`BAD` until quality recovers.
+- **If you see** `runtime_writes_disabled` from `runtime_run_fat` /
+  `runtime_alarm_action` → **do** either restart the server with
+  `--allow-runtime-writes` for a mutating suite, or drop the mutating
+  steps — pure read-only suites (`assert_*`/`wait`) never need the flag.
+- **If you see** alarm `STATE` text unchanged after an ack → **do**
+  read `STATENUMERIC` / `acknowledged` from `runtime_list_alarms`
+  readback; severity words (`ON`, `HIGH`) are not ack state.
+- **If you see** a FAT suite return `passed: false` → **do** read the
+  returned step table (and saved report) — assertion failure is data
+  with the full report attached, not a tool error; fix the failing
+  step and rerun (tags were auto-restored in `finally`).
 
 ## Anti-Pattern Table (Bad vs Good)
 
@@ -92,6 +117,8 @@ inside the same trend card (guide §2).
 | BAD: postage-stamp trend, no axes/legend | Illegible; values without scale/time are decoration | Auto-fit ≥50% card width + Y min/max + time-span + in-card legend |
 | BAD: white-on-yellow `1.46:1` alarm (contrast example) | WCAG text failure | `#0F172A` on `#F59E0B`/`#FACC15`; `#F8FAFC` on `#DC2626` |
 | BAD: flashing when acknowledged (or steady when unacknowledged) | Operator cannot tell ack state | Flash = unacknowledged, steady = acknowledged, + acknowledge action |
+| BAD: alarm ack via AN/list Cicode forms | `AlarmAck(1, ...)` returns `274` standalone; nothing acks | `runtime_alarm_action` Tag forms (`AlarmAckTag(tag, cluster)`), result string `"0"`, `STATENUMERIC` readback |
+| BAD: FAT reports saved inside the Project folder | Pollutes the running Project; fights Runtime Lockout | `runtime_run_fat` `save_report` outside the Project (`fat-reports` under the backup root or an explicit external `output_dir`) |
 
 Steal the live pointer + full-width trend layout from
 `examples/operator-hmi-v34/` before improvising instrumentation.

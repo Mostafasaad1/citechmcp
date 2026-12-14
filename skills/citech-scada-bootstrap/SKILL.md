@@ -47,6 +47,24 @@ recipes you can paste.
    `compile_project` to **0 errors** → `configure_computer_setup`.
 10. Hand off to `citech-visual-qa` skill / `citech://guides/visual-qa`.
 
+### V4.0 engineering steps — import, audit, archive
+
+11. **Bulk PLC onboarding:** `import_io_list(rows/csv_content/file_path, dry_run: true)`
+    previews the Canonical I/O Map diff (read-only, safe while Studio
+    or Runtime is open); then import live with `conflict_policy`
+    `upsert` (default), `skip`, or `fail`. Rows pre-validate 100%
+    before any write — a bad row refuses the whole batch, never a
+    partial import of Variable Tags + generated Alarms/Trend Tags.
+12. **Pre-compile static audit:** `audit_project` + `find_tag_references`
+    catch duplicate `(Cluster, IO Device, Address)`, dangling/orphan
+    tags, broken Cluster/IO Device/Alarm Category/Equipment links,
+    missing startup pages, and broken Includes offline — fix findings
+    before `pack_project` → `compile_project`, not after a failed compile.
+13. **Portability:** `export_project_archive` writes a clean `.ctz`
+    (compiled artifacts excluded by default); `import_project_archive`
+    restores into a **brand-new Project name only** (never overwrites)
+    with zip-slip guards and non-blocking missing-Include warnings.
+
 ### Copy-paste recipe — clean dark startup page shell
 
 ```json
@@ -80,6 +98,12 @@ Create that page with `template_name: "standard.blank"` first (guide
   names on buttons with a `fonts.DBF` logical name (`SA_Button`).
 - **If you see** a 150px empty band atop a dark page → **do** recreate
   from `standard.blank` + SetEx(1920,1080,`#0F172A`) + PageSave.
+- **If you see** `duplicate_io_address` / dangling findings from
+  `audit_project` → **do** fix the named tags/links and re-audit
+  before compiling; trace any tag with `find_tag_references` first.
+- **If you see** `import_project_archive` refusing a name → **do**
+  import under a brand-new Project name; existing Projects are never
+  overwritten by archive import.
 
 ## Anti-Pattern Table (Bad vs Good)
 
@@ -90,6 +114,8 @@ Create that page with `template_name: "standard.blank"` first (guide
 | BAD: raw OS font names on native buttons | `E2026` at compile | `PGBUTTON.FONT` logical name `SA_Button` from `fonts.DBF` |
 | BAD: dark page from `situational_awareness.blank@-HD1080` | 150px empty light SA band wastes the header | `standard.blank` + `#0F172A` SetEx; SA template only for `isa101_light` |
 | BAD: unnamed Cluster1 servers | Compile passes, Runtime servers never start | Name IO/Alarm/Trend/Report computers explicitly |
+| BAD: live `import_io_list` with no `dry_run` preview | Typoed rows land half-checked; conflicts discovered after writes | `import_io_list(dry_run: true)` first, then live import with an explicit `conflict_policy` |
+| BAD: `import_project_archive` over an existing Project name | Destructive overwrite of active engineering work | Brand-new Project name only; export clean `.ctz` first, fix audit findings before compile |
 
 See the golden layout in `examples/operator-hmi-v34/` for the target
 shape of a bootstrapped Project's startup page.

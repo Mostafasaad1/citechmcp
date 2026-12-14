@@ -972,7 +972,7 @@ namespace CitechMcp.Tests
         public void ProductionRegistryContainsAuditToolsWithExpectedSchema()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(63, registry.Definitions.Count);
+            Assert.Equal(64, registry.Definitions.Count);
 
             ToolDefinition find = Assert.Single(registry.Definitions,
                 d => string.Equals(d.Name, "find_tag_references", StringComparison.Ordinal));

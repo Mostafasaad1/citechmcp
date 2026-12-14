@@ -156,3 +156,44 @@ coding — never colour alone), flash = **unacknowledged**, steady =
 - [ ] ISA-18.2: priority colour + shape, flash = unacknowledged /
       steady = acknowledged, acknowledge action; Data Quality
       `#C084FC` + `"?"`/`"BAD"` on bad/stale comms.
+
+## 6. V4.0 Runtime Commissioning — live alarms, trends, FAT suites
+
+Commission against the running Runtime over CtAPI (no screenshots
+required to prove alarm/trend state):
+
+- **`runtime_list_alarms` (read-only, no startup flag):** list live
+  Alarms with `cluster` / `category` / `state` / `tag` / `name_pattern`
+  / `limit` filters plus `total` / `active` / `unacknowledged` /
+  `disabled` counts. Ack state never lives in the `STATE` text
+  (`ON`/`OFF`/`HIGH` severity words do not change on ack): decode
+  `STATENUMERIC` instead — disabled is the `0x200` bit, and the raw
+  `state_numeric` is always exposed alongside the derived flags.
+- **`runtime_alarm_action` (gated by `--allow-runtime-writes`):**
+  `ack` / `disable` / `enable` run the spike-locked Tag-form Cicode
+  only (`AlarmAckTag(tag, cluster)`, `AlarmDisableTag(...)`,
+  `AlarmEnableTag(...)`); the AN/list forms return `274` standalone
+  and are never sent. With the gate closed the call fails
+  `validation_failed` with `reason: "runtime_writes_disabled"` before
+  any Runtime contact. `ack_category` / `ack_all` enumerate and ack
+  per-tag. Success requires the Cicode result string `"0"`; readback
+  compares `STATENUMERIC` before/after.
+- **`runtime_query_trends` (read-only):** read archived Trend Tag
+  samples via the spike-locked **8-arg `TRNQUERY`** command (the
+  documented 10-arg form fails `274` on this build), sorted ascending
+  client-side, with `count` / `valid_count` / `min` / `max` / `avg` /
+  `changed` statistics over valid samples — prove historian logging
+  mathematically instead of eyeballing curves.
+- **`runtime_run_fat` (declarative FAT Suite):** one stateless call
+  runs ordered steps (`write_tag`, `wait`, `assert_tags`,
+  `assert_alarms`, `alarm_action`, `assert_trends`, `call_cicode`)
+  with bounded polling. A pre-flight Write Gate check refuses any
+  suite containing mutating steps before step 0 when
+  `--allow-runtime-writes` is off; pure read-only suites run freely.
+  With `auto_restore` (default) every modified tag is snapshotted
+  before its first write and restored in reverse order in `finally`,
+  even on assertion failure. Optional `save_report` writes JSON and/or
+  Markdown reports under the backup root `fat-reports` folder (or an
+  explicit `output_dir`) — never inside a registered Project directory,
+  so reporting works while Runtime Lockout is active. An assertion
+  failure still returns the full report payload with `passed: false`.
