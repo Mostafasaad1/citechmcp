@@ -373,11 +373,25 @@ namespace CitechMcp.Core.Audit
             }
 
             // Cicode: per file/symbol, first occurrence anchors the location.
+            // Ticket #75 live-hardening: dangling ERRORS are raised only
+            // for the OWN Project's Cicode files. Include-chain library
+            // Cicode (System/Include/SA_Include/...) references vendor
+            // constants defined outside .ci text (compiled headers), so
+            // scanning it produced 544 unactionable false positives on a
+            // clean real SA starter project (V4.0 live gate, run 1).
+            // Chain Cicode still contributes to find_tag_references and
+            // orphan detection via CollectReferences; DBF expression
+            // dangling checks above remain chain-wide (plain tag names,
+            // deterministically resolvable).
             Dictionary<string, AuditFinding> cicodeFindings =
                 new Dictionary<string, AuditFinding>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, int> cicodeCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (CicodeFileScan scan in snapshot.CicodeScans)
             {
+                if (!scan.Slot.IsOwn)
+                {
+                    continue;
+                }
                 foreach (CicodeIdentifierOccurrence occurrence in scan.Result.Occurrences)
                 {
                     if (!IsDanglingCandidate(snapshot, scan, occurrence))

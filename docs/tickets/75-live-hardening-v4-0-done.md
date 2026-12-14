@@ -1,0 +1,78 @@
+# 75: V4.0 live hardening & done gate (Runtime Commissioning, Static Audit & Portability)
+
+**GitHub:** [https://github.com/Mostafasaad1/citechmcp/issues/75](https://github.com/Mostafasaad1/citechmcp/issues/75)
+**Parent:** [CitechMcp V4.0 Specification — Runtime Commissioning, Static Cross-Reference Audit, PLC I/O Import & Project Portability](../specs/0008-citechmcp-v4-0-commissioning-audit-and-portability.md) (spec 0008), ADR-0024 (with Phase-0 Spike Addendum)
+**What to build:** Prove CitechMCP V4.0 end-to-end live through one opt-in `[LiveFact]` `Live_V40_CommissioningAuditAndPortabilityDoneGate` driving the real `CitechMcp.Server.exe` over stdio JSON-RPC (`--user-root <temp>` + `--allow-runtime-writes`): canonical I/O import (dry-run zero writes + live) → `find_tag_references` → `audit_project` (induced defect caught, then clean) → `.ctz` export → brand-new-only import round-trip → pack/compile (Studio-first lane) → `configure_computer_setup` (temp ini) → live Runtime commissioning (`runtime_list_alarms`, `runtime_alarm_action` ack/disable/enable, `runtime_query_trends`, declarative `runtime_run_fat` with auto-restore + out-of-Project reports) against an in-process Modbus TCP simulator on an ephemeral port (CDAB `Real_TempC` at 40011, `Int_Setpoint` INT at 40015, `Bool_PumpFault` coil 00001).
+**Blocked by:** #70 (static audit), #71 (I/O import), #72 (`.ctz` archives), #73 (live alarms/trends), #74 (FAT suite)
+**Status:** ready-for-agent
+
+- [x] Opt-in `[LiveFact]` `Live_V40_CommissioningAuditAndPortabilityDoneGate` passes live — **PASSED 2026-12-14, TRX `v40-live.trx`, Duration 3:08.115** (`CITECHMCP_RUN_LIVE_TESTS=1`; evidence below). Default offline run now skips **13** live tests (12 pre-existing + the new V4.0 gate).
+- [x] Protocol gate: `tools/list` == **64**; all 9 new V4.0 tool names present (`runtime_list_alarms`, `runtime_alarm_action`, `runtime_query_trends`, `runtime_run_fat`, `find_tag_references`, `audit_project`, `import_io_list`, `export_project_archive`, `import_project_archive`)
+- [x] `import_io_list(dry_run: true)`: rows=3, tags_to_create=3, alarms_to_create=2, trends_to_create=1 with VARIABLE/DIGALM/ANAALM/TREND DBF SHA-256 **unchanged** (zero writes); live import: tags_created=3, alarms_created=2, trends_created=1, `backup_id` returned
+- [x] `find_tag_references`: `Real_TempC` total=4 (variable_tags=1, analog_alarms=1, trends=1, cicode_files=1); `Bool_PumpFault` total=3 (variable_tags=1, digital_alarms=1, cicode_files=1) — DBF + `.ci` references both traced
+- [x] `audit_project`: clean project reports `errors=0, clean=true` (544-finding defect found & fixed, see Hardening fixes); induced duplicate `(Cluster1|CommPLC|00001)` caught as `duplicate_io_address` error, tag deleted, final audit clean again
+- [x] `.ctz` portability: export file_count=285, excluded_count=47, SHA-256 verified against disk; import into brand-new `CommDemoV40Clone` registered in temp `MASTER.DBF` with zero `.NDX` files; clone re-export clean; second import into same name refused with `duplicate`
+- [x] `pack_project` (removed_records=1) → `compile_project`: `success=true`, 0 diagnostics (stale-RCW attempt 1 → attempt 2 pass, proven retry lane); `configure_computer_setup` dry-run byte-identical then live on the **temp** ini (`startup_page_from_param='Main'`)
+- [x] Live alarms: both `Alm_PumpFault` (ON, sn=417) and `Alm_TempHigh` (HIGH HIGH, sn=430, value 95.0) active with `counts.active=2`, category 60 / Cluster1 asserted; ack moved sn 417→177; disable set the `0x200` bit (sn=737), enable cleared it (sn=209)
+- [x] `runtime_query_trends`: valid_count=27, changed=true, min=0 (startup sample), max=95, avg=79.03, 26 valid samples inside the simulated 60..95 band, timestamps ascending
+- [x] `runtime_run_fat`: 5/5 steps passed (write 77 → assert 77 → assert alarms → ack `Alm_TempHigh` → assert trends ≥2); `restored_tags` shows `Int_Setpoint` original='33' `restored_ok=true` and immediate `runtime_read_tags` confirms 33 again; both report files exist outside the Project dir (`%LOCALAPPDATA%\CitechMcp\backups\fat-reports\CommDemoV40\20261214-093049-060_V40Commissioning.{json,md}`, JSON parses with passed=true)
+- [x] Machine left clean: zero Citect processes, pump simulator PID 9904 on `:1504` untouched, real-file hashes byte-identical before/after
+- [x] Full offline suite passes (`dotnet build`/`dotnet test` x86, **1895 passed, 13 skipped, 0 failed, 1908 total**), 0 warnings / 0 errors
+
+## Close-out evidence (2026-12-14, this machine)
+
+Gate lane: disposable temp root (`%TEMP%\CitechMcpLive17-<guid>\Data\User` + sibling `Data\Config\citect.ini`, `RegistryVariant.DesignDemoV32` under the `CommDemoV40` name) + in-process C# Modbus simulator on an OS-ephemeral loopback port (57153–57441 across runs; never `:1504`, never the Hyper-V excluded range). Real `MASTER.DBF` SHA-256 before/after: `3C8074F872456FA1B8833DF04339D2A2C51B55A964234F82E179300633F90860` (identical); real `citect.ini`: `00C0143B8D98CDF8B3DD2BAA66DF543C03B7884BEF9DAEC55D8AA0500CEE606D` (identical; differs from the #67-era value because of the foreign `OperatorHmiV34` Studio session disclosed in the ADR-0024 spike addendum — the gate itself edits neither file). Pump simulator PID 9904 (`python`, since 2026-12-12) untouched. Final: zero Citect processes (`CitectIDE`/`CtDraw32`/`CtCmp32`/`Citect32`/`RuntimeManager`/`SE.Scada.RuntimeManager.BackEndHost`).
+
+New test added to `tests/CitechMcp.Tests/LiveCitectTests.cs`: `Live_V40_CommissioningAuditAndPortabilityDoneGate`, reusing the V3.1/V3.4 isolated lanes (temp `--user-root` stdio client — extended with an `--allow-runtime-writes` overload — temp ini redirection, Studio-first pack/compile split, keyless licence modal OK-click only on owned Runtime PIDs, tracked `runtime_stop` + teardown backstop) and extending `V31ModbusSimulator` backward-compatibly with the V4.0 commissioning state (`SetV40State(pumpFault, tempC, setpoint)`, `StartV40TempOscillation` sine 60..95 °C, CDAB float regs 10-11 = 40011, INT write handling at reg 14 = 40015 for FC06/FC16).
+
+### Phase 1 — offline import, audit & portability — PROVED LIVE
+
+- `V40 tools/list count=64 (expected exactly 64).` + all 9 new V4.0 names asserted present.
+- Dry-run: `rows_parsed=3 tags_to_create=3 alarms_to_create=2 trends_to_create=1` with all four DBF hashes unchanged; live: `tags_created=3 alarms_created=2 trends_created=1 backup_id='2675887fba4c4d6786cbcd4d7ce7affe'` (run 2 ids).
+- `find_tag_references[Real_TempC]: total=4 by_category={"variable_tags":1,"digital_alarms":0,"analog_alarms":1,"advanced_alarms":0,"trends":1,"equipment":0,"cicode_files":1,"graphics_pages":0}`; `[Bool_PumpFault]: total=3` (digital_alarms=1, cicode_files=1).
+- Audit clean: `summary={"errors":0,"warnings":0,"info":1,"total":1,"clean":true}` (the 1 info = orphan `Int_Setpoint`, referenced only at Runtime by the FAT suite). Induced duplicate: `summary={"errors":1,...}` with finding `rule_id=duplicate_io_address symbol=Cluster1|CommPLC|00001`; after `delete_variable_tags` the final audit is clean again. (The harness also carries a dangling-Cicode fallback lane if the tag upsert ever refuses duplicates; lane A fired live.)
+- Export: `file_count=285 excluded_count=47 size_bytes=3913229 sha256='abaa93aa…'` (returned hash equals on-disk SHA-256, case-insensitive). Import clone: `file_count=285 stale_indexes_removed=0 backup_id='MASTER.DBF.20261214-112836792.e28b3a9e'`; zero `.NDX` in the clone dir; clone registered in temp `MASTER.DBF`; clone re-export `file_count=285`; duplicate re-import refused verbatim with `duplicate`.
+
+### Phase 2 — pack/compile/configure & live commissioning — PROVED LIVE
+
+- Page lane: SA template `blank@-HD1080` page `Main` created in the paired Studio-first session, startup params (`[Page]Startup` + `[MultiMonitors]StartupPageScreen1`) written offline after session close. Pack: `removed_records=1` (the deleted duplicate tag). Compile: attempt 1 stale-RCW `0x800706BA` (documented bridge re-bind), attempt 2 `success=True, diagnostics=0`.
+- Configure: dry-run left temp ini bytes unchanged; live `startup_page_from_param='Main'` (stale `OldStalePage` seed was already converged away by the Studio session this run — `stale seed present before=False`, logged honestly rather than asserted).
+- Runtime start: the documented licence-modal lane — `runtime_start` surfaces the 15 s ctOpen timeout behind the keyless modal, the harness clicks OK **only on owned PIDs** (`No protection key found / Press OK to run in Demo Mode?`), then tags serve: `Bool_PumpFault=0 Real_TempC=63.3→82.1→94.6 Int_Setpoint=33` (sine).
+- Alarms tripped at `Bool_PumpFault=1, Real_TempC=95`: `counts={"total":2,"returned":2,"active":2,"unacknowledged":2,"disabled":0}`; pump row `state=ON category=60 cluster=Cluster1 sn=417`; temp row `state=HIGH HIGH value=" 95.0" high="80" highhigh="90" sn=430`.
+- Ack: `AlarmAckTag("Alm_PumpFault", "Cluster1")` success; sn **417 → 177** (immediate in the passing run; one earlier run read 417→417 immediately and converged — the gate now polls the transition, see Limitations). Disable → sn **737** (`0x200` set, polled); enable → sn **209** (`0x200` cleared, polled).
+- Trends: after a 10 s sine phase + freeze at 95, `runtime_query_trends(Tr_TempC, 60s, 2s)`: `valid_count=27 count=27 min=0 max=95 avg=79.03 in_band_60_95=26 samples_sorted_ascending=true`. First sample `{"timestamp":"2026-12-14T09:25:34Z","value":0,"valid":true,"quality":514,...}` is the Runtime-startup zero; last is the frozen 95.
+- FAT: `passed=True total=5 passed_steps=5 failed_steps=0`; steps write/assert `Int_Setpoint=77`, assert active alarms containing `Alm_PumpFault`, ack `Alm_TempHigh`, assert trends ≥2 valid. Restore: `original='33' restored_ok=true`, immediate readback `Int_Setpoint=33`. Reports (outside Project): `%LOCALAPPDATA%\CitechMcp\backups\fat-reports\CommDemoV40\20261214-093049-060_V40Commissioning.json` + `.md` (JSON parses, `passed=true`; MD names the suite). `runtime_stop ok=True`; teardown killed one lingering owned `SE.Scada.RuntimeManager.BackEndHost` PID via the fixture backstop; simulator served 250 Modbus requests in the passing run.
+
+### Hardening fix found & fixed by this gate — `audit_project` false positives on real Cicode (#70 defect)
+
+Run 1 failed at the first clean audit: **544 `dangling_tag_reference` errors** on a freshly imported SA starter project. Root causes, all in `CicodeReferenceScanner`/`ProjectAuditService` (production code from #70, only ever exercised offline against synthetic Cicode):
+
+1. **Missing Cicode keywords** — real SA/Include Cicode uses `MODULE`/`PRIVATE`/`PUBLIC` scope words, `SELECT CASE … CASE IS <cond>` selection syntax, and bare `BITAND`/`BITOR`/`BITXOR`. Added to the keyword set.
+2. **Hex literals lexed as identifiers** — `0xFF` tokenized as symbol `0` + identifier `xFF` (~70 distinct false symbols). The lexer now consumes digit-led numeric literals (hex/float/exponent) as single non-identifier tokens.
+3. **`INT CONSTANT name` declarations missed** — the declarator walk treated `CONSTANT` itself as the declared name. It now skips the qualifier, and bare `CONSTANT name = …;` declarations are captured.
+4. **Vendor library Cicode flagged as errors** — SA/System/Include `.ci` files reference constants defined outside `.ci` text (compiled headers; e.g. `CTRL_ITEM_STATE_*`, `TRACE_*`, `INDEX_Page_*`), producing 544 unactionable findings that masked the 3 genuine own-project keyword findings. Dangling **Cicode** errors are now scoped to the **own Project's** files (own slot); chain Cicode still feeds `find_tag_references` and orphan detection, and DBF-expression dangling checks remain chain-wide (plain tag names, deterministically resolvable).
+
+Regression proof: two new offline tests in `ProjectAuditTests` (`AuditCicodeKeywordsHexLiteralsAndConstantDeclarationsAreNotDangling`, `AuditCicodeDanglingInIncludeChainIsNotReportedButOwnIs`) — a genuine unknown (`TotallyMissingTag123`) and own-slot dangling (`Unknown_Tag_Ref`) still flag; keywords/hex/constants and chain-only missing tags do not. Existing audit tests unchanged and green.
+
+### Harness iterations (defects found and fixed in-run; test-side only)
+
+1. Run 1: the 544-finding audit defect above (production fix #4 items 1–4).
+2. Run 2: export SHA-256 case — tool returns lowercase hex, `FileSha256` uppercase; assert is now case-insensitive.
+3. Run 3: trend-min assert too strict — the 60 s archive window includes the Runtime-startup **0** sample (`min=0`), so the gate now proves sine variation via `changed=true` + ≥2 valid in-band (60..95) samples + max=95.
+4. Run 4: ack readback lag — immediate post-ack readback showed 417→417 once (417→177 in other runs); the gate now polls up to 60 s for the transition (see Limitations).
+5. Run 5: trend timestamp parse — client-side `JObject.Parse` converts ISO strings to Newtonsoft **Date** tokens, so `V31Str` renders them quoted; the gate strips the render quotes before parsing (test-side artifact, not a product issue).
+
+### Offline closure
+
+- `dotnet build CitechMcp.sln -p:Platform=x86`: **0 warnings / 0 errors**.
+- `dotnet test CitechMcp.sln -p:Platform=x86 --no-build` (live env unset): **Passed: 1895, Skipped: 13 (live gates incl. the new V4.0 gate), Failed: 0, Total: 1908** (includes the 2 new audit regression tests).
+- Live TRX: `v40-live.trx` — **Passed: 1, Duration: 3:08.115** (final run; runs 1–5 are the harness/production iterations above). TRX kept outside the commit (in `TestResults`, gitignored).
+- Changed files: `tests/CitechMcp.Tests/LiveCitectTests.cs` (V4.0 gate + simulator V40 state + `--allow-runtime-writes` stdio start), `src/CitechMcp.Core/Audit/CicodeReferenceScanner.cs` + `ProjectAuditService.cs` (hardening fixes 1–4), `tests/CitechMcp.Tests/ProjectAuditTests.cs` (2 regression tests).
+
+### Remaining limitations (honest)
+
+- **Ack readback is asynchronous**: `runtime_alarm_action` returns a single immediate readback; the Alarm table row can lag the `AlarmAckTag` success by seconds (observed 417→417 immediate once, converging to 177). The gate polls for the transition. A bounded poll inside the #73 readback would make the tool's `state_numeric_after`/`acknowledged` fields converge more often — deferred production follow-up (also note the spike-derived `acknowledged` decode `((n & 0x30) == 0x10)` reported `false` for this alarm's 417→177 pair even though the transition proved the ack; raw `state_numeric` remains exposed for caller re-decode, per ADR-0024).
+- **Chain-library Cicode dangling is no longer error-reported** (own-slot scoping above): a genuine dangling tag reference inside a *vendor* include `.ci` file will not surface as an audit error. It still appears in `find_tag_references` tracing and orphan analysis. DBF-side dangling (alarms/trends, any slot) is unaffected.
+- **Trend startup zero**: the first archived sample in a fresh Runtime is the tag's init value (0.0 here, quality 514 = valid-interpolated) — consumers proofing historian data should expect a leading zero in the first trend period.
+- **Keyless Runtime start** still uses the bounded spawn + owned-modal-dismissal + tracked `runtime_stop` lane (unchanged from #41/#48/#55/#61/#67 verdicts); `runtime_start` itself reports the ctOpen timeout behind the modal, and the gate proceeds on tag-serving evidence.
+- **FAT report default root** landed in the real `%LOCALAPPDATA%\CitechMcp\backups\fat-reports\` (outside the temp fixture root because the stdio server process resolves its backup root from the user profile, not the fixture AppData override) — by design outside the Project dir; the gate asserts location/parsing only, and the files are left as commissioning artifacts.

@@ -95,6 +95,11 @@ namespace CitechMcp.Core.Audit
             "WHILE", "DO", "FOR", "TO", "STEP", "NEXT", "RETURN", "BREAK",
             "CONTINUE", "GOTO", "AND", "OR", "NOT", "XOR", "MOD",
             "TRUE", "FALSE", "INCLUDE", "LOCAL", "GLOBAL", "CONSTANT",
+            // Ticket #75 live-hardening (V4.0 done gate, real SA/Include
+            // Cicode): module scope modifiers, SELECT CASE syntax
+            // (SELECT CASE .. CASE IS <cond>) and bitwise operators.
+            "MODULE", "PRIVATE", "PUBLIC", "SELECT", "CASE", "IS",
+            "BITAND", "BITOR", "BITXOR",
             // Alarm / trend / page built-ins named in the issue.
             "SLEEP", "PROMPT", "PAGEDISPLAY", "ALARMACK", "ALARMDISABLE",
             "ALARMENABLE", "TRNGETTABLE", "TAGREAD", "TAGWRITE",
@@ -276,6 +281,23 @@ namespace CitechMcp.Core.Audit
                     continue;
                 }
 
+                if (string.Equals(token.Text, "CONSTANT", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Ticket #75: bare CONSTANT declarations
+                    // (`CONSTANT kMaxRetries = 3;`). When a type keyword
+                    // follows, the typed-declarator branch below owns the
+                    // declaration (and skips this CONSTANT token).
+                    string constantName = NextIdentifierText(tokens, i + 1);
+                    if (constantName != null && !IsTypeKeyword(constantName))
+                    {
+                        AddDeclared(result.DeclaredVariables, constantName);
+                        result.DeclaredNames.Add(constantName);
+                        result.DeclaredNames.Add(LastSegment(constantName));
+                    }
+
+                    continue;
+                }
+
                 if (IsTypeKeyword(token.Text))
                 {
                     ExtractTypedDeclarators(tokens, i, result);
@@ -296,6 +318,16 @@ namespace CitechMcp.Core.Audit
         private static void ExtractTypedDeclarators(List<Token> tokens, int typeIndex, CicodeScanResult result)
         {
             int j = typeIndex + 1;
+            // Ticket #75: `INT CONSTANT kMaxLive = 10;` — the CONSTANT
+            // qualifier sits between the type and the declarator name and
+            // must be skipped, or only "CONSTANT" gets declared and the
+            // real constant name false-flags as a dangling tag reference.
+            if (j < tokens.Count && tokens[j].Kind == TokenKind.Identifier
+                && string.Equals(tokens[j].Text, "CONSTANT", StringComparison.OrdinalIgnoreCase))
+            {
+                j++;
+            }
+
             // A type keyword immediately followed by FUNCTION declares a
             // function through the FUNCTION branch; still walk declarators.
             while (j < tokens.Count)
@@ -560,6 +592,48 @@ namespace CitechMcp.Core.Audit
                         Text = text.Substring(start, i - start),
                         Line = startLine,
                         Column = startColumn
+                    });
+                    continue;
+                }
+
+                // Ticket #75: numeric literals are single non-identifier
+                // tokens (0xFF hex, 1.5 floats, 1e5 exponents). Without
+                // this, `0xFF` lexes as symbol '0' + identifier 'xFF'
+                // and every hex literal in real SA/Include Cicode
+                // false-flagged as a dangling tag reference (live V4.0
+                // gate: ~70 x-prefixed symbols). A '.' joins the number
+                // only when a digit follows (1.5), never a.b member text.
+                if (c >= '0' && c <= '9')
+                {
+                    int numberStart = i;
+                    int numberLine = line;
+                    int numberColumn = column;
+                    while (i < length)
+                    {
+                        char n = text[i];
+                        if (IsIdentifierPart(n))
+                        {
+                            i++;
+                            column++;
+                            continue;
+                        }
+
+                        if (n == '.' && i + 1 < length && text[i + 1] >= '0' && text[i + 1] <= '9')
+                        {
+                            i++;
+                            column++;
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    tokens.Add(new Token
+                    {
+                        Kind = TokenKind.Symbol,
+                        Text = text.Substring(numberStart, i - numberStart),
+                        Line = numberLine,
+                        Column = numberColumn
                     });
                     continue;
                 }

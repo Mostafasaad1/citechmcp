@@ -810,6 +810,72 @@ namespace CitechMcp.Tests
             Assert.DoesNotContain("IncTag", symbols);
         }
 
+        // Ticket #75 live-hardening regression (V4.0 live gate run 1):
+        // real SA/Include Cicode uses MODULE/PRIVATE/PUBLIC scope words,
+        // SELECT CASE .. CASE IS syntax, bare BITAND, hex literals
+        // (0xFF) and INT CONSTANT declarations. The scanner lexed
+        // 0xFF as identifier 'xFF', lacked those keywords, and treated
+        // CONSTANT as the declarator name — 544 false dangling errors
+        // on a clean real SA starter project. Own-project Cicode with
+        // those forms must not flag, while a genuine unknown still does.
+        [Fact]
+        public void AuditCicodeKeywordsHexLiteralsAndConstantDeclarationsAreNotDangling()
+        {
+            File.WriteAllText(Path.Combine(ProjectDir(MainProject), "keywords.ci"),
+                "MODULE INT g_nLiveCount = 0;\n"
+                + "PUBLIC INT CONSTANT kMaxLive = 10;\n"
+                + "CONSTANT kPlainConst = 3;\n"
+                + "PRIVATE STRING sLiveName = \"live\";\n"
+                + "INT FUNCTION LiveCheck()\n"
+                + "    INT nResult;\n"
+                + "    nResult = Pump01_Run BITAND 0xFF;\n"
+                + "    nResult = nResult + kMaxLive + kPlainConst + 0x0001 + g_nLiveCount;\n"
+                + "    SELECT CASE nResult\n"
+                + "    CASE IS > 0\n"
+                + "        nResult = 1;\n"
+                + "    END\n"
+                + "    nResult = TotallyMissingTag123;\n"
+                + "    RETURN nResult;\n"
+                + "END\n",
+                Encoding.UTF8);
+
+            Dictionary<string, object> data = Audit(Args("project_name", MainProject));
+            HashSet<string> symbols = SymbolsOf(FindingsByRule(data, "dangling_tag_reference"));
+            foreach (string notDangling in new[]
+            {
+                "MODULE", "PRIVATE", "PUBLIC", "SELECT", "CASE", "IS", "BITAND",
+                "xFF", "x0001", "kMaxLive", "kPlainConst", "g_nLiveCount", "sLiveName"
+            })
+            {
+                Assert.DoesNotContain(notDangling, symbols);
+            }
+
+            Assert.Contains("TotallyMissingTag123", symbols);
+        }
+
+        // Ticket #75 live-hardening regression: dangling Cicode ERRORS
+        // are scoped to the OWN Project. Include-chain library Cicode
+        // references vendor constants defined outside .ci text
+        // (compiled headers), which produced 544 unactionable false
+        // positives on a real SA starter chain. A missing tag in chain
+        // Cicode must not flag; the same defect in own Cicode must.
+        [Fact]
+        public void AuditCicodeDanglingInIncludeChainIsNotReportedButOwnIs()
+        {
+            File.WriteAllText(Path.Combine(ProjectDir(IncludeProject), "chainbad.ci"),
+                "INT FUNCTION ChainBad()\n"
+                + "    INT nResult;\n"
+                + "    nResult = ChainOnlyMissingTag;\n"
+                + "    RETURN nResult;\n"
+                + "END\n",
+                Encoding.UTF8);
+
+            Dictionary<string, object> data = Audit(Args("project_name", MainProject));
+            HashSet<string> symbols = SymbolsOf(FindingsByRule(data, "dangling_tag_reference"));
+            Assert.DoesNotContain("ChainOnlyMissingTag", symbols);
+            Assert.Contains("Unknown_Tag_Ref", symbols);
+        }
+
         [Fact]
         public void AuditReportsOrphanVariableTags()
         {

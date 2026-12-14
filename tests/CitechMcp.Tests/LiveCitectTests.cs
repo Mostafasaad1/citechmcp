@@ -8696,6 +8696,1138 @@ namespace CitechMcp.Tests
             _output.WriteLine("V34 gate complete: 55 tools + 7 resources + 5 prompts, standard.blank pages, zero-defect LayoutDiagnostics v2, 0-error compile, live two-state Runtime pointer/trend/banner/tank proof — all proved.");
         }
 
+        // ------------------------------------------------------------------
+        // Ticket #75 (V4.0 Live Hardening & Commissioning Done Gate):
+        // Live_V40_CommissioningAuditAndPortabilityDoneGate drives the
+        // REAL CitechMcp.Server.exe over stdio JSON-RPC with
+        // --user-root <temp> + --allow-runtime-writes. Phase 1 proves
+        // offline canonical I/O import (dry-run zero writes + live),
+        // find_tag_references, audit_project (induced defect caught,
+        // then clean) and .ctz export/import portability; Phase 2
+        // packs/compiles (Studio-first lane), configures Computer
+        // Setup against the temp ini and commissions the live Runtime:
+        // alarms list/ack/disable/enable, trend query over archived
+        // samples, and a declarative FAT suite with auto-restore +
+        // out-of-Project JSON/Markdown reports. Simulator: CDAB
+        // Real_TempC at 40011, INT Int_Setpoint at 40015, Bool coil
+        // 00001 (see V40 state on V31ModbusSimulator).
+        // ------------------------------------------------------------------
+
+        private const string V40Project = "CommDemoV40";
+        private const string V40CloneProject = "CommDemoV40Clone";
+        private const string V40Page = "Main";
+        private const string V40Cluster = "Cluster1";
+        private const string V40Computer = "CommServer";
+        private const string V40Board = "CommBoard";
+        private const string V40PortName = "CommPort";
+        private const string V40IoDevice = "CommPLC";
+        private const string V40BoolTag = "Bool_PumpFault";
+        private const string V40RealTag = "Real_TempC";
+        private const string V40IntTag = "Int_Setpoint";
+        private const string V40DigAlm = "Alm_PumpFault";
+        private const string V40AnaAlm = "Alm_TempHigh";
+        private const string V40Trend = "Tr_TempC";
+        private const int V40OriginalSetpoint = 33;
+
+        private JObject V40Call(LiveStdioClient client, string tool, Dictionary<string, object> args, string step)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool(tool, args, out image);
+            _output.WriteLine(
+                "V40 " + step + " (" + tool + "): ok=" + V31IsOk(envelope)
+                + (V31IsOk(envelope) ? string.Empty : " verbatim=" + V31ErrText(envelope))
+                + (image != null ? ", image_bytes=" + image.Length : string.Empty) + ".");
+            return envelope;
+        }
+
+        private JObject V40RequireData(JObject envelope, string step)
+        {
+            Assert.True(V31IsOk(envelope), "V40 step '" + step + "' FAILED verbatim: " + V31ErrText(envelope) + ".");
+            JObject data = envelope["data"] as JObject;
+            Assert.NotNull(data);
+            return data;
+        }
+
+        private Dictionary<string, string> V40TryReadTags(LiveStdioClient client)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool("runtime_read_tags", Args(
+                "project_name", V40Project,
+                "tag_names", new List<object> { V40BoolTag, V40RealTag, V40IntTag }), out image);
+            if (!V31IsOk(envelope)) return null;
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            JArray tags = V31Arr(V31Obj(envelope, "data"), "tags");
+            if (tags == null) return values;
+            foreach (JToken token in tags)
+            {
+                var entry = token as JObject;
+                if (entry == null || !V31Bool(entry, "ok")) continue;
+                string name = V31Str(entry, "name");
+                JToken valueToken = entry["value"];
+                string value = valueToken == null || valueToken.Type == JTokenType.Null
+                    ? null
+                    : valueToken.Type == JTokenType.String ? (string)valueToken : valueToken.ToString(Formatting.None);
+                if (name != null) values[name] = value;
+            }
+
+            return values;
+        }
+
+        private static string V40TagDesc(Dictionary<string, string> values)
+        {
+            if (values == null) return "(read_tags not ok yet)";
+            Func<string, string> get = tag => values.ContainsKey(tag) ? values[tag] : "(absent)";
+            return V40BoolTag + "=" + get(V40BoolTag) + " " + V40RealTag + "=" + get(V40RealTag)
+                + " " + V40IntTag + "=" + get(V40IntTag);
+        }
+
+        private static bool V40TagNear(Dictionary<string, string> values, string tag, double expected, double tolerance)
+        {
+            if (values == null || !values.ContainsKey(tag) || values[tag] == null) return false;
+            double actual;
+            return double.TryParse(values[tag].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out actual)
+                && Math.Abs(actual - expected) <= tolerance;
+        }
+
+        private static JObject V40FindAlarmRow(JArray alarms, string tag)
+        {
+            if (alarms == null) return null;
+            foreach (JToken token in alarms)
+            {
+                var row = token as JObject;
+                if (row != null && string.Equals(V31Str(row, "tag"), tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    return row;
+                }
+            }
+
+            return null;
+        }
+
+        private string V40ProjectFileHash(string stem)
+        {
+            string file = Directory.GetFiles(_fixture.ProjectDirectoryPath)
+                .FirstOrDefault(f => string.Equals(
+                    Path.GetFileNameWithoutExtension(f), stem, StringComparison.OrdinalIgnoreCase));
+            Assert.True(file != null, "Project table file '" + stem + ".DBF' must exist in " + _fixture.ProjectDirectoryPath + ".");
+            return FileSha256(file);
+        }
+
+        [LiveFact]
+        public void Live_V40_CommissioningAuditAndPortabilityDoneGate()
+        {
+            LiveGuard.EnsureLive();
+
+            var hostProbe = new CitectHostEnvironment();
+            string realUserRoot = hostProbe.ResolveUserRootPath().Path;
+            string realDataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            string realMasterPath = Path.Combine(realUserRoot, "MASTER.DBF");
+            string realIniPath = Path.Combine(realDataRoot, "Config", "citect.ini");
+            string masterHashBefore = FileSha256(realMasterPath);
+            string iniHashBefore = FileSha256(realIniPath);
+            _output.WriteLine("V40 real MASTER.DBF sha256(before)=" + masterHashBefore + " (" + realMasterPath + ").");
+            _output.WriteLine("V40 real citect.ini sha256(before)=" + iniHashBefore + " (" + realIniPath + ").");
+
+            List<string> citectBefore = V32SnapshotCitectPids();
+            _output.WriteLine("V40 Citect processes before: [" + string.Join(", ", citectBefore.ToArray()) + "].");
+            Assert.Empty(citectBefore);
+            int pumpSimPid = 9904;
+            string pumpSimNameBefore = null;
+            DateTime pumpSimStartBefore = DateTime.MinValue;
+            try
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    pumpSimNameBefore = pumpSim.ProcessName;
+                    pumpSimStartBefore = pumpSim.StartTime;
+                }
+
+                _output.WriteLine(
+                    "V40 pump simulator before: pid=9904 name=" + pumpSimNameBefore
+                    + " start=" + pumpSimStartBefore.ToString("o") + " (must remain untouched).");
+            }
+            catch (Exception ex)
+            {
+                _output.WriteLine("V40 pump simulator pid 9904 not present before: " + ex.GetType().Name + ": " + ex.Message);
+            }
+
+            using (var sim = new V31ModbusSimulator(false, 0, 0))
+            {
+                sim.SetV40State(false, 65.0, V40OriginalSetpoint);
+                _output.WriteLine("V40 Modbus simulator listening 127.0.0.1:" + sim.Port + " (ephemeral).");
+                Assert.True(sim.Port != 1504, "Ephemeral simulator port must never be the user's :1504 simulator.");
+                Assert.False(sim.Port >= 55123 && sim.Port <= 55222,
+                    "Ephemeral simulator port " + sim.Port + " falls in the Hyper-V excluded range 55123-55222 (ADR-0022 spike).");
+                _fixture = new LiveFixture(_output, RegistryVariant.DesignDemoV32, V40Project);
+                _fixture.V3StarterStyle = "situational_awareness";
+
+                using (var client = LiveStdioClient.StartIsolated(_fixture.UserRootPath, true))
+                {
+                    client.CallTimeoutMs = 600000;
+                    _output.WriteLine(
+                        "V40 stdio server started isolated: --user-root " + _fixture.UserRootPath
+                        + " --allow-runtime-writes (initialize handshake OK in StartIsolated).");
+
+                    // ---------- Protocol gate: exactly 64 tools ----------
+                    JArray tools = client.ListTools();
+                    var toolNames = new List<string>();
+                    foreach (JToken token in tools)
+                    {
+                        var t = token as JObject;
+                        if (t != null && t["name"] != null) toolNames.Add((string)t["name"]);
+                    }
+
+                    _output.WriteLine("V40 tools/list count=" + tools.Count + " (expected exactly 64).");
+                    Assert.Equal(64, tools.Count);
+                    foreach (string expected in new[]
+                    {
+                        "runtime_list_alarms", "runtime_alarm_action", "runtime_query_trends",
+                        "runtime_run_fat", "find_tag_references", "audit_project",
+                        "import_io_list", "export_project_archive", "import_project_archive"
+                    })
+                    {
+                        Assert.Contains(expected, toolNames);
+                    }
+
+                    _output.WriteLine("V40 all 9 new V4.0 tools present in tools/list.");
+
+                    // ---------- Phase 1: project + topology + PLC ----------
+                    JObject createData = V40RequireData(V40Call(client, "create_project", Args(
+                        "project_name", V40Project, "starter_style", "situational_awareness"), "create_project(SA)"), "create_project(SA)");
+                    Assert.Equal(_fixture.ProjectDirectoryPath, V31Str(createData, "directory"));
+                    _output.WriteLine("V40 create_project: directory='" + V31Str(createData, "directory") + "'.");
+
+                    V40RequireData(V40Call(client, "provision_standalone_topology", Args(
+                        "project_name", V40Project, "cluster_name", V40Cluster,
+                        "computer_name", V40Computer, "dns_name", "localhost"), "provision_standalone_topology"),
+                        "provision_standalone_topology");
+
+                    V40RequireData(V40Call(client, "provision_io_device", Args(
+                        "project_name", V40Project, "preset", "modbus_tcp",
+                        "io_device_name", V40IoDevice, "computer_name", V40Computer,
+                        "board_name", V40Board, "port_name", V40PortName,
+                        "port_overrides", Args("OPTIONS", "-I127.0.0.1 -P" + sim.Port + " -T"),
+                        "unit_overrides", Args("ADDR", "1")), "provision_io_device(modbus_tcp)"),
+                        "provision_io_device(modbus_tcp)");
+                    _output.WriteLine("V40 provision_io_device: MODNET/TCPIP -> 127.0.0.1:" + sim.Port + " unit 1 OK.");
+
+                    V40RequireData(V40Call(client, "upsert_alarm_categories", Args(
+                        "project_name", V40Project,
+                        "categories", new List<object> { Args("name", "60", "comment", "V40 gate process alarms") }),
+                        "upsert_alarm_categories"), "upsert_alarm_categories");
+
+                    // ---------- Canonical I/O import: dry-run, then live ----------
+                    var ioRows = new List<object>
+                    {
+                        Args("name", V40BoolTag, "type", "DIGITAL", "unit", V40IoDevice,
+                            "addr", "00001", "cluster", V40Cluster,
+                            "comment", "V40 gate pump fault coil 00001",
+                            "alarm", Args("kind", "digital", "name", V40DigAlm,
+                                "desc", "Pump fault", "category", "60")),
+                        Args("name", V40RealTag, "type", "REAL", "unit", V40IoDevice,
+                            "addr", "40011", "cluster", V40Cluster,
+                            "eng_units", "degC", "raw_zero", "0", "raw_full", "100",
+                            "eng_zero", "0", "eng_full", "100", "format", "###.#",
+                            "comment", "V40 gate temperature CDAB float 40011",
+                            "alarm", Args("kind", "analog", "name", V40AnaAlm,
+                                "desc", "Temperature high", "category", "60",
+                                "high", "80", "high_high", "90", "deadband", "0.5"),
+                            "trend", Args("enabled", true, "name", V40Trend,
+                                "sample_period", "00:00:02", "history_period", "24:00:00",
+                                "type", "TRN_PERIODIC")),
+                        Args("name", V40IntTag, "type", "INT", "unit", V40IoDevice,
+                            "addr", "40015", "cluster", V40Cluster,
+                            "eng_units", "rpm", "raw_zero", "0", "raw_full", "100",
+                            "eng_zero", "0", "eng_full", "100", "format", "####",
+                            "comment", "V40 gate setpoint register 40015")
+                    };
+
+                    string[] ioStems = { "VARIABLE", "DIGALM", "ANAALM", "TREND" };
+                    var hashesBeforeDry = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string stem in ioStems) hashesBeforeDry[stem] = V40ProjectFileHash(stem);
+
+                    JObject dryData = V40RequireData(V40Call(client, "import_io_list", Args(
+                        "project_name", V40Project, "rows", ioRows, "dry_run", true),
+                        "import_io_list(dry_run:true)"), "import_io_list(dry_run:true)");
+                    _output.WriteLine(
+                        "V40 import dry-run: rows_parsed=" + V31Int(dryData, "rows_parsed")
+                        + " tags_to_create=" + V31Int(dryData, "tags_to_create")
+                        + " alarms_to_create=" + V31Int(dryData, "alarms_to_create")
+                        + " trends_to_create=" + V31Int(dryData, "trends_to_create") + ".");
+                    Assert.True(V31Bool(dryData, "dry_run"), "dry-run response must carry dry_run=true.");
+                    Assert.Equal(3, V31Int(dryData, "rows_parsed"));
+                    Assert.Equal(3, V31Int(dryData, "tags_to_create"));
+                    Assert.Equal(2, V31Int(dryData, "alarms_to_create"));
+                    Assert.Equal(1, V31Int(dryData, "trends_to_create"));
+                    foreach (string stem in ioStems)
+                    {
+                        Assert.Equal(hashesBeforeDry[stem], V40ProjectFileHash(stem));
+                    }
+
+                    _output.WriteLine("V40 import dry-run: VARIABLE/DIGALM/ANAALM/TREND DBF hashes UNCHANGED (zero writes).");
+
+                    JObject importData = V40RequireData(V40Call(client, "import_io_list", Args(
+                        "project_name", V40Project, "rows", ioRows),
+                        "import_io_list(live)"), "import_io_list(live)");
+                    _output.WriteLine(
+                        "V40 import live: rows_parsed=" + V31Int(importData, "rows_parsed")
+                        + " tags_created=" + V31Int(importData, "tags_created_count")
+                        + " alarms_created=" + V31Int(importData, "alarms_created_count")
+                        + " trends_created=" + V31Int(importData, "trends_created_count")
+                        + " backup_id='" + V31Str(importData, "backup_id") + "'.");
+                    Assert.Equal(3, V31Int(importData, "rows_parsed"));
+                    Assert.Equal(3, V31Int(importData, "tags_created_count"));
+                    Assert.Equal(2, V31Int(importData, "alarms_created_count"));
+                    Assert.Equal(1, V31Int(importData, "trends_created_count"));
+                    Assert.False(string.IsNullOrWhiteSpace(V31Str(importData, "backup_id")),
+                        "Live import must return a Snapshot Backup id. Data: " + importData.ToString(Formatting.None));
+
+                    // Cicode referencing both tags (compile-clean shape).
+                    string cicode =
+                        "INT FUNCTION V40IsFaulted()\r\n" +
+                        "\tINT nResult;\r\n" +
+                        "\tnResult = 0;\r\n" +
+                        "\tIF " + V40BoolTag + " = 1 THEN\r\n" +
+                        "\t\tnResult = 1;\r\n" +
+                        "\tEND\r\n" +
+                        "\tIF " + V40RealTag + " > 80 THEN\r\n" +
+                        "\t\tnResult = 1;\r\n" +
+                        "\tEND\r\n" +
+                        "\tRETURN nResult;\r\n" +
+                        "END\r\n";
+                    V40RequireData(V40Call(client, "write_cicode_file", Args(
+                        "project_name", V40Project, "filename", "Commissioning.ci", "content", cicode),
+                        "write_cicode_file(Commissioning.ci)"), "write_cicode_file(Commissioning.ci)");
+                    _output.WriteLine("V40 write_cicode_file: Commissioning.ci (V40IsFaulted over Bool_PumpFault/Real_TempC) OK.");
+
+                    // ---------- find_tag_references ----------
+                    JObject refsData = V40RequireData(V40Call(client, "find_tag_references", Args(
+                        "project_name", V40Project,
+                        "tags", new List<object> { V40RealTag, V40BoolTag }),
+                        "find_tag_references"), "find_tag_references");
+                    JArray refTags = V31Arr(refsData, "tags");
+                    Assert.True(refTags != null && refTags.Count == 2,
+                        "find_tag_references must return 2 tag rows. Data: "
+                        + (refsData.ToString(Formatting.None).Length > 1500
+                            ? refsData.ToString(Formatting.None).Substring(0, 1500)
+                            : refsData.ToString(Formatting.None)));
+                    Assert.Equal(2, V31Int(refsData, "matched_tag_count"));
+                    foreach (string wantedTag in new[] { V40RealTag, V40BoolTag })
+                    {
+                        JObject row = null;
+                        foreach (JToken token in refTags)
+                        {
+                            var r = token as JObject;
+                            if (r != null && (string.Equals(V31Str(r, "requested_tag"), wantedTag, StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(V31Str(r, "tag"), wantedTag, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                row = r;
+                                break;
+                            }
+                        }
+
+                        Assert.True(row != null, "find_tag_references row for '" + wantedTag + "' missing. Data: " + refsData.ToString(Formatting.None));
+                        Assert.True(V31Bool(row, "found_in_variable_dbf"),
+                            "'" + wantedTag + "' must be found_in_variable_dbf. Row: " + row.ToString(Formatting.None));
+                        JObject byCategory = V31Obj(row, "references_by_category");
+                        Assert.True(byCategory != null, "references_by_category missing for '" + wantedTag + "'.");
+                        Func<string, int> catCount = cat =>
+                        {
+                            JToken t = byCategory[cat];
+                            return t == null || t.Type == JTokenType.Null ? 0 : Convert.ToInt32(t, CultureInfo.InvariantCulture);
+                        };
+                        Assert.True(catCount("variable_tags") >= 1,
+                            "'" + wantedTag + "' variable_tags refs >= 1 (got " + catCount("variable_tags") + ").");
+                        Assert.True(catCount("cicode_files") >= 1,
+                            "'" + wantedTag + "' cicode_files refs >= 1 (got " + catCount("cicode_files") + "). Row: " + row.ToString(Formatting.None));
+                        if (string.Equals(wantedTag, V40RealTag, StringComparison.Ordinal))
+                        {
+                            Assert.True(catCount("analog_alarms") >= 1,
+                                "Real_TempC analog_alarms refs >= 1 (got " + catCount("analog_alarms") + ").");
+                            Assert.True(catCount("trends") >= 1,
+                                "Real_TempC trends refs >= 1 (got " + catCount("trends") + ").");
+                        }
+                        else
+                        {
+                            Assert.True(catCount("digital_alarms") >= 1,
+                                "Bool_PumpFault digital_alarms refs >= 1 (got " + catCount("digital_alarms") + ").");
+                        }
+
+                        _output.WriteLine(
+                            "V40 find_tag_references[" + wantedTag + "]: total=" + V31Int(row, "total_reference_count")
+                            + " by_category=" + byCategory.ToString(Formatting.None) + ".");
+                    }
+
+                    // ---------- audit_project: clean, induced defect, clean ----------
+                    JObject audit1 = V40RequireData(V40Call(client, "audit_project", Args(
+                        "project_name", V40Project), "audit_project(clean)"), "audit_project(clean)");
+                    JObject summary1 = V31Obj(audit1, "summary");
+                    _output.WriteLine(
+                        "V40 audit clean (pre-defect): summary=" + (summary1 == null ? "(null)" : summary1.ToString(Formatting.None))
+                        + " counts_by_rule=" + (V31Obj(audit1, "counts_by_rule") == null ? "(null)" : V31Obj(audit1, "counts_by_rule").ToString(Formatting.None))
+                        + " tags_scanned=" + V31Int(audit1, "tags_scanned") + ".");
+                    Assert.True(summary1 != null && V31Int(summary1, "errors") == 0,
+                        "audit_project must report 0 errors on the imported project. Summary: "
+                        + (summary1 == null ? "(null)" : summary1.ToString(Formatting.None))
+                        + " Findings: " + V31Arr(audit1, "findings").ToString(Formatting.None));
+                    Assert.True(V31Bool(summary1, "clean"), "audit_project clean must be true when errors==0.");
+
+                    // Induced defect lane A: duplicate (cluster, unit, addr).
+                    JObject dupEnv = V40Call(client, "bulk_upsert_variable_tags", Args(
+                        "project_name", V40Project,
+                        "tags", new List<object>
+                        {
+                            Args("name", "DupAddrTag", "type", "DIGITAL", "io_device", V40IoDevice,
+                                "address", "00001", "cluster", V40Cluster,
+                                "comment", "V40 induced duplicate address defect")
+                        }), "bulk_upsert_variable_tags(duplicate-address defect)");
+                    bool inducedViaDuplicate = V31IsOk(dupEnv);
+                    string inducedRule = "duplicate_io_address";
+                    if (inducedViaDuplicate)
+                    {
+                        JObject auditDup = V40RequireData(V40Call(client, "audit_project", Args(
+                            "project_name", V40Project), "audit_project(duplicate induced)"), "audit_project(duplicate induced)");
+                        JObject summaryDup = V31Obj(auditDup, "summary");
+                        JArray findingsDup = V31Arr(auditDup, "findings");
+                        _output.WriteLine(
+                            "V40 audit duplicate-induced: summary=" + (summaryDup == null ? "(null)" : summaryDup.ToString(Formatting.None))
+                            + " findings=" + (findingsDup == null ? "(null)" : findingsDup.ToString(Formatting.None)));
+                        Assert.True(summaryDup != null && V31Int(summaryDup, "errors") >= 1,
+                            "audit_project must catch the induced duplicate_io_address defect (errors>=1).");
+                        Assert.True(findingsDup != null && findingsDup.Any(f =>
+                            string.Equals(V31Str(f as JObject, "rule_id"), inducedRule, StringComparison.OrdinalIgnoreCase)),
+                            "audit findings must include rule_id=duplicate_io_address. Findings: "
+                            + (findingsDup == null ? "(null)" : findingsDup.ToString(Formatting.None)));
+                        V40RequireData(V40Call(client, "delete_variable_tags", Args(
+                            "project_name", V40Project,
+                            "names", new List<object> { "DupAddrTag" }),
+                            "delete_variable_tags(DupAddrTag)"), "delete_variable_tags(DupAddrTag)");
+                        _output.WriteLine("V40 induced duplicate tag deleted (fix applied).");
+                    }
+                    else
+                    {
+                        // Lane B: the tag upsert itself refuses duplicates;
+                        // induce a dangling Cicode reference instead.
+                        inducedRule = "dangling_tag_reference";
+                        _output.WriteLine(
+                            "V40 duplicate-address write refused verbatim (" + V31ErrText(dupEnv)
+                            + "); inducing a dangling Cicode reference instead.");
+                        string badCicode =
+                            "INT FUNCTION V40BadRef()\r\n" +
+                            "\tINT nResult;\r\n" +
+                            "\tnResult = NoSuchTagXYZ123;\r\n" +
+                            "\tRETURN nResult;\r\n" +
+                            "END\r\n";
+                        V40RequireData(V40Call(client, "write_cicode_file", Args(
+                            "project_name", V40Project, "filename", "InducedDefect.ci", "content", badCicode),
+                            "write_cicode_file(InducedDefect.ci)"), "write_cicode_file(InducedDefect.ci)");
+                        JObject auditBad = V40RequireData(V40Call(client, "audit_project", Args(
+                            "project_name", V40Project), "audit_project(dangling induced)"), "audit_project(dangling induced)");
+                        JObject summaryBad = V31Obj(auditBad, "summary");
+                        JArray findingsBad = V31Arr(auditBad, "findings");
+                        _output.WriteLine(
+                            "V40 audit dangling-induced: summary=" + (summaryBad == null ? "(null)" : summaryBad.ToString(Formatting.None))
+                            + " findings=" + (findingsBad == null ? "(null)" : findingsBad.ToString(Formatting.None)));
+                        Assert.True(summaryBad != null && V31Int(summaryBad, "errors") >= 1,
+                            "audit_project must catch the induced dangling_tag_reference defect (errors>=1).");
+                        Assert.True(findingsBad != null && findingsBad.Any(f =>
+                            string.Equals(V31Str(f as JObject, "rule_id"), inducedRule, StringComparison.OrdinalIgnoreCase)),
+                            "audit findings must include rule_id=dangling_tag_reference. Findings: "
+                            + (findingsBad == null ? "(null)" : findingsBad.ToString(Formatting.None)));
+                        V40RequireData(V40Call(client, "delete_cicode_file", Args(
+                            "project_name", V40Project, "filename", "InducedDefect.ci"),
+                            "delete_cicode_file(InducedDefect.ci)"), "delete_cicode_file(InducedDefect.ci)");
+                        _output.WriteLine("V40 induced-defect Cicode file deleted (fix applied).");
+                    }
+
+                    JObject audit2 = V40RequireData(V40Call(client, "audit_project", Args(
+                        "project_name", V40Project), "audit_project(clean after fix)"), "audit_project(clean after fix)");
+                    JObject summary2 = V31Obj(audit2, "summary");
+                    _output.WriteLine(
+                        "V40 audit clean (post-fix, rule=" + inducedRule + "): summary="
+                        + (summary2 == null ? "(null)" : summary2.ToString(Formatting.None)) + ".");
+                    Assert.True(summary2 != null && V31Int(summary2, "errors") == 0 && V31Bool(summary2, "clean"),
+                        "Final audit_project must be clean (errors==0). Summary: "
+                        + (summary2 == null ? "(null)" : summary2.ToString(Formatting.None)));
+
+                    // ---------- .ctz export -> brand-new import round-trip ----------
+                    string archiveDir = Path.Combine(_fixture.RootPath, "archives");
+                    Directory.CreateDirectory(archiveDir);
+                    string archivePath = Path.Combine(archiveDir, V40Project + ".ctz");
+                    JObject exportData = V40RequireData(V40Call(client, "export_project_archive", Args(
+                        "project_name", V40Project, "output_path", archivePath),
+                        "export_project_archive"), "export_project_archive");
+                    string exportHash = V31Str(exportData, "sha256");
+                    _output.WriteLine(
+                        "V40 export_project_archive: archive_path='" + V31Str(exportData, "archive_path")
+                        + "' file_count=" + V31Int(exportData, "file_count")
+                        + " excluded_count=" + V31Int(exportData, "excluded_count")
+                        + " size_bytes=" + V31Int(exportData, "size_bytes")
+                        + " sha256='" + exportHash + "'.");
+                    Assert.True(File.Exists(archivePath), "Exported .ctz must exist at " + archivePath + ".");
+                    Assert.False(string.IsNullOrWhiteSpace(exportHash), "Export must return a SHA-256 hash.");
+                    Assert.Equal(exportHash, FileSha256(archivePath), ignoreCase: true);
+                    Assert.True(V31Int(exportData, "file_count") > 0, "Export file_count must be > 0.");
+
+                    JObject importArchiveData = V40RequireData(V40Call(client, "import_project_archive", Args(
+                        "archive_path", archivePath, "project_name", V40CloneProject),
+                        "import_project_archive(clone)"), "import_project_archive(clone)");
+                    string cloneDir = V31Str(importArchiveData, "project_directory");
+                    _output.WriteLine(
+                        "V40 import_project_archive: project_directory='" + cloneDir + "'"
+                        + " file_count=" + V31Int(importArchiveData, "file_count")
+                        + " stale_indexes_removed=" + V31Int(importArchiveData, "stale_indexes_removed")
+                        + " backup_id='" + V31Str(importArchiveData, "backup_id") + "'.");
+                    Assert.True(!string.IsNullOrWhiteSpace(cloneDir) && Directory.Exists(cloneDir),
+                        "Imported clone directory must exist. Got: '" + cloneDir + "'.");
+                    Assert.Empty(Directory.GetFiles(cloneDir, "*.NDX"));
+                    string tempMasterText = Encoding.GetEncoding(1252).GetString(
+                        File.ReadAllBytes(Path.Combine(_fixture.UserRootPath, "MASTER.DBF")));
+                    Assert.True(tempMasterText.IndexOf(V40CloneProject, StringComparison.OrdinalIgnoreCase) >= 0,
+                        "Clone '" + V40CloneProject + "' must be registered in the temp MASTER.DBF.");
+
+                    // Round-trip second hop: the clone itself exports cleanly.
+                    string archive2Path = Path.Combine(archiveDir, V40CloneProject + ".ctz");
+                    JObject export2Data = V40RequireData(V40Call(client, "export_project_archive", Args(
+                        "project_name", V40CloneProject, "output_path", archive2Path),
+                        "export_project_archive(clone)"), "export_project_archive(clone)");
+                    Assert.True(File.Exists(archive2Path) && V31Int(export2Data, "file_count") > 0,
+                        "Clone re-export must produce a non-empty .ctz.");
+                    _output.WriteLine("V40 .ctz round-trip: clone re-export file_count=" + V31Int(export2Data, "file_count") + " OK.");
+
+                    // Brand-new-only guard: same clone name must refuse as duplicate.
+                    JObject dupImportEnv = V40Call(client, "import_project_archive", Args(
+                        "archive_path", archivePath, "project_name", V40CloneProject),
+                        "import_project_archive(duplicate guard)");
+                    Assert.False(V31IsOk(dupImportEnv),
+                        "Second import into existing '" + V40CloneProject + "' must fail (brand-new-only guard).");
+                    Assert.True(V31ErrText(dupImportEnv).IndexOf("duplicate", StringComparison.OrdinalIgnoreCase) >= 0,
+                        "Duplicate import must fail with a 'duplicate' error. Verbatim: " + V31ErrText(dupImportEnv));
+                    _output.WriteLine("V40 import_project_archive duplicate guard: refused with 'duplicate' as required.");
+
+                    // ---------- Phase 2: minimal startup page (Studio-first lane) ----------
+                    // Template discovery (SA blank, V31-proven paired lane).
+                    JObject templateData = V40RequireData(V40Call(client, "search_graphics_library", Args(
+                        "project_name", V40Project, "kind", "template", "limit", 50), "search(kind=template)"), "search(kind=template)");
+                    JArray templateEntries = V31Arr(templateData, "entries");
+                    Assert.True(templateEntries != null && templateEntries.Count > 0, "Template search must return real Templates.");
+                    JObject chosenTemplate = null;
+                    foreach (JToken token in templateEntries)
+                    {
+                        var e = token as JToken;
+                        if (e != null
+                            && string.Equals(V31Str(e as JObject, "name"), "blank@-HD1080", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(e as JObject, "library"), "situational_awareness", StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosenTemplate = e as JObject;
+                            break;
+                        }
+                    }
+
+                    if (chosenTemplate == null)
+                    {
+                        foreach (JToken token in templateEntries)
+                        {
+                            var e = token as JObject;
+                            if (e != null && (V31Str(e, "name") ?? string.Empty).StartsWith("blank@", StringComparison.OrdinalIgnoreCase))
+                            {
+                                chosenTemplate = e;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (chosenTemplate == null) chosenTemplate = templateEntries[0] as JObject;
+                    string templateRef = V31Str(chosenTemplate, "library") + "." + V31Str(chosenTemplate, "name");
+                    _output.WriteLine("V40 chosen template: '" + templateRef + "'.");
+
+                    bool accepted = _fixture.AttemptStudioVariant();
+                    _output.WriteLine("V40 session attempt: accepted=" + accepted + " verified=" + _fixture.LastAttemptVerified + ".");
+                    Assert.True(accepted && _fixture.LastAttemptVerified,
+                        "Studio-first session did not verify ProjectSelected == '" + V40Project + "'. Outcome: " + _fixture.VariantOutcomeSummary);
+                    Assert.True(_fixture.LaunchPairedBuilderAndPoll(),
+                        "Paired Builder launch did not verify ProjectSelected == '" + V40Project + "'. Paired: " + _fixture.PairedDiagnostic);
+
+                    JObject createPageEnv = V40Call(client, "create_graphics_page", Args(
+                        "project_name", V40Project, "page_name", V40Page, "template_name", templateRef),
+                        "create_graphics_page(Main,SA template)");
+                    if (!V31IsOk(createPageEnv))
+                    {
+                        _output.WriteLine("V40 templated page create failed verbatim: " + V31ErrText(createPageEnv)
+                            + "; falling back to blank page creation.");
+                        createPageEnv = V40Call(client, "create_graphics_page", Args(
+                            "project_name", V40Project, "page_name", V40Page),
+                            "create_graphics_page(Main,blank fallback)");
+                    }
+
+                    V40RequireData(createPageEnv, "create_graphics_page(" + V40Page + ")");
+                    _output.WriteLine("V40 create_graphics_page(" + V40Page + ") OK.");
+
+                    // Startup params offline (Studio closed), then pack.
+                    _fixture.CloseLaunchedSessionForPack();
+                    V40RequireData(V40Call(client, "bulk_upsert_parameters", Args(
+                        "project_name", V40Project,
+                        "parameters", new List<object>
+                        {
+                            Args("section", "Page", "name", "Startup", "value", V40Page, "comment", "V40 gate startup page"),
+                            Args("section", "MultiMonitors", "name", "StartupPageScreen1", "value", V40Page, "comment", "V40 gate SA screen startup page")
+                        }), "bulk_upsert_parameters(Startup)"), "bulk_upsert_parameters(Startup)");
+
+                    JObject packData = V40RequireData(V40Call(client, "pack_project", Args(
+                        "project_name", V40Project), "pack_project"), "pack_project");
+                    _output.WriteLine("V40 pack_project: removed_records=" + V31Int(packData, "removed_records") + ".");
+
+                    // Compile over the relaunched Studio-first session
+                    // (stale-RCW retry, V31/V34 proven pattern).
+                    _fixture.RelaunchStudioFirstSession();
+                    JObject compileEnv = null;
+                    for (int compileAttempt = 1; compileAttempt <= 3; compileAttempt++)
+                    {
+                        compileEnv = V40Call(client, "compile_project", Args(
+                            "project_name", V40Project, "pack_first", false),
+                            "compile_project(clean) attempt " + compileAttempt);
+                        if (V31IsOk(compileEnv)) break;
+                        if (V31ErrText(compileEnv).IndexOf("800706BA", StringComparison.OrdinalIgnoreCase) >= 0 && compileAttempt < 3)
+                        {
+                            Thread.Sleep(3000);
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    JObject compileData = V40RequireData(compileEnv, "compile_project(clean)");
+                    JArray diagnostics = V31Arr(compileData, "diagnostics");
+                    string diagText = diagnostics == null ? "(none)" : diagnostics.ToString(Formatting.None);
+                    _output.WriteLine(
+                        "V40 compile: success=" + V31Bool(compileData, "success")
+                        + ", diagnostics=" + (diagnostics == null ? 0 : diagnostics.Count)
+                        + ", verbatim=" + (diagText.Length > 1200 ? diagText.Substring(0, 1200) + "...(truncated)" : diagText) + ".");
+                    Assert.True(V31Bool(compileData, "success"), "compile_project must succeed. Diagnostics: " + diagText);
+                    if (diagnostics != null)
+                    {
+                        foreach (JToken token in diagnostics)
+                        {
+                            var d = token as JObject;
+                            string severity = d == null ? null : V31Str(d, "severity");
+                            Assert.False(
+                                string.Equals(severity, "ERROR", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(severity, "FATAL", StringComparison.OrdinalIgnoreCase),
+                                "Compile diagnostic must not be ERROR/FATAL: " + (d == null ? token.ToString(Formatting.None) : d.ToString(Formatting.None)));
+                        }
+                    }
+
+                    _output.WriteLine("V40 compile verdict: success=true, 0 ERROR/FATAL (asserted).");
+
+                    // ---------- configure_computer_setup (temp ini) ----------
+                    _fixture.CloseLaunchedSessionForPack();
+                    string iniPath = _fixture.TempIniPathValue;
+                    Assert.True(!string.IsNullOrEmpty(iniPath) && File.Exists(iniPath),
+                        "Temp sibling Config\\citect.ini must exist for configure_computer_setup. Got: '" + iniPath + "'.");
+                    string iniHashDryBefore = FileSha256(iniPath);
+                    string iniTextBeforeCfg = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    JObject dryCfg = V40RequireData(V40Call(client, "configure_computer_setup", Args(
+                        "project_name", V40Project, "dry_run", true), "configure_computer_setup(dry_run)"),
+                        "configure_computer_setup(dry_run)");
+                    Assert.Equal(V40Page, V31Str(dryCfg, "startup_page_from_param"));
+                    Assert.Equal(iniHashDryBefore, FileSha256(iniPath));
+                    _output.WriteLine("V40 configure dry_run left temp ini bytes UNCHANGED (sha256 identical).");
+                    JObject liveCfg = V40RequireData(V40Call(client, "configure_computer_setup", Args(
+                        "project_name", V40Project, "dry_run", false), "configure_computer_setup(live)"),
+                        "configure_computer_setup(live)");
+                    Assert.False(string.IsNullOrWhiteSpace(V31Str(liveCfg, "operation_id")));
+                    string iniTextAfterCfg = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    if (iniTextBeforeCfg.IndexOf("Startup=OldStalePage", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        Assert.True(iniTextAfterCfg.IndexOf("Startup=OldStalePage", StringComparison.OrdinalIgnoreCase) < 0,
+                            "Live configure must remove the stale [Page]Startup=OldStalePage from the temp ini.");
+                    }
+
+                    _output.WriteLine("V40 configure live verdict: startup_page_from_param='Main', operation_id='" + V31Str(liveCfg, "operation_id") + "' (stale seed present before=" + (iniTextBeforeCfg.IndexOf("Startup=OldStalePage", StringComparison.OrdinalIgnoreCase) >= 0) + ").");
+                    Assert.Equal(masterHashBefore, FileSha256(realMasterPath));
+                    Assert.Equal(iniHashBefore, FileSha256(realIniPath));
+                    _output.WriteLine("V40 real-file hygiene mid-gate: MASTER.DBF + citect.ini byte-identical so far.");
+
+                    // ---------- Live Runtime commissioning ----------
+                    sim.StartV40TempOscillation(false);
+                    _output.WriteLine("V40 simulator temp oscillation STARTED (Real_TempC sine 60..95, Bool_PumpFault=0).");
+                    List<int> runtimeBefore = _fixture.SnapshotRuntimePids();
+                    _output.WriteLine("V40 runtime pids before: [" + string.Join(", ", runtimeBefore.Select(p => p.ToString()).ToArray()) + "].");
+                    JObject startEnv = V40Call(client, "runtime_start", Args("project_name", V40Project), "runtime_start");
+                    _output.WriteLine(
+                        "V40 runtime_start: ok=" + V31IsOk(startEnv)
+                        + (V31IsOk(startEnv)
+                            ? ", data=" + (startEnv["data"] == null ? "(null)" : startEnv["data"].ToString(Formatting.None))
+                            : ", verbatim=" + V31ErrText(startEnv) + "."));
+
+                    bool modalDone = false;
+                    try
+                    {
+                        // Poll until Runtime serves tags and Real_TempC varies.
+                        var distinctTemps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        bool serving = false;
+                        DateTime deadlineServe = DateTime.UtcNow.AddSeconds(240);
+                        string lastDesc = "(none yet)";
+                        while (DateTime.UtcNow < deadlineServe && !serving)
+                        {
+                            List<int> ownedNow = _fixture.SnapshotRuntimePids()
+                                .Where(p => !runtimeBefore.Contains(p)).ToList();
+                            if (ownedNow.Count > 0 && !modalDone)
+                            {
+                                modalDone = _fixture.DismissRuntimeDemoModeModal(ownedNow);
+                                if (modalDone) _output.WriteLine("V40 demo-mode modal dismissed on OWNED Runtime pid(s).");
+                            }
+
+                            Dictionary<string, string> values = V40TryReadTags(client);
+                            string desc = V40TagDesc(values);
+                            if (!string.Equals(desc, lastDesc, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V40 Runtime poll: " + desc + ".");
+                                lastDesc = desc;
+                            }
+
+                            if (values != null && values.ContainsKey(V40RealTag) && values.ContainsKey(V40BoolTag))
+                            {
+                                string tv = values[V40RealTag];
+                                if (!string.IsNullOrWhiteSpace(tv)) distinctTemps.Add(tv.Trim());
+                                if (distinctTemps.Count >= 3) serving = true;
+                            }
+
+                            if (!serving) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(serving,
+                            "Runtime never served varying Real_TempC (>=3 distinct values) within 240s. Last: "
+                            + lastDesc + ". DistinctTemps=" + distinctTemps.Count
+                            + ". Simulator requests=" + sim.RequestCount + ". Server stderr tail: " + client.StderrTail());
+                        _output.WriteLine("V40 Runtime serving varying Real_TempC (distinct=" + distinctTemps.Count + ").");
+
+                        // Trip BOTH alarms: Bool_PumpFault=1 + Real_TempC=95.
+                        sim.SetV40State(true, 95.0, V40OriginalSetpoint);
+                        bool alarmsActive = false;
+                        JObject alarmsData = null;
+                        DateTime deadlineAlarms = DateTime.UtcNow.AddSeconds(180);
+                        string lastAlarms = "(none yet)";
+                        while (DateTime.UtcNow < deadlineAlarms && !alarmsActive)
+                        {
+                            List<int> ownedNow = _fixture.SnapshotRuntimePids()
+                                .Where(p => !runtimeBefore.Contains(p)).ToList();
+                            if (ownedNow.Count > 0 && !modalDone)
+                            {
+                                modalDone = _fixture.DismissRuntimeDemoModeModal(ownedNow);
+                                if (modalDone) _output.WriteLine("V40 demo-mode modal dismissed on OWNED Runtime pid(s).");
+                            }
+
+                            JObject listEnv = V40Call(client, "runtime_list_alarms", Args(), "runtime_list_alarms(poll)");
+                            if (V31IsOk(listEnv))
+                            {
+                                alarmsData = V31Obj(listEnv, "data");
+                                JArray alarms = V31Arr(alarmsData, "alarms");
+                                JObject pumpRow = V40FindAlarmRow(alarms, V40DigAlm);
+                                JObject tempRow = V40FindAlarmRow(alarms, V40AnaAlm);
+                                lastAlarms = "pump=" + (pumpRow == null ? "(absent)" : pumpRow.ToString(Formatting.None))
+                                    + " temp=" + (tempRow == null ? "(absent)" : tempRow.ToString(Formatting.None));
+                                alarmsActive = pumpRow != null && tempRow != null
+                                    && !string.Equals(V31Str(pumpRow, "state"), "OFF", StringComparison.OrdinalIgnoreCase)
+                                    && !string.Equals(V31Str(tempRow, "state"), "OFF", StringComparison.OrdinalIgnoreCase);
+                            }
+                            else
+                            {
+                                lastAlarms = V31ErrText(listEnv);
+                            }
+
+                            if (!alarmsActive) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(alarmsActive,
+                            "Both alarms never became active within 180s. Last: " + lastAlarms
+                            + ". Simulator requests=" + sim.RequestCount + ".");
+                        _output.WriteLine("V40 both alarms ACTIVE: " + lastAlarms);
+
+                        // Canonical list readback for the assertions below.
+                        JObject listData = V40RequireData(V40Call(client, "runtime_list_alarms", Args(), "runtime_list_alarms"), "runtime_list_alarms");
+                        JObject counts = V31Obj(listData, "counts");
+                        JArray alarmRows = V31Arr(listData, "alarms");
+                        JObject pumpAlarm = V40FindAlarmRow(alarmRows, V40DigAlm);
+                        JObject tempAlarm = V40FindAlarmRow(alarmRows, V40AnaAlm);
+                        Assert.True(pumpAlarm != null, "runtime_list_alarms must include " + V40DigAlm + ". Rows: " + (alarmRows == null ? "(null)" : alarmRows.ToString(Formatting.None)));
+                        Assert.True(tempAlarm != null, "runtime_list_alarms must include " + V40AnaAlm + ". Rows: " + (alarmRows == null ? "(null)" : alarmRows.ToString(Formatting.None)));
+                        Assert.True(counts != null && V31Int(counts, "active") >= 2,
+                            "runtime_list_alarms counts.active must be >= 2. Counts: " + (counts == null ? "(null)" : counts.ToString(Formatting.None)));
+                        foreach (JObject alarmRow in new[] { pumpAlarm, tempAlarm })
+                        {
+                            string tagName = V31Str(alarmRow, "tag");
+                            Assert.Equal("60", V31Str(alarmRow, "category"));
+                            Assert.Equal(V40Cluster, V31Str(alarmRow, "cluster"));
+                            Assert.False(string.Equals(V31Str(alarmRow, "state"), "OFF", StringComparison.OrdinalIgnoreCase),
+                                "Alarm '" + tagName + "' must not be OFF. Row: " + alarmRow.ToString(Formatting.None));
+                            Assert.True(V31Int(alarmRow, "state_numeric") != 0,
+                                "Alarm '" + tagName + "' must carry a non-zero state_numeric. Row: " + alarmRow.ToString(Formatting.None));
+                        }
+
+                        _output.WriteLine(
+                            "V40 runtime_list_alarms PROVED: counts=" + counts.ToString(Formatting.None)
+                            + " pump[state=" + V31Str(pumpAlarm, "state") + " sn=" + V31Int(pumpAlarm, "state_numeric") + "]"
+                            + " temp[state=" + V31Str(tempAlarm, "state") + " sn=" + V31Int(tempAlarm, "state_numeric") + " value=" + V31Str(tempAlarm, "value") + "].");
+
+                        // Ack Alm_PumpFault with readback proof.
+                        JObject ackData = V40RequireData(V40Call(client, "runtime_alarm_action", Args(
+                            "action", "ack", "tag", V40DigAlm, "cluster", V40Cluster),
+                            "runtime_alarm_action(ack " + V40DigAlm + ")"), "runtime_alarm_action(ack)");
+                        int ackBefore = V31Int(ackData, "state_numeric_before");
+                        int ackAfter = V31Int(ackData, "state_numeric_after");
+                        _output.WriteLine(
+                            "V40 ack: success=" + V31Bool(ackData, "success")
+                            + " state_numeric " + ackBefore + " -> " + ackAfter
+                            + " acknowledged=" + V31Bool(ackData, "acknowledged")
+                            + " expression='" + V31Str(ackData, "expression") + "'.");
+                        Assert.True(V31Bool(ackData, "success"), "runtime_alarm_action ack must succeed. Data: " + ackData.ToString(Formatting.None));
+                        // Live evidence (runs 3-4): the Alarm table
+                        // readback can lag the ack (417 -> 417 immediate
+                        // in run 4 vs 417 -> 177 immediate in run 3) —
+                        // the alarm server updates asynchronously after
+                        // AlarmAckTag returns 0. Poll for the transition
+                        // instead of trusting the single immediate readback.
+                        bool ackTransitionSeen = ackAfter != ackBefore || V31Bool(ackData, "acknowledged");
+                        int ackPollSn = ackAfter;
+                        DateTime deadlineAck = DateTime.UtcNow.AddSeconds(60);
+                        while (!ackTransitionSeen && DateTime.UtcNow < deadlineAck)
+                        {
+                            Thread.Sleep(2000);
+                            JObject pollEnv = V40Call(client, "runtime_list_alarms", Args("tag", V40DigAlm), "runtime_list_alarms(ack poll)");
+                            if (V31IsOk(pollEnv))
+                            {
+                                JObject row = V40FindAlarmRow(V31Arr(V31Obj(pollEnv, "data"), "alarms"), V40DigAlm);
+                                if (row != null)
+                                {
+                                    ackPollSn = V31Int(row, "state_numeric");
+                                    ackTransitionSeen = ackPollSn != ackBefore || V31Bool(row, "acknowledged");
+                                }
+                            }
+                        }
+
+                        Assert.True(ackTransitionSeen,
+                            "Ack must converge to a changed state_numeric or acknowledged=true within 60s (before=" + ackBefore
+                            + ", immediate_after=" + ackAfter + ", last_poll=" + ackPollSn + "). Ack data: " + ackData.ToString(Formatting.None));
+                        _output.WriteLine("V40 ack transition PROVED: state_numeric " + ackBefore + " -> " + ackPollSn + " (converged).");
+
+                        // Disable then enable Alm_PumpFault (poll readback for the 0x200 bit).
+                        JObject disData = V40RequireData(V40Call(client, "runtime_alarm_action", Args(
+                            "action", "disable", "tag", V40DigAlm, "cluster", V40Cluster),
+                            "runtime_alarm_action(disable " + V40DigAlm + ")"), "runtime_alarm_action(disable)");
+                        Assert.True(V31Bool(disData, "success"), "runtime_alarm_action disable must succeed. Data: " + disData.ToString(Formatting.None));
+                        bool disabledSeen = false;
+                        int disabledSn = -1;
+                        DateTime deadlineDis = DateTime.UtcNow.AddSeconds(60);
+                        while (DateTime.UtcNow < deadlineDis && !disabledSeen)
+                        {
+                            JObject pollEnv = V40Call(client, "runtime_list_alarms", Args("tag", V40DigAlm), "runtime_list_alarms(disable poll)");
+                            if (V31IsOk(pollEnv))
+                            {
+                                JObject row = V40FindAlarmRow(V31Arr(V31Obj(pollEnv, "data"), "alarms"), V40DigAlm);
+                                if (row != null)
+                                {
+                                    disabledSn = V31Int(row, "state_numeric");
+                                    disabledSeen = V31Bool(row, "disabled") || (disabledSn & 0x200) != 0;
+                                }
+                            }
+
+                            if (!disabledSeen) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(disabledSeen,
+                            "Alm_PumpFault must read disabled (0x200 bit) after disable within 60s. Last state_numeric=" + disabledSn
+                            + ". Disable data: " + disData.ToString(Formatting.None));
+                        _output.WriteLine("V40 disable PROVED: state_numeric=" + disabledSn + " (0x200 bit set).");
+
+                        JObject enData = V40RequireData(V40Call(client, "runtime_alarm_action", Args(
+                            "action", "enable", "tag", V40DigAlm, "cluster", V40Cluster),
+                            "runtime_alarm_action(enable " + V40DigAlm + ")"), "runtime_alarm_action(enable)");
+                        Assert.True(V31Bool(enData, "success"), "runtime_alarm_action enable must succeed. Data: " + enData.ToString(Formatting.None));
+                        bool enabledSeen = false;
+                        int enabledSn = -1;
+                        DateTime deadlineEn = DateTime.UtcNow.AddSeconds(60);
+                        while (DateTime.UtcNow < deadlineEn && !enabledSeen)
+                        {
+                            JObject pollEnv = V40Call(client, "runtime_list_alarms", Args("tag", V40DigAlm), "runtime_list_alarms(enable poll)");
+                            if (V31IsOk(pollEnv))
+                            {
+                                JObject row = V40FindAlarmRow(V31Arr(V31Obj(pollEnv, "data"), "alarms"), V40DigAlm);
+                                if (row != null)
+                                {
+                                    enabledSn = V31Int(row, "state_numeric");
+                                    enabledSeen = !V31Bool(row, "disabled") && (enabledSn & 0x200) == 0;
+                                }
+                            }
+
+                            if (!enabledSeen) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(enabledSeen,
+                            "Alm_PumpFault must read enabled (0x200 bit cleared) after enable within 60s. Last state_numeric=" + enabledSn
+                            + ". Enable data: " + enData.ToString(Formatting.None));
+                        _output.WriteLine("V40 enable PROVED: state_numeric=" + enabledSn + " (0x200 bit cleared).");
+
+                        // Trend varying phase: sine again (pump fault held), then freeze 95.
+                        sim.StartV40TempOscillation(true);
+                        Thread.Sleep(10000);
+                        sim.SetV40State(true, 95.0, V40OriginalSetpoint);
+                        Thread.Sleep(4000);
+                        _output.WriteLine("V40 trend phase: 10s sine (60..95) + freeze 95 sampled before runtime_query_trends.");
+
+                        JObject trendData = V40RequireData(V40Call(client, "runtime_query_trends", Args(
+                            "trend_name", V40Trend, "duration_seconds", 60, "sample_period_seconds", 2),
+                            "runtime_query_trends"), "runtime_query_trends");
+                        JObject trendStats = V31Obj(trendData, "statistics");
+                        JArray samples = V31Arr(trendData, "samples");
+                        Assert.True(trendStats != null, "runtime_query_trends must return statistics. Data head: "
+                            + (trendData.ToString(Formatting.None).Length > 1200 ? trendData.ToString(Formatting.None).Substring(0, 1200) : trendData.ToString(Formatting.None)));
+                        Assert.True(V31Int(trendStats, "valid_count") >= 2,
+                            "Trend valid_count must be >= 2. Statistics: " + trendStats.ToString(Formatting.None));
+                        Assert.True(V31Bool(trendStats, "changed"),
+                            "Trend samples must vary (changed=true, sine archived). Statistics: " + trendStats.ToString(Formatting.None));
+                        double trendMin = V31Num(trendStats, "min");
+                        double trendMax = V31Num(trendStats, "max");
+                        double trendAvg = V31Num(trendStats, "avg");
+                        // Live evidence (run 3): the 60 s window also
+                        // archives the Runtime-startup 0 sample (tag at
+                        // init before the first Modbus poll), so the raw
+                        // min is 0. Sine proof = valid samples inside the
+                        // 60..95 band below, plus changed=true above.
+                        Assert.True(trendMin < trendMax,
+                            "Trend min must be below max (variation archived). min=" + trendMin + " max=" + trendMax + ".");
+                        Assert.True(trendMax >= 90.0 && trendMax <= 100.0,
+                            "Trend max must reach the frozen 95 sample (90..100). max=" + trendMax + ".");
+                        int inBandCount = 0;
+                        if (samples != null)
+                        {
+                            foreach (JToken token in samples)
+                            {
+                                var sampleRow = token as JObject;
+                                if (sampleRow != null && V31Bool(sampleRow, "valid"))
+                                {
+                                    double v = V31Num(sampleRow, "value");
+                                    if (v >= 55.0 && v <= 100.0) inBandCount++;
+                                }
+                            }
+                        }
+
+                        Assert.True(inBandCount >= 2,
+                            "At least 2 valid trend samples must lie in the simulated 60..95 band. In-band=" + inBandCount
+                            + ". Statistics: " + trendStats.ToString(Formatting.None));
+                        Assert.True(trendAvg >= trendMin && trendAvg <= trendMax,
+                            "Trend avg must lie within [min,max]. avg=" + trendAvg + ".");
+                        Assert.True(samples != null && samples.Count >= 2, "Trend samples array must hold >= 2 rows.");
+                        _output.WriteLine(
+                            "V40 trend samples head: first=" + samples[0].ToString(Formatting.None)
+                            + " last=" + samples[samples.Count - 1].ToString(Formatting.None) + ".");
+                        DateTime previousTs = DateTime.MinValue;
+                        foreach (JToken token in samples)
+                        {
+                            var sample = token as JObject;
+                            string tsText = sample == null ? null : V31Str(sample, "timestamp");
+                            Assert.False(string.IsNullOrWhiteSpace(tsText), "Each trend sample must carry a timestamp.");
+                            // Newtonsoft's client-side JObject.Parse turns
+                            // ISO-8601 strings into Date tokens, so V31Str
+                            // renders them quoted ("2026-...Z"); strip the
+                            // render quotes before parsing (test-side only).
+                            string tsClean = tsText.Trim().Trim('"');
+                            DateTime ts;
+                            DateTimeOffset parsedOffset;
+                            long epochSeconds;
+                            if (DateTimeOffset.TryParse(tsClean, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out parsedOffset))
+                            {
+                                ts = parsedOffset.UtcDateTime;
+                            }
+                            else if (long.TryParse(tsClean, NumberStyles.Integer, CultureInfo.InvariantCulture, out epochSeconds))
+                            {
+                                ts = DateTimeOffset.FromUnixTimeSeconds(epochSeconds).UtcDateTime;
+                            }
+                            else
+                            {
+                                Assert.Fail(
+                                    "Trend sample timestamp must be ISO-8601 UTC or epoch seconds. Got: '" + tsText
+                                    + "' sample=" + (sample == null ? "(null)" : sample.ToString(Formatting.None)) + ".");
+                                ts = DateTime.MinValue;
+                            }
+
+                            Assert.True(ts >= previousTs,
+                                "Trend samples must be sorted ascending (got " + tsText + " after " + previousTs.ToString("o") + ").");
+                            previousTs = ts;
+                        }
+
+                        _output.WriteLine(
+                            "V40 runtime_query_trends PROVED: valid_count=" + V31Int(trendStats, "valid_count")
+                            + " count=" + V31Int(trendStats, "count")
+                            + " min=" + trendMin.ToString("0.###", CultureInfo.InvariantCulture)
+                            + " max=" + trendMax.ToString("0.###", CultureInfo.InvariantCulture)
+                            + " avg=" + trendAvg.ToString("0.###", CultureInfo.InvariantCulture)
+                            + " in_band_60_95=" + inBandCount
+                            + " samples_sorted_ascending=true.");
+
+                        // ---------- Declarative FAT suite ----------
+                        var fatSteps = new List<object>
+                        {
+                            Args("kind", "write_tag", "tag", V40IntTag, "value", "77"),
+                            Args("kind", "assert_tags",
+                                "assertions", new List<object> { Args("tag", V40IntTag, "equals", "77") },
+                                "timeout_ms", 10000, "poll_interval_ms", 250),
+                            Args("kind", "assert_alarms",
+                                "filter", Args("state", "active"),
+                                "min_count", 2, "contains_tag", V40DigAlm,
+                                "timeout_ms", 10000, "poll_interval_ms", 500),
+                            Args("kind", "alarm_action", "action", "ack", "tag", V40AnaAlm, "cluster", V40Cluster),
+                            Args("kind", "assert_trends", "trend_name", V40Trend,
+                                "duration_seconds", 60, "sample_period_seconds", 2,
+                                "min_valid_samples", 2,
+                                "timeout_ms", 10000, "poll_interval_ms", 1000)
+                        };
+                        JObject fatData = V40RequireData(V40Call(client, "runtime_run_fat", Args(
+                            "suite_name", "V40Commissioning", "project_name", V40Project,
+                            "steps", fatSteps, "auto_restore", true,
+                            "save_report", Args("format", "both")),
+                            "runtime_run_fat"), "runtime_run_fat");
+                        JArray fatStepRows = V31Arr(fatData, "steps");
+                        _output.WriteLine(
+                            "V40 runtime_run_fat: passed=" + V31Bool(fatData, "passed")
+                            + " total=" + V31Int(fatData, "total_steps")
+                            + " passed_steps=" + V31Int(fatData, "passed_steps")
+                            + " failed_steps=" + V31Int(fatData, "failed_steps")
+                            + " steps=" + (fatStepRows == null ? "(null)" : fatStepRows.ToString(Formatting.None)) + ".");
+                        Assert.True(V31Bool(fatData, "passed"),
+                            "FAT suite must pass. Data: " + fatData.ToString(Formatting.None));
+                        Assert.True(fatStepRows != null && fatStepRows.Count == fatSteps.Count,
+                            "FAT must report one row per step (" + fatSteps.Count + ").");
+                        foreach (JToken token in fatStepRows)
+                        {
+                            var stepRow = token as JObject;
+                            Assert.True(stepRow != null
+                                && string.Equals(V31Str(stepRow, "status"), "passed", StringComparison.OrdinalIgnoreCase),
+                                "Every FAT step must pass. Row: " + (stepRow == null ? "(null)" : stepRow.ToString(Formatting.None)));
+                        }
+
+                        JArray restored = V31Arr(fatData, "restored_tags");
+                        Assert.True(restored != null, "FAT must return restored_tags (auto_restore=true).");
+                        JObject restoredRow = null;
+                        foreach (JToken token in restored)
+                        {
+                            var r = token as JObject;
+                            if (r != null && string.Equals(V31Str(r, "tag"), V40IntTag, StringComparison.OrdinalIgnoreCase))
+                            {
+                                restoredRow = r;
+                                break;
+                            }
+                        }
+
+                        Assert.True(restoredRow != null,
+                            "restored_tags must contain Int_Setpoint. Rows: " + restored.ToString(Formatting.None));
+                        Assert.True(V31Bool(restoredRow, "restored_ok"),
+                            "Int_Setpoint restore must report restored_ok=true. Row: " + restoredRow.ToString(Formatting.None));
+                        _output.WriteLine(
+                            "V40 FAT auto-restore: tag=Int_Setpoint original='" + V31Str(restoredRow, "original_value")
+                            + "' restored_ok=true.");
+
+                        // Immediate readback: the tag really returned to its original value.
+                        bool restoredReadback = false;
+                        DateTime deadlineRestore = DateTime.UtcNow.AddSeconds(60);
+                        string lastRestoreDesc = "(none yet)";
+                        while (DateTime.UtcNow < deadlineRestore && !restoredReadback)
+                        {
+                            Dictionary<string, string> values = V40TryReadTags(client);
+                            lastRestoreDesc = V40TagDesc(values);
+                            restoredReadback = V40TagNear(values, V40IntTag, V40OriginalSetpoint, 0.5);
+                            if (!restoredReadback) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(restoredReadback,
+                            "Int_Setpoint must read back its original value " + V40OriginalSetpoint
+                            + " after FAT auto-restore within 60s. Last: " + lastRestoreDesc + ".");
+                        _output.WriteLine("V40 FAT restore readback PROVED: Int_Setpoint=" + V40OriginalSetpoint + " again.");
+
+                        // Saved reports: both formats, outside the Project dir.
+                        JObject savedReports = V31Obj(fatData, "saved_reports");
+                        Assert.True(savedReports != null, "FAT must return saved_reports (save_report format=both).");
+                        string jsonReportPath = V31Str(savedReports, "json");
+                        string mdReportPath = V31Str(savedReports, "markdown");
+                        Assert.False(string.IsNullOrWhiteSpace(jsonReportPath), "saved_reports.json path missing. Got: " + savedReports.ToString(Formatting.None));
+                        Assert.False(string.IsNullOrWhiteSpace(mdReportPath), "saved_reports.markdown path missing. Got: " + savedReports.ToString(Formatting.None));
+                        Assert.True(File.Exists(jsonReportPath), "JSON FAT report must exist: " + jsonReportPath);
+                        Assert.True(File.Exists(mdReportPath), "Markdown FAT report must exist: " + mdReportPath);
+                        string projectFull = Path.GetFullPath(_fixture.ProjectDirectoryPath)
+                            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                        foreach (string reportPath in new[] { jsonReportPath, mdReportPath })
+                        {
+                            string full = Path.GetFullPath(reportPath);
+                            Assert.False(full.StartsWith(projectFull, StringComparison.OrdinalIgnoreCase),
+                                "FAT report must reside OUTSIDE the Project directory. Got: " + full);
+                            Assert.True(new FileInfo(full).Length > 0, "FAT report must be non-empty: " + full);
+                        }
+
+                        JObject jsonReport = JObject.Parse(File.ReadAllText(jsonReportPath));
+                        Assert.True(V31Bool(jsonReport, "passed"),
+                            "Saved JSON FAT report must record passed=true. Head: "
+                            + (File.ReadAllText(jsonReportPath).Length > 600
+                                ? File.ReadAllText(jsonReportPath).Substring(0, 600)
+                                : File.ReadAllText(jsonReportPath)));
+                        string mdReport = File.ReadAllText(mdReportPath);
+                        Assert.True(mdReport.IndexOf("V40Commissioning", StringComparison.OrdinalIgnoreCase) >= 0,
+                            "Markdown FAT report must name the suite. Head: "
+                            + (mdReport.Length > 600 ? mdReport.Substring(0, 600) : mdReport));
+                        _output.WriteLine(
+                            "V40 FAT reports PROVED outside Project: json='" + jsonReportPath + "' markdown='" + mdReportPath + "'.");
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            JObject stopEnv = V40Call(client, "runtime_stop", Args("project_name", V40Project), "runtime_stop");
+                            _output.WriteLine("V40 runtime_stop verdict: ok=" + V31IsOk(stopEnv)
+                                + (V31IsOk(stopEnv) ? string.Empty : " verbatim=" + V31ErrText(stopEnv)) + ".");
+                        }
+                        catch (Exception ex)
+                        {
+                            _output.WriteLine("V40 runtime_stop threw (teardown backstop follows): " + ex.GetType().Name + ": " + ex.Message);
+                        }
+
+                        _fixture.TeardownRuntimeProcesses(runtimeBefore);
+                        List<int> runtimeAfter = _fixture.SnapshotRuntimePids();
+                        _output.WriteLine(
+                            "V40 runtime pids after teardown: [" + string.Join(", ", runtimeAfter.Select(p => p.ToString()).ToArray()) + "].");
+                        Assert.True(new HashSet<int>(runtimeAfter).SetEquals(runtimeBefore),
+                            "Runtime teardown must leave exactly the before-set.");
+                    }
+                }
+
+                _output.WriteLine("V40 simulator total Modbus requests served: " + sim.RequestCount + ".");
+            }
+
+            string masterHashAfter = FileSha256(realMasterPath);
+            string iniHashAfter = FileSha256(realIniPath);
+            _output.WriteLine("V40 real MASTER.DBF sha256(after)=" + masterHashAfter + " (unchanged=" + (masterHashAfter == masterHashBefore) + ").");
+            _output.WriteLine("V40 real citect.ini sha256(after)=" + iniHashAfter + " (unchanged=" + (iniHashAfter == iniHashBefore) + ").");
+            Assert.Equal(masterHashBefore, masterHashAfter);
+            Assert.Equal(iniHashBefore, iniHashAfter);
+
+            List<string> citectAfter = V32SnapshotCitectPids();
+            _output.WriteLine("V40 Citect processes after: [" + string.Join(", ", citectAfter.ToArray()) + "] (before: [" + string.Join(", ", citectBefore.ToArray()) + "]).");
+            Assert.True(new HashSet<string>(citectAfter, StringComparer.OrdinalIgnoreCase).SetEquals(citectBefore),
+                "Citect process after-set must equal the before-set.");
+            Assert.Empty(citectAfter);
+
+            if (pumpSimNameBefore != null)
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    Assert.Equal(pumpSimNameBefore, pumpSim.ProcessName);
+                    Assert.Equal(pumpSimStartBefore, pumpSim.StartTime);
+                }
+
+                _output.WriteLine("V40 pump simulator pid 9904 untouched (same process name + start time).");
+            }
+
+            _output.WriteLine("V40 gate complete: 64 tools, canonical I/O import dry-run+live, find_tag_references, audit clean with induced defect caught & fixed, .ctz export/import round-trip + duplicate guard, 0-error compile, live alarms (list/ack/disable/enable), trend query, FAT suite with auto-restore + out-of-Project reports — all proved.");
+        }
+
         private static bool V31NameContains(string name, params string[] tokens)
         {
             string lowered = (name ?? string.Empty).ToLowerInvariant();
@@ -8814,6 +9946,14 @@ namespace CitechMcp.Tests
             private bool _alarmOn;
             private bool _cmdOn;
             private int _setpoint;
+            // Ticket #75 (V4.0 gate): commissioning state — Real_TempC as a
+            // CDAB float32 at wire regs 10-11 (Citect 40011), Int_Setpoint
+            // INT at wire reg 14 (Citect 40015). Coil 0 (_pumpOn) doubles
+            // as Bool_PumpFault. Temp sine mode varies 60..95 degC.
+            private double _tempC;
+            private bool _tempOscillate;
+            private DateTime _tempOscStartUtc;
+            private int _setpointV40;
 
             public V31ModbusSimulator(bool pumpOn, int tankLevel)
                 : this(pumpOn, tankLevel, 0)
@@ -8893,6 +10033,52 @@ namespace CitechMcp.Tests
                     _reactorTemp = pressure;
                     _setpoint = setpoint;
                 }
+            }
+
+            /// <summary>Ticket #75 (V4.0 gate): freeze the commissioning
+            /// state — Bool_PumpFault coil 0, Real_TempC (degC, CDAB float
+            /// at wire regs 10-11 = 40011), Int_Setpoint INT at wire reg
+            /// 14 (= 40015). All continuous oscillations off.</summary>
+            public void SetV40State(bool pumpFault, double tempC, int setpoint)
+            {
+                lock (_stateGate)
+                {
+                    _oscillate = false;
+                    _tempOscillate = false;
+                    _pumpOn = pumpFault;
+                    _tempC = tempC;
+                    _setpointV40 = setpoint;
+                }
+            }
+
+            /// <summary>Ticket #75: Real_TempC sine 60..95 degC
+            /// (77.5 + 17.5*sin(2*pi*t/12s)) so the 2 s periodic Trend
+            /// Tag archives non-constant samples; Bool_PumpFault coil
+            /// set explicitly.</summary>
+            public void StartV40TempOscillation(bool pumpFault)
+            {
+                lock (_stateGate)
+                {
+                    _oscillate = false;
+                    _tempOscillate = true;
+                    _tempOscStartUtc = DateTime.UtcNow;
+                    _pumpOn = pumpFault;
+                }
+            }
+
+            private double TempCNow()
+            {
+                lock (_stateGate)
+                {
+                    if (!_tempOscillate) return _tempC;
+                    double t = DateTime.UtcNow.Subtract(_tempOscStartUtc).TotalSeconds;
+                    return 77.5 + 17.5 * Math.Sin(2.0 * Math.PI * t / 12.0);
+                }
+            }
+
+            private int SetpointV40Now()
+            {
+                lock (_stateGate) return _setpointV40;
             }
 
             private int OscillatedValue(bool sinePhase)
@@ -9059,16 +10245,30 @@ namespace CitechMcp.Tests
                             int reactor = ReactorTempNow();
                             int setpoint;
                             lock (_stateGate) setpoint = _setpoint;
+                            // Ticket #75 (V4.0 gate): CDAB float32 pair for
+                            // Real_TempC at wire regs 10-11 (40011) — low
+                            // word first (MODNET-native CDAB) — and the
+                            // INT Int_Setpoint at wire reg 14 (40015).
+                            int tempBits = BitConverter.ToInt32(
+                                BitConverter.GetBytes((float)TempCNow()), 0);
+                            int tempLo = tempBits & 0xFFFF;
+                            int tempHi = (tempBits >> 16) & 0xFFFF;
+                            int setpointV40 = SetpointV40Now();
                             var reply = new byte[2 + qty * 2];
                             reply[0] = function;
                             reply[1] = (byte)(qty * 2);
                             for (int i = 0; i < qty; i++)
                             {
                                 // Wire offset 0 = 40001 Tank_Level; offset 1 = 40002 Reactor_Temp (#55);
-                                // offset 2 = 40003 Setpoint (#67 V3.4 gate frozen state).
+                                // offset 2 = 40003 Setpoint (#67 V3.4 gate frozen state);
+                                // offsets 10-11 = 40011 Real_TempC CDAB float (#75);
+                                // offset 14 = 40015 Int_Setpoint INT (#75).
                                 int value = start + i == 0 ? level & 0xFFFF
                                     : start + i == 1 ? reactor & 0xFFFF
-                                    : start + i == 2 ? setpoint & 0xFFFF : 0;
+                                    : start + i == 2 ? setpoint & 0xFFFF
+                                    : start + i == 10 ? tempLo
+                                    : start + i == 11 ? tempHi
+                                    : start + i == 14 ? setpointV40 & 0xFFFF : 0;
                                 WriteBe16(reply, 2 + i * 2, value);
                             }
 
@@ -9097,6 +10297,7 @@ namespace CitechMcp.Tests
                             int value = ReadBe16(body, 2);
                             if (addr == 0) SetPump(PumpOnNow(), (short)value);
                             else if (addr == 1) SetPumpTankReactor(PumpOnNow(), null, (short)value);
+                            else if (addr == 14) { lock (_stateGate) _setpointV40 = (short)value; }
                             var reply = new byte[5];
                             reply[0] = function;
                             Array.Copy(body, 0, reply, 1, 4);
@@ -9148,6 +10349,16 @@ namespace CitechMcp.Tests
                             {
                                 int value = ReadBe16(body, 5 + (1 - addr) * 2);
                                 SetPumpTankReactor(PumpOnNow(), null, (short)value);
+                            }
+
+                            // Ticket #75: Int_Setpoint at wire reg 14 (40015)
+                            // via FC16 (FAT write_tag + auto-restore land here).
+                            if (addr <= 14 && 14 < addr + qty)
+                            {
+                                lock (_stateGate)
+                                {
+                                    _setpointV40 = (short)ReadBe16(body, 5 + (14 - addr) * 2);
+                                }
                             }
 
                             var reply = new byte[5];
@@ -9553,6 +10764,18 @@ namespace CitechMcp.Tests
             /// (read-only).</summary>
             public static LiveStdioClient StartIsolated(string userRootPath)
             {
+                return StartIsolated(userRootPath, false);
+            }
+
+            /// <summary>Ticket #75 (V4.0 gate): isolated start with the
+            /// Runtime Write Gate explicitly opened
+            /// (<c>--allow-runtime-writes</c>) so gated tools
+            /// (<c>runtime_alarm_action</c>, FAT <c>write_tag</c> steps)
+            /// execute against the owned Runtime instead of failing
+            /// closed. The gate flag is per-process, so the V4.0 lane
+            /// needs its own server process.</summary>
+            public static LiveStdioClient StartIsolated(string userRootPath, bool allowRuntimeWrites)
+            {
                 string exe = LocateServerExe();
                 if (exe == null)
                 {
@@ -9564,7 +10787,8 @@ namespace CitechMcp.Tests
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = exe,
-                    Arguments = "--user-root " + Quote(userRootPath),
+                    Arguments = "--user-root " + Quote(userRootPath)
+                        + (allowRuntimeWrites ? " --allow-runtime-writes" : string.Empty),
                     RedirectStandardInput = true,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
