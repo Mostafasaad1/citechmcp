@@ -35,6 +35,10 @@ namespace CitechMcp.Tests
             WriteValues = new List<string>();
             CicodeExpressions = new List<string>();
             CallSequence = new List<string>();
+            FindTables = new List<string>();
+            FindFilters = new List<string>();
+            FindFlags = new List<uint>();
+            GetPropertyNames = new List<string>();
         }
 
         public bool Loaded { get; set; } = true;
@@ -86,6 +90,32 @@ namespace CitechMcp.Tests
         public int WriteCount { get; private set; }
 
         public int CicodeCount { get; private set; }
+
+        // --- Issue #73 find/get-property scripting (Alarm + TRNQUERY at the native seam) ---
+
+        /// <summary>Rows returned by CtFindFirst/CtFindNext in order; each row is a property-name→value map.</summary>
+        public List<Dictionary<string, string>> FindRows { get; set; }
+
+        /// <summary>When set, CtFindFirst returns Zero with this gle (347 empty / 413 invalid filter / 274 invalid search).</summary>
+        public uint? FindFirstGle { get; set; }
+
+        /// <summary>gle reported by successful CtGetProperty calls (spike: stale 87 — must be ignored by callers).</summary>
+        public uint GetPropertySuccessGle { get; set; } = 87;
+
+        public List<string> FindTables { get; }
+
+        public List<string> FindFilters { get; }
+
+        public List<uint> FindFlags { get; }
+
+        public List<string> GetPropertyNames { get; }
+
+        public int FindFirstCount { get; private set; }
+
+        public int FindCloseCount { get; private set; }
+
+        private List<Dictionary<string, string>> _searchRows;
+        private int _searchIndex;
 
         private void Record()
         {
@@ -221,6 +251,97 @@ namespace CitechMcp.Tests
             result = CicodeResult ?? string.Empty;
             gle = CicodeGle.HasValue ? CicodeGle.Value : 0;
             return CicodeReturnValue;
+        }
+
+        public IntPtr CtFindFirst(IntPtr handle, string tableName, string filter, out IntPtr hObject, uint flags, out uint gle)
+        {
+            Record();
+            lock (_gate)
+            {
+                FindFirstCount++;
+                FindTables.Add(tableName);
+                FindFilters.Add(filter);
+                FindFlags.Add(flags);
+                CallSequence.Add("CtFindFirst");
+            }
+
+            if (FindFirstGle.HasValue)
+            {
+                gle = FindFirstGle.Value;
+                hObject = IntPtr.Zero;
+                return IntPtr.Zero;
+            }
+
+            _searchRows = FindRows ?? new List<Dictionary<string, string>>();
+            if (_searchRows.Count == 0)
+            {
+                gle = RuntimeCtApiErrors.CitectErrorBase + 347u;
+                hObject = IntPtr.Zero;
+                return IntPtr.Zero;
+            }
+
+            _searchIndex = 0;
+            hObject = new IntPtr(5000);
+            gle = 0;
+            return new IntPtr(6000);
+        }
+
+        public bool CtFindNext(IntPtr hSearch, out IntPtr hObject, out uint gle)
+        {
+            Record();
+            lock (_gate)
+            {
+                CallSequence.Add("CtFindNext");
+            }
+
+            _searchIndex++;
+            if (_searchRows == null || _searchIndex >= _searchRows.Count)
+            {
+                gle = RuntimeCtApiErrors.CitectErrorBase + 347u;
+                hObject = IntPtr.Zero;
+                return false;
+            }
+
+            hObject = new IntPtr(5000 + _searchIndex);
+            gle = 0;
+            return true;
+        }
+
+        public bool CtGetProperty(IntPtr hObject, string propertyName, out string value, out uint gle)
+        {
+            Record();
+            lock (_gate)
+            {
+                GetPropertyNames.Add(propertyName);
+                CallSequence.Add("CtGetProperty");
+            }
+
+            int index = hObject.ToInt32() - 5000;
+            string found;
+            if (_searchRows != null && index >= 0 && index < _searchRows.Count
+                && _searchRows[index].TryGetValue(propertyName, out found))
+            {
+                value = found;
+                gle = GetPropertySuccessGle; // 87 on success in the spike: stale, ignore me
+                return true;
+            }
+
+            value = null;
+            gle = RuntimeCtApiErrors.CitectErrorBase + 348u;
+            return false;
+        }
+
+        public bool CtFindClose(IntPtr hSearch, out uint gle)
+        {
+            Record();
+            lock (_gate)
+            {
+                FindCloseCount++;
+                CallSequence.Add("CtFindClose");
+            }
+
+            gle = 0;
+            return true;
         }
     }
 

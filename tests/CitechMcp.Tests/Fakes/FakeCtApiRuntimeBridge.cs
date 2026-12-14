@@ -35,6 +35,10 @@ namespace CitechMcp.Tests.Fakes
             TagWriteErrorGles = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             CallLog = new List<string>();
             CallThreadIds = new List<int>();
+            Alarms = new List<RuntimeAlarmRow>();
+            AllCicodeExpressions = new List<string>();
+            AllAlarmFilters = new List<string>();
+            TrendSamplesToReturn = new List<RuntimeTrendSampleRaw>();
         }
 
         /// <summary>Snapshot returned by GetStatus; null yields a not-running snapshot (or load-error data when <see cref="LoadFailure"/> is set).</summary>
@@ -102,6 +106,33 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>project_name argument of the most recent CaptureRuntimeScreenshot call.</summary>
         public string LastScreenshotProjectName { get; private set; }
 
+        /// <summary>Issue #73: in-memory live alarm store returned by ListLiveAlarms (server-filter grammar applied).</summary>
+        public List<RuntimeAlarmRow> Alarms { get; }
+
+        /// <summary>Issue #73: when set, ListLiveAlarms throws this after recording (e.g. adapter 413 mapping).</summary>
+        public Exception ListAlarmsFailure { get; set; }
+
+        /// <summary>Issue #73: server filter passed to the most recent ListLiveAlarms call (null = all rows).</summary>
+        public string LastAlarmFilter { get; private set; }
+
+        /// <summary>Issue #73: every server filter passed to ListLiveAlarms, in order.</summary>
+        public List<string> AllAlarmFilters { get; }
+
+        /// <summary>Issue #73: raw trend samples returned by QueryTrendSamples verbatim.</summary>
+        public List<RuntimeTrendSampleRaw> TrendSamplesToReturn { get; set; }
+
+        /// <summary>Issue #73: when set, QueryTrendSamples throws this after recording (347/274 adapter mappings).</summary>
+        public Exception QueryTrendsFailure { get; set; }
+
+        /// <summary>Issue #73: TRNQUERY table name passed to the most recent QueryTrendSamples call.</summary>
+        public string LastTrendQueryTableName { get; private set; }
+
+        /// <summary>Issue #73: when set, CallCicode delegates to this responder (after load/connect checks).</summary>
+        public Func<string, RuntimeCicodeCallResult> CicodeResponder { get; set; }
+
+        /// <summary>Issue #73: every expression passed to CallCicode, in order.</summary>
+        public List<string> AllCicodeExpressions { get; }
+
         /// <summary>Tag name passed to the most recent WriteTag call.</summary>
         public string LastWriteTagName { get; private set; }
 
@@ -139,6 +170,16 @@ namespace CitechMcp.Tests.Fakes
         public int StopRuntimeCallCount
         {
             get { return CallLog.FindAll(entry => entry == "StopRuntime").Count; }
+        }
+
+        public int ListAlarmsCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "ListLiveAlarms").Count; }
+        }
+
+        public int QueryTrendSamplesCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "QueryTrendSamples").Count; }
         }
 
         public RuntimeStatusSnapshot GetStatus()
@@ -245,6 +286,7 @@ namespace CitechMcp.Tests.Fakes
         {
             Record("CallCicode");
             LastCicodeExpression = expression;
+            AllCicodeExpressions.Add(expression);
 
             if (LoadFailure != null)
             {
@@ -254,6 +296,11 @@ namespace CitechMcp.Tests.Fakes
             if (ConnectGle.HasValue)
             {
                 throw ConnectFailure(ConnectGle.Value);
+            }
+
+            if (CicodeResponder != null)
+            {
+                return CicodeResponder(expression);
             }
 
             if (CicodeToReturn != null)
@@ -350,6 +397,169 @@ namespace CitechMcp.Tests.Fakes
                     { "gle", gle },
                     { "citect_status", null }
                 });
+        }
+
+        public IReadOnlyList<RuntimeAlarmRow> ListLiveAlarms(string serverFilter)
+        {
+            Record("ListLiveAlarms");
+            LastAlarmFilter = serverFilter;
+            AllAlarmFilters.Add(serverFilter);
+
+            if (LoadFailure != null)
+            {
+                throw LoadFailure;
+            }
+
+            if (ConnectGle.HasValue)
+            {
+                throw ConnectFailure(ConnectGle.Value);
+            }
+
+            if (ListAlarmsFailure != null)
+            {
+                throw ListAlarmsFailure;
+            }
+
+            var rows = new List<RuntimeAlarmRow>();
+            foreach (RuntimeAlarmRow row in Alarms)
+            {
+                if (MatchesAlarmFilter(row, serverFilter))
+                {
+                    // Fresh DTOs per enumeration, like the real adapter:
+                    // later store mutations must not rewrite an earlier
+                    // readback snapshot the caller already captured.
+                    rows.Add(CloneAlarmRow(row));
+                }
+            }
+
+            return rows;
+        }
+
+        public IReadOnlyList<RuntimeTrendSampleRaw> QueryTrendSamples(string trnQueryTableName)
+        {
+            Record("QueryTrendSamples");
+            LastTrendQueryTableName = trnQueryTableName;
+
+            if (LoadFailure != null)
+            {
+                throw LoadFailure;
+            }
+
+            if (ConnectGle.HasValue)
+            {
+                throw ConnectFailure(ConnectGle.Value);
+            }
+
+            if (QueryTrendsFailure != null)
+            {
+                throw QueryTrendsFailure;
+            }
+
+            return TrendSamplesToReturn != null
+                ? new List<RuntimeTrendSampleRaw>(TrendSamplesToReturn)
+                : new List<RuntimeTrendSampleRaw>();
+        }
+
+        private static RuntimeAlarmRow CloneAlarmRow(RuntimeAlarmRow row)
+        {
+            return new RuntimeAlarmRow
+            {
+                Tag = row.Tag,
+                Name = row.Name,
+                Desc = row.Desc,
+                State = row.State,
+                Category = row.Category,
+                Priority = row.Priority,
+                Cluster = row.Cluster,
+                Area = row.Area,
+                Equipment = row.Equipment,
+                AlarmType = row.AlarmType,
+                Value = row.Value,
+                High = row.High,
+                Low = row.Low,
+                HighHigh = row.HighHigh,
+                LowLow = row.LowLow,
+                Time = row.Time,
+                Date = row.Date,
+                AlmComment = row.AlmComment,
+                StateDesc = row.StateDesc,
+                StateNumericRaw = row.StateNumericRaw,
+                RecNo = row.RecNo
+            };
+        }
+
+        private static bool MatchesAlarmFilter(RuntimeAlarmRow row, string serverFilter)
+        {
+            if (string.IsNullOrEmpty(serverFilter) || serverFilter == "*")
+            {
+                return true;
+            }
+
+            foreach (string part in serverFilter.Split(';'))
+            {
+                if (string.IsNullOrWhiteSpace(part))
+                {
+                    continue;
+                }
+
+                int eq = part.IndexOf('=');
+                if (eq < 0)
+                {
+                    continue;
+                }
+
+                string field = part.Substring(0, eq).Trim();
+                string criteria = part.Substring(eq + 1);
+                string actual = null;
+                if (string.Equals(field, "TAG", StringComparison.OrdinalIgnoreCase)) actual = row.Tag;
+                else if (string.Equals(field, "NAME", StringComparison.OrdinalIgnoreCase)) actual = row.Name;
+                else if (string.Equals(field, "CLUSTER", StringComparison.OrdinalIgnoreCase)) actual = row.Cluster;
+                else if (string.Equals(field, "CATEGORY", StringComparison.OrdinalIgnoreCase)) actual = row.Category;
+                else if (string.Equals(field, "STATE", StringComparison.OrdinalIgnoreCase)) actual = row.State;
+
+                if (actual == null || !WildcardMatch(criteria, actual))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool WildcardMatch(string pattern, string value)
+        {
+            pattern = pattern ?? string.Empty;
+            value = value ?? string.Empty;
+            int p = 0, v = 0, star = -1, retry = 0;
+            while (v < value.Length)
+            {
+                if (p < pattern.Length && (pattern[p] == '?' || char.ToUpperInvariant(pattern[p]) == char.ToUpperInvariant(value[v])))
+                {
+                    p++;
+                    v++;
+                }
+                else if (p < pattern.Length && pattern[p] == '*')
+                {
+                    star = p++;
+                    retry = v;
+                }
+                else if (star >= 0)
+                {
+                    p = star + 1;
+                    v = ++retry;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            while (p < pattern.Length && pattern[p] == '*')
+            {
+                p++;
+            }
+
+            return p == pattern.Length;
         }
 
         public PreviewCapture CaptureRuntimeScreenshot(string projectName)

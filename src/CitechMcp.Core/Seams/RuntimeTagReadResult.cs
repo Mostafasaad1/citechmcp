@@ -22,6 +22,21 @@ namespace CitechMcp.Core.Seams
         /// <summary><c>ctFindNext</c> end-of-table status (internal to enumeration; not a tool error).</summary>
         public const uint FindNextEndOfTableStatus = 347;
 
+        /// <summary>Empty-result status: <c>ctFindFirst</c> returns NULL with status 347 (identical to end-of-table; Issue #73 spike — an empty alarm/trend result, not an error for alarm listing).</summary>
+        public const uint EmptyResultStatus = 347;
+
+        /// <summary>Invalid-filter status: <c>ctFindFirst</c> filter grammar rejected (e.g. `CATEGORY=*`, bogus field; Issue #73 spike).</summary>
+        public const uint InvalidFilterStatus = 413;
+
+        /// <summary>Invalid-search status: malformed search (e.g. wrong `TRNQUERY` arity — the documented 10-arg form, Issue #73 spike).</summary>
+        public const uint InvalidSearchStatus = 274;
+
+        /// <summary>Property-not-found status: <c>ctGetProperty</c> on a field the row's table does not carry (Issue #73 spike).</summary>
+        public const uint PropertyNotFoundStatus = 348;
+
+        /// <summary>`STATENUMERIC` disable mask (`c_STATENUMERIC_DISABLE_MASK = 0x200`, installed `TabAlarm_Utility.ci`; Issue #73 spike).</summary>
+        public const int StateNumericDisableMask = 0x200;
+
         /// <summary>Win32 <c>ERROR_FILE_NOT_FOUND</c>: the disconnected-connect signature on this install (Lane B/D).</summary>
         public const uint ErrorFileNotFound = 2;
 

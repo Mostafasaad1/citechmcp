@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Logging;
@@ -489,6 +490,627 @@ namespace CitechMcp.Core.Runtime
                     + ", citect_status=" + StatusText(result.CitectStatus) + ").");
             }
 
+            return ToolResult.Success(data);
+        }
+
+        // ------------------------------------------------------------------
+        // runtime_list_alarms / runtime_alarm_action / runtime_query_trends
+        // (Issue #73, ADR-0024 Phase-0 Spike Addendum — locked contracts)
+        // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Enumerates live **Alarms** (read-only — no Write Gate needed).
+        /// Server-side CtAPI filter is built from <c>cluster</c>/<c>category</c>/
+        /// <c>tag</c>/<c>name_pattern</c> in that order
+        /// (<c>CLUSTER=..;CATEGORY=..;TAG=..;NAME=..</c> grammar; values
+        /// containing <c>;</c>, <c>=</c>, quotes, or control chars are
+        /// rejected before any bridge contact to prevent filter injection).
+        /// The <c>state</c> filter is client-side: <c>all</c> (default),
+        /// <c>active</c> (STATE non-empty and != "OFF"), <c>off</c>, <c>on</c>,
+        /// <c>disabled</c> (STATENUMERIC &amp; 0x200), <c>unacknowledged</c>
+        /// (active, not disabled, and not acknowledged per the decode below).
+        /// <c>limit</c> defaults to 200 and clamps to 1000 (negative fails
+        /// validation). Counts are computed over the matched (post-filter,
+        /// pre-limit) set; <c>truncated</c> reports limit clipping. An empty
+        /// result (Citect status 347) is empty data, not an error.
+        /// Acknowledged decode (documented heuristic, raw value always
+        /// exposed): the spike proved digital ON unack 161 (0xA1) → acked 209
+        /// (0xD1) and analog unack 430 (0x1AE) corroborates the unack low
+        /// bits 0x20; acked is therefore derived as
+        /// <c>(STATENUMERIC &amp; 0x30) == 0x10</c>, null when STATENUMERIC is
+        /// missing/unparseable. All other bits stay opaque.
+        /// </summary>
+        public ToolResult RuntimeListAlarms(IReadOnlyDictionary<string, object> arguments)
+        {
+            string state = ReadAlarmStateFilter(arguments);
+            int limitRaw = TopologyToolArguments.GetInt(arguments, "limit", 200);
+            if (limitRaw < 0)
+            {
+                throw AlarmValidation(
+                    "Argument 'limit' must not be negative.",
+                    "limit");
+            }
+
+            int effectiveLimit = Math.Min(limitRaw, 1000);
+            string cluster = ReadOptionalFilterString(arguments, "cluster");
+            string tag = ReadOptionalFilterString(arguments, "tag");
+            string namePattern = ReadOptionalFilterString(arguments, "name_pattern");
+            int? category = ReadOptionalCategory(arguments);
+
+            string serverFilter = BuildAlarmServerFilter(cluster, category, tag, namePattern);
+            ICtApiRuntimeBridge bridge = RequireBridge();
+            IReadOnlyList<RuntimeAlarmRow> rows = bridge.ListLiveAlarms(serverFilter);
+
+            var matched = new List<RuntimeAlarmRow>();
+            if (rows != null)
+            {
+                foreach (RuntimeAlarmRow row in rows)
+                {
+                    if (row != null && MatchesAlarmState(row, state))
+                    {
+                        matched.Add(row);
+                    }
+                }
+            }
+
+            int active = 0;
+            int unacknowledged = 0;
+            int disabled = 0;
+            foreach (RuntimeAlarmRow row in matched)
+            {
+                bool isActive = IsAlarmActive(row);
+                bool isDisabled = IsAlarmDisabled(row);
+                bool? acknowledged = AlarmAcknowledged(row);
+                if (isActive)
+                {
+                    active++;
+                }
+
+                if (isDisabled)
+                {
+                    disabled++;
+                }
+
+                if (isActive && !isDisabled && acknowledged.HasValue && !acknowledged.Value)
+                {
+                    unacknowledged++;
+                }
+            }
+
+            var alarms = new List<object>();
+            foreach (RuntimeAlarmRow row in matched)
+            {
+                if (alarms.Count >= effectiveLimit)
+                {
+                    break;
+                }
+
+                alarms.Add(AlarmWire(row));
+            }
+
+            var data = new Dictionary<string, object>
+            {
+                { "alarms", alarms },
+                {
+                    "counts", new Dictionary<string, object>
+                    {
+                        { "total", matched.Count },
+                        { "returned", alarms.Count },
+                        { "active", active },
+                        { "unacknowledged", unacknowledged },
+                        { "disabled", disabled }
+                    }
+                },
+                { "truncated", matched.Count > effectiveLimit },
+                { "limit", effectiveLimit },
+                { "state", state }
+            };
+            return ToolResult.Success(data);
+        }
+
+        /// <summary>
+        /// Executes one operator alarm action (gated — the <b>Runtime Write
+        /// Gate</b> is checked first, before validation and with zero bridge
+        /// contact, exactly like <see cref="RuntimeWriteTag"/>). Actions use
+        /// the spike-locked Tag forms ONLY: <c>AlarmAckTag(tag, cluster)</c>,
+        /// <c>AlarmDisableTag(tag, cluster)</c> (4-arg with end-time/comment
+        /// when either is supplied), <c>AlarmEnableTag(tag, cluster)</c>.
+        /// Spike success rule: <c>ctCicode</c> return != 0 AND the result
+        /// string trims to <c>"0"</c>; a non-zero numeric result (403/274)
+        /// is a Citect error even when ret/gle look successful. Single-tag
+        /// actions read the alarm back via <c>TAG=</c> before AND after (the
+        /// before-lookup catches unknown tags, which Citect silently acks
+        /// with "0", as <c>not_found</c> before any Cicode executes).
+        /// <c>ack_category</c>/<c>ack_all</c> enumerate active, non-disabled
+        /// alarms and ack per-tag (AN/list forms return 274 standalone and
+        /// are never used), collecting per-tag results as data.
+        /// </summary>
+        public ToolResult RuntimeAlarmAction(IReadOnlyDictionary<string, object> arguments)
+        {
+            // GATE FIRST (ticket #30 pattern): before validation, before bridge.
+            string peekedSubject = PeekStringArgument(arguments, "tag")
+                ?? PeekStringArgument(arguments, "alarm_name")
+                ?? PeekStringArgument(arguments, "action");
+            RequireRuntimeWritesAllowed(
+                "runtime_alarm_action",
+                "action '" + (peekedSubject ?? "(missing)") + "'");
+
+            string actionRaw = TopologyToolArguments.OptionalString(arguments, "action");
+            if (string.IsNullOrWhiteSpace(actionRaw))
+            {
+                throw AlarmValidation("Argument 'action' is required.", "action");
+            }
+
+            string action = actionRaw.Trim().ToLowerInvariant();
+            if (action != "ack" && action != "disable" && action != "enable"
+                && action != "ack_category" && action != "ack_all")
+            {
+                throw AlarmValidation(
+                    "Argument 'action' must be one of ack, disable, enable, ack_category, ack_all.",
+                    "action");
+            }
+
+            string cluster = ReadOptionalFilterString(arguments, "cluster");
+            string tag = ReadOptionalFilterString(arguments, "tag");
+            string alarmName = ReadOptionalFilterString(arguments, "alarm_name");
+            string comment = ReadOptionalComment(arguments);
+            long endTimeEpoch = ReadOptionalLong(arguments, "end_time_epoch", 0);
+            if (endTimeEpoch < 0)
+            {
+                throw AlarmValidation("Argument 'end_time_epoch' must not be negative.", "end_time_epoch");
+            }
+
+            int? category = ReadOptionalCategory(arguments);
+            bool all = TopologyToolArguments.GetBool(arguments, "all", false);
+
+            ICtApiRuntimeBridge bridge = RequireBridge();
+
+            if (action == "ack_category")
+            {
+                if (!category.HasValue)
+                {
+                    throw AlarmValidation("Argument 'category' is required for action 'ack_category'.", "category");
+                }
+
+                string filter = BuildAlarmServerFilter(cluster, category, null, null);
+                return AlarmFanOut(bridge, action, filter, category, cluster, null);
+            }
+
+            if (action == "ack_all")
+            {
+                if (!all)
+                {
+                    throw AlarmValidation(
+                        "Argument 'all' must be true to confirm action 'ack_all'.",
+                        "all");
+                }
+
+                string filter = BuildAlarmServerFilter(cluster, null, null, null);
+                return AlarmFanOut(bridge, action, filter, null, cluster, true);
+            }
+
+            // Single-tag actions: resolve, look up (before), execute, look up (after).
+            string targetTag;
+            if (!string.IsNullOrWhiteSpace(tag))
+            {
+                targetTag = tag;
+            }
+            else if (!string.IsNullOrWhiteSpace(alarmName))
+            {
+                IReadOnlyList<RuntimeAlarmRow> named = bridge.ListLiveAlarms("NAME=" + alarmName);
+                RuntimeAlarmRow resolved = FirstRow(named);
+                if (resolved == null)
+                {
+                    throw AlarmNotFound(action, null, alarmName);
+                }
+
+                if (string.IsNullOrWhiteSpace(resolved.Tag))
+                {
+                    throw AlarmValidation(
+                        "Argument 'alarm_name' resolved to an alarm row without a TAG.",
+                        "alarm_name");
+                }
+
+                targetTag = resolved.Tag.Trim();
+            }
+            else
+            {
+                throw AlarmValidation(
+                    "Argument 'tag' (or 'alarm_name') is required for action '" + action + "'.",
+                    "tag");
+            }
+
+            RejectInjectionChars(targetTag, "tag", true);
+            string effectiveCluster = cluster ?? string.Empty;
+
+            IReadOnlyList<RuntimeAlarmRow> beforeRows = bridge.ListLiveAlarms("TAG=" + targetTag);
+            RuntimeAlarmRow before = FirstRow(beforeRows);
+            if (before == null)
+            {
+                throw AlarmNotFound(action, targetTag, null);
+            }
+
+            string expression;
+            if (action == "ack")
+            {
+                expression = AlarmTagExpression("AlarmAckTag", targetTag, effectiveCluster, false, 0, null);
+            }
+            else if (action == "enable")
+            {
+                expression = AlarmTagExpression("AlarmEnableTag", targetTag, effectiveCluster, false, 0, null);
+            }
+            else
+            {
+                bool fourArg = comment != null || endTimeEpoch != 0;
+                expression = AlarmTagExpression("AlarmDisableTag", targetTag, effectiveCluster, fourArg, endTimeEpoch, comment);
+            }
+
+            var baseDetails = new Dictionary<string, object>
+            {
+                { "action", action },
+                { "tag", targetTag },
+                { "cluster", effectiveCluster }
+            };
+            RuntimeCicodeCallResult call = ExecuteAlarmCicodeChecked(bridge, expression, baseDetails);
+
+            IReadOnlyList<RuntimeAlarmRow> afterRows = bridge.ListLiveAlarms("TAG=" + targetTag);
+            RuntimeAlarmRow after = FirstRow(afterRows);
+
+            LogInfo("runtime_alarm_action executed: action '" + action + "' tag '" + targetTag
+                + "' cluster '" + effectiveCluster + "' (outcome=success).");
+            var data = new Dictionary<string, object>
+            {
+                { "action", action },
+                { "tag", targetTag },
+                { "cluster", effectiveCluster },
+                { "success", true },
+                { "expression", expression },
+                { "cicode_result", call.Result != null ? call.Result.Trim() : string.Empty },
+                { "return_value", call.ReturnValue },
+                { "state_numeric_before", StateNumericBoxed(before) },
+                { "state_numeric_after", StateNumericBoxed(after) },
+                { "disabled", after != null && IsAlarmDisabled(after) },
+                { "acknowledged", AlarmAcknowledgedBoxed(after) },
+                { "alarm_before", AlarmWireOrNull(before) },
+                { "alarm_after", AlarmWireOrNull(after) }
+            };
+            return ToolResult.Success(data);
+        }
+
+        /// <summary>
+        /// Queries archived historical trend samples (read-only — no Write
+        /// Gate needed). Builds the spike-locked 8-arg command
+        /// <c>TRNQUERY,&lt;endUnixUtc&gt;,&lt;endMs&gt;,&lt;periodSec&gt;,&lt;numSamples&gt;,&lt;tagRef&gt;,0,1</c>
+        /// (tagRef is <c>cluster.trend_name</c> when a cluster is given),
+        /// where <c>numSamples = Min(max_samples+2, Ceil(duration/period)+2)</c>.
+        /// Window: explicit ISO-8601 UTC <c>start_time</c>/<c>end_time</c>, or
+        /// <c>duration_seconds</c> (default 60, bounded 1..86400) ending at
+        /// <c>end_time</c>/now; <c>sample_period_seconds</c> default 2 bounded
+        /// 1..3600; <c>max_samples</c> default 200 clamped to 2000. Samples
+        /// are sorted ascending client-side (Citect returns newest-first),
+        /// clipped to the window and to the latest <c>max_samples</c>.
+        /// QUALITY decode: value_type = quality &amp; 0xF, value_quality =
+        /// (quality &gt;&gt; 4) &amp; 0xF; a sample is valid when value_type != 0
+        /// (None rows are marked <c>valid:false</c>) and its VALUE parses —
+        /// summary statistics (<c>count</c>/<c>valid_count</c>/<c>min</c>/
+        /// <c>max</c>/<c>avg</c>/<c>first_value</c>/<c>last_value</c>/<c>changed</c>)
+        /// are computed over the valid numeric samples in the returned set.
+        /// </summary>
+        public ToolResult RuntimeQueryTrends(IReadOnlyDictionary<string, object> arguments)
+        {
+            string trendName = TopologyToolArguments.OptionalString(arguments, "trend_name");
+            if (string.IsNullOrWhiteSpace(trendName))
+            {
+                throw AlarmValidation("Argument 'trend_name' is required.", "trend_name");
+            }
+
+            RejectTrendNameChars(trendName.Trim(), "trend_name");
+            string cluster = TopologyToolArguments.OptionalString(arguments, "cluster");
+            if (!string.IsNullOrWhiteSpace(cluster))
+            {
+                RejectTrendNameChars(cluster.Trim(), "cluster");
+            }
+            else
+            {
+                cluster = null;
+            }
+
+            int period = TopologyToolArguments.GetInt(arguments, "sample_period_seconds", 2);
+            if (period < 1 || period > 3600)
+            {
+                throw AlarmValidation(
+                    "Argument 'sample_period_seconds' must be between 1 and 3600.",
+                    "sample_period_seconds");
+            }
+
+            int maxSamplesRaw = TopologyToolArguments.GetInt(arguments, "max_samples", 200);
+            if (maxSamplesRaw < 1)
+            {
+                throw AlarmValidation("Argument 'max_samples' must be at least 1.", "max_samples");
+            }
+
+            int maxSamples = Math.Min(maxSamplesRaw, 2000);
+
+            int durationSeconds = TopologyToolArguments.GetInt(arguments, "duration_seconds", 60);
+            if (durationSeconds < 1 || durationSeconds > 86400)
+            {
+                throw AlarmValidation(
+                    "Argument 'duration_seconds' must be between 1 and 86400.",
+                    "duration_seconds");
+            }
+
+            DateTimeOffset? start = ReadOptionalUtc(arguments, "start_time");
+            DateTimeOffset? end = ReadOptionalUtc(arguments, "end_time");
+            DateTimeOffset startUtc;
+            DateTimeOffset endUtc;
+            if (start.HasValue && end.HasValue)
+            {
+                startUtc = start.Value;
+                endUtc = end.Value;
+                if (endUtc <= startUtc)
+                {
+                    throw AlarmValidation(
+                        "Arguments 'start_time'/'end_time' must span a positive window (end_time after start_time).",
+                        "end_time");
+                }
+
+                if ((endUtc - startUtc).TotalSeconds > 86400)
+                {
+                    throw AlarmValidation(
+                        "Arguments 'start_time'/'end_time' span must not exceed 86400 seconds.",
+                        "end_time");
+                }
+            }
+            else if (start.HasValue)
+            {
+                startUtc = start.Value;
+                endUtc = startUtc.AddSeconds(durationSeconds);
+            }
+            else if (end.HasValue)
+            {
+                endUtc = end.Value;
+                startUtc = endUtc.AddSeconds(-durationSeconds);
+            }
+            else
+            {
+                endUtc = TruncateToMilliseconds(DateTimeOffset.UtcNow);
+                startUtc = endUtc.AddSeconds(-durationSeconds);
+            }
+
+            double spanSeconds = (endUtc - startUtc).TotalSeconds;
+            int numSamples = (int)Math.Min(
+                (double)(maxSamples + 2),
+                Math.Ceiling(spanSeconds / period) + 2);
+            if (numSamples < 2)
+            {
+                numSamples = 2;
+            }
+
+            long endUnix = (long)Math.Floor((endUtc - TrendEpoch).TotalSeconds);
+            int endMs = endUtc.Millisecond;
+            string tagRef = cluster != null ? cluster + "." + trendName.Trim() : trendName.Trim();
+            string tableName = string.Format(
+                CultureInfo.InvariantCulture,
+                "TRNQUERY,{0},{1},{2},{3},{4},0,1",
+                endUnix, endMs, period, numSamples, tagRef);
+
+            ICtApiRuntimeBridge bridge = RequireBridge();
+            IReadOnlyList<RuntimeTrendSampleRaw> rawRows = bridge.QueryTrendSamples(tableName);
+
+            var points = new List<TrendSamplePoint>();
+            if (rawRows != null)
+            {
+                foreach (RuntimeTrendSampleRaw raw in rawRows)
+                {
+                    TrendSamplePoint point = ParseTrendPoint(raw);
+                    if (point != null)
+                    {
+                        points.Add(point);
+                    }
+                }
+            }
+
+            points.Sort(delegate(TrendSamplePoint left, TrendSamplePoint right)
+            {
+                return left.Timestamp.CompareTo(right.Timestamp);
+            });
+
+            var clipped = new List<TrendSamplePoint>();
+            foreach (TrendSamplePoint point in points)
+            {
+                if (point.Timestamp >= startUtc && point.Timestamp <= endUtc)
+                {
+                    clipped.Add(point);
+                }
+            }
+
+            if (clipped.Count > maxSamples)
+            {
+                clipped.RemoveRange(0, clipped.Count - maxSamples);
+            }
+
+            var samples = new List<object>();
+            int validCount = 0;
+            double? min = null;
+            double? max = null;
+            double sum = 0;
+            double? first = null;
+            double? last = null;
+            foreach (TrendSamplePoint point in clipped)
+            {
+                samples.Add(new Dictionary<string, object>
+                {
+                    { "timestamp", FormatUtc(point.Timestamp) },
+                    { "value", point.Value.HasValue ? (object)point.Value.Value : null },
+                    { "valid", point.Valid },
+                    { "quality", point.Quality },
+                    { "value_type", point.ValueType },
+                    { "value_quality", point.ValueQuality },
+                    { "last_value_quality", point.LastValueQuality },
+                    { "partial", point.Partial }
+                });
+
+                if (point.Valid && point.Value.HasValue)
+                {
+                    validCount++;
+                    double value = point.Value.Value;
+                    if (!min.HasValue || value < min.Value) min = value;
+                    if (!max.HasValue || value > max.Value) max = value;
+                    if (!first.HasValue) first = value;
+                    last = value;
+                    sum += value;
+                }
+            }
+
+            var statistics = new Dictionary<string, object>
+            {
+                { "count", clipped.Count },
+                { "valid_count", validCount },
+                { "min", min.HasValue ? (object)min.Value : null },
+                { "max", max.HasValue ? (object)max.Value : null },
+                { "avg", validCount > 0 ? (object)(sum / validCount) : null },
+                { "first_value", first.HasValue ? (object)first.Value : null },
+                { "last_value", last.HasValue ? (object)last.Value : null },
+                { "changed", validCount >= 2 && min.HasValue && max.HasValue && min.Value != max.Value }
+            };
+
+            var data = new Dictionary<string, object>
+            {
+                { "trend_name", trendName.Trim() },
+                { "cluster", cluster },
+                { "tag_ref", tagRef },
+                { "start_time", FormatUtc(startUtc) },
+                { "end_time", FormatUtc(endUtc) },
+                { "sample_period_seconds", period },
+                { "max_samples", maxSamples },
+                { "samples", samples },
+                { "statistics", statistics }
+            };
+            return ToolResult.Success(data);
+        }
+
+        private ToolResult AlarmFanOut(
+            ICtApiRuntimeBridge bridge, string action, string serverFilter,
+            int? category, string cluster, bool? all)
+        {
+            IReadOnlyList<RuntimeAlarmRow> rows = bridge.ListLiveAlarms(serverFilter);
+            var results = new List<object>();
+            int succeeded = 0;
+            int failed = 0;
+            int total = 0;
+
+            if (rows != null)
+            {
+                foreach (RuntimeAlarmRow row in rows)
+                {
+                    if (row == null || string.IsNullOrWhiteSpace(row.Tag))
+                    {
+                        continue;
+                    }
+
+                    if (!IsAlarmActive(row) || IsAlarmDisabled(row))
+                    {
+                        continue;
+                    }
+
+                    total++;
+                    string tag = row.Tag.Trim();
+                    string rowCluster = !string.IsNullOrWhiteSpace(row.Cluster)
+                        ? row.Cluster.Trim()
+                        : (cluster ?? string.Empty);
+                    string expression = AlarmTagExpression("AlarmAckTag", tag, rowCluster, false, 0, null);
+
+                    if (ContainsInjectionChars(tag, true) || ContainsInjectionChars(rowCluster, true))
+                    {
+                        failed++;
+                        results.Add(new Dictionary<string, object>
+                        {
+                            { "tag", tag },
+                            { "cluster", rowCluster },
+                            { "success", false },
+                            { "expression", expression },
+                            { "cicode_result", null },
+                            { "citect_status", null },
+                            { "error", "Alarm TAG/CLUSTER contains characters that cannot be sent to Cicode safely." }
+                        });
+                        continue;
+                    }
+
+                    var baseDetails = new Dictionary<string, object>
+                    {
+                        { "action", action },
+                        { "tag", tag },
+                        { "cluster", rowCluster }
+                    };
+                    try
+                    {
+                        RuntimeCicodeCallResult call = ExecuteAlarmCicodeChecked(bridge, expression, baseDetails);
+                        succeeded++;
+                        results.Add(new Dictionary<string, object>
+                        {
+                            { "tag", tag },
+                            { "cluster", rowCluster },
+                            { "success", true },
+                            { "expression", expression },
+                            { "cicode_result", call.Result != null ? call.Result.Trim() : string.Empty },
+                            { "return_value", call.ReturnValue },
+                            { "citect_status", null },
+                            { "error", null }
+                        });
+                    }
+                    catch (ToolException ex)
+                    {
+                        var detailsDict = ex.Details as IDictionary<string, object>;
+                        object reason;
+                        if (detailsDict != null
+                            && detailsDict.TryGetValue("reason", out reason)
+                            && (string.Equals(reason as string, ReasonRuntimeNotRunning, StringComparison.Ordinal)
+                                || string.Equals(reason as string, ReasonCtapiTransportFailed, StringComparison.Ordinal)))
+                        {
+                            throw;
+                        }
+
+                        failed++;
+                        object cicodeResult = null;
+                        object citectStatus = null;
+                        if (detailsDict != null)
+                        {
+                            detailsDict.TryGetValue("cicode_result", out cicodeResult);
+                            detailsDict.TryGetValue("citect_status", out citectStatus);
+                        }
+
+                        results.Add(new Dictionary<string, object>
+                        {
+                            { "tag", tag },
+                            { "cluster", rowCluster },
+                            { "success", false },
+                            { "expression", expression },
+                            { "cicode_result", cicodeResult },
+                            { "citect_status", citectStatus },
+                            { "error", ex.Message }
+                        });
+                    }
+                }
+            }
+
+            var data = new Dictionary<string, object>
+            {
+                { "action", action },
+                { "category", category.HasValue ? (object)category.Value : null },
+                { "cluster", cluster },
+                { "success", failed == 0 },
+                { "total", total },
+                { "succeeded_count", succeeded },
+                { "failed_count", failed },
+                { "results", results }
+            };
+            if (all.HasValue)
+            {
+                data["all"] = all.Value;
+            }
+
+            LogInfo("runtime_alarm_action executed: action '" + action + "' fan-out (total=" + total
+                + ", succeeded=" + succeeded + ", failed=" + failed + ").");
             return ToolResult.Success(data);
         }
 
@@ -1214,6 +1836,556 @@ namespace CitechMcp.Core.Runtime
                         "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(message, "tag_names"))
                     }
                 }));
+        }
+
+        // ------------------------------------------------------------------
+        // Issue #73 helpers (alarms + trends)
+        // ------------------------------------------------------------------
+
+        private static readonly DateTimeOffset TrendEpoch =
+            new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        private sealed class TrendSamplePoint
+        {
+            public DateTimeOffset Timestamp { get; set; }
+
+            public double? Value { get; set; }
+
+            public bool Valid { get; set; }
+
+            public long Quality { get; set; }
+
+            public int ValueType { get; set; }
+
+            public int ValueQuality { get; set; }
+
+            public int LastValueQuality { get; set; }
+
+            public bool Partial { get; set; }
+        }
+
+        private static ToolException AlarmValidation(string message, string field)
+        {
+            return TopologyToolArguments.Validation(
+                message,
+                TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                {
+                    {
+                        "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(message, field))
+                    }
+                }));
+        }
+
+        private static string ReadAlarmStateFilter(IReadOnlyDictionary<string, object> arguments)
+        {
+            string raw = TopologyToolArguments.OptionalString(arguments, "state");
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return "all";
+            }
+
+            string normalized = raw.Trim().ToLowerInvariant();
+            if (normalized != "all" && normalized != "active" && normalized != "off"
+                && normalized != "on" && normalized != "disabled" && normalized != "unacknowledged")
+            {
+                throw AlarmValidation(
+                    "Argument 'state' must be one of all, active, off, on, disabled, unacknowledged.",
+                    "state");
+            }
+
+            return normalized;
+        }
+
+        private static string ReadOptionalFilterString(IReadOnlyDictionary<string, object> arguments, string name)
+        {
+            string value = TopologyToolArguments.OptionalString(arguments, name);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+
+            RejectInjectionChars(value, name, true);
+            return value;
+        }
+
+        private static string ReadOptionalComment(IReadOnlyDictionary<string, object> arguments)
+        {
+            object value;
+            if (arguments == null || !arguments.TryGetValue("comment", out value) || value == null)
+            {
+                return null;
+            }
+
+            string text = value as string;
+            if (text == null)
+            {
+                throw AlarmValidation("Argument 'comment' must be a string.", "comment");
+            }
+
+            RejectInjectionChars(text, "comment", false);
+            return text;
+        }
+
+        private static int? ReadOptionalCategory(IReadOnlyDictionary<string, object> arguments)
+        {
+            object value;
+            if (arguments == null || !arguments.TryGetValue("category", out value) || value == null)
+            {
+                return null;
+            }
+
+            int parsed;
+            if (!TopologyToolArguments.TryToInt(value, out parsed) || parsed < 0)
+            {
+                throw AlarmValidation(
+                    "Argument 'category' must be a non-negative integer.",
+                    "category");
+            }
+
+            return parsed;
+        }
+
+        private static long ReadOptionalLong(
+            IReadOnlyDictionary<string, object> arguments, string name, long defaultValue)
+        {
+            object value;
+            if (arguments == null || !arguments.TryGetValue(name, out value) || value == null)
+            {
+                return defaultValue;
+            }
+
+            if (value is long)
+            {
+                return (long)value;
+            }
+
+            if (value is int)
+            {
+                return (int)value;
+            }
+
+            if (value is double)
+            {
+                double d = (double)value;
+                if (!double.IsNaN(d) && !double.IsInfinity(d) && d == Math.Truncate(d)
+                    && d >= long.MinValue && d <= long.MaxValue)
+                {
+                    return (long)d;
+                }
+            }
+
+            string text = value as string;
+            long parsed;
+            if (text != null && long.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+            {
+                return parsed;
+            }
+
+            throw AlarmValidation("Argument '" + name + "' must be an integer.", name);
+        }
+
+        private static bool ContainsInjectionChars(string value, bool forbidEquals)
+        {
+            if (value == null)
+            {
+                return false;
+            }
+
+            foreach (char ch in value)
+            {
+                if (char.IsControl(ch) || ch == '"' || ch == ';' || (forbidEquals && ch == '='))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void RejectInjectionChars(string value, string field, bool forbidEquals)
+        {
+            if (ContainsInjectionChars(value, forbidEquals))
+            {
+                throw AlarmValidation(
+                    "Argument '" + field + "' contains characters that are not permitted (quotes, ';'"
+                    + (forbidEquals ? ", '='" : string.Empty) + ", or control characters).",
+                    field);
+            }
+        }
+
+        private static void RejectTrendNameChars(string value, string field)
+        {
+            foreach (char ch in value)
+            {
+                if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch == ',' || ch == '"'
+                    || ch == '\'' || ch == ';' || ch == '=')
+                {
+                    throw AlarmValidation(
+                        "Argument '" + field + "' contains characters that are not permitted in a TRNQUERY tag reference (whitespace, ',', quotes, ';', '=', or control characters).",
+                        field);
+                }
+            }
+        }
+
+        private static string BuildAlarmServerFilter(string cluster, int? category, string tag, string namePattern)
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(cluster))
+            {
+                parts.Add("CLUSTER=" + cluster.Trim());
+            }
+
+            if (category.HasValue)
+            {
+                parts.Add("CATEGORY=" + category.Value.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (!string.IsNullOrWhiteSpace(tag))
+            {
+                parts.Add("TAG=" + tag.Trim());
+            }
+
+            if (!string.IsNullOrWhiteSpace(namePattern))
+            {
+                parts.Add("NAME=" + namePattern.Trim());
+            }
+
+            return parts.Count == 0 ? null : string.Join(";", parts);
+        }
+
+        private static bool IsAlarmActive(RuntimeAlarmRow row)
+        {
+            string state = row != null && row.State != null ? row.State.Trim() : string.Empty;
+            return state.Length > 0 && !string.Equals(state, "OFF", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static int? StateNumericOf(RuntimeAlarmRow row)
+        {
+            return row == null ? null : TryParseIntRaw(row.StateNumericRaw);
+        }
+
+        private static bool IsAlarmDisabled(RuntimeAlarmRow row)
+        {
+            int? numeric = StateNumericOf(row);
+            return numeric.HasValue && (numeric.Value & RuntimeCtApiErrors.StateNumericDisableMask) != 0;
+        }
+
+        /// <summary>
+        /// Spike-derived acknowledged flag: acked iff
+        /// <c>(STATENUMERIC &amp; 0x30) == 0x10</c> (digital pair 161 unack
+        /// 0x20 → 209 ack 0x10; analog unack 430 also carries 0x20). Null
+        /// when STATENUMERIC is missing/unparseable. Remaining bits opaque.
+        /// </summary>
+        private static bool? AlarmAcknowledged(RuntimeAlarmRow row)
+        {
+            int? numeric = StateNumericOf(row);
+            if (!numeric.HasValue)
+            {
+                return null;
+            }
+
+            return (numeric.Value & 0x30) == 0x10;
+        }
+
+        private static bool MatchesAlarmState(RuntimeAlarmRow row, string state)
+        {
+            switch (state)
+            {
+                case "active":
+                    return IsAlarmActive(row);
+                case "off":
+                    return string.Equals(
+                        row.State != null ? row.State.Trim() : string.Empty,
+                        "OFF", StringComparison.OrdinalIgnoreCase);
+                case "on":
+                    return string.Equals(
+                        row.State != null ? row.State.Trim() : string.Empty,
+                        "ON", StringComparison.OrdinalIgnoreCase);
+                case "disabled":
+                    return IsAlarmDisabled(row);
+                case "unacknowledged":
+                    bool? acknowledged = AlarmAcknowledged(row);
+                    return IsAlarmActive(row) && !IsAlarmDisabled(row)
+                        && acknowledged.HasValue && !acknowledged.Value;
+                default:
+                    return true;
+            }
+        }
+
+        private static int? TryParseIntRaw(string text)
+        {
+            int parsed;
+            if (text != null && int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+            {
+                return parsed;
+            }
+
+            return null;
+        }
+
+        private static object IntOrRaw(string text)
+        {
+            int? parsed = TryParseIntRaw(text);
+            if (parsed.HasValue)
+            {
+                return parsed.Value;
+            }
+
+            return text;
+        }
+
+        private static object StateNumericBoxed(RuntimeAlarmRow row)
+        {
+            int? numeric = StateNumericOf(row);
+            return numeric.HasValue ? (object)numeric.Value : null;
+        }
+
+        private static object AlarmAcknowledgedBoxed(RuntimeAlarmRow row)
+        {
+            bool? acknowledged = row == null ? null : AlarmAcknowledged(row);
+            return acknowledged.HasValue ? (object)acknowledged.Value : null;
+        }
+
+        private static Dictionary<string, object> AlarmWireOrNull(RuntimeAlarmRow row)
+        {
+            return row == null ? null : AlarmWire(row);
+        }
+
+        private static Dictionary<string, object> AlarmWire(RuntimeAlarmRow row)
+        {
+            return new Dictionary<string, object>
+            {
+                { "tag", row.Tag },
+                { "name", row.Name },
+                { "desc", row.Desc },
+                { "state", row.State },
+                { "category", IntOrRaw(row.Category) },
+                { "priority", IntOrRaw(row.Priority) },
+                { "cluster", row.Cluster },
+                { "area", row.Area },
+                { "equipment", row.Equipment },
+                { "alarm_type", row.AlarmType },
+                { "value", row.Value },
+                { "high", row.High },
+                { "low", row.Low },
+                { "highhigh", row.HighHigh },
+                { "lowlow", row.LowLow },
+                { "time", row.Time },
+                { "date", row.Date },
+                { "almcomment", row.AlmComment },
+                { "state_desc", row.StateDesc },
+                { "state_numeric", StateNumericBoxed(row) },
+                { "recno", IntOrRaw(row.RecNo) },
+                { "active", IsAlarmActive(row) },
+                { "disabled", IsAlarmDisabled(row) },
+                { "acknowledged", AlarmAcknowledgedBoxed(row) }
+            };
+        }
+
+        private static RuntimeAlarmRow FirstRow(IReadOnlyList<RuntimeAlarmRow> rows)
+        {
+            if (rows != null)
+            {
+                foreach (RuntimeAlarmRow row in rows)
+                {
+                    if (row != null)
+                    {
+                        return row;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static ToolException AlarmNotFound(string action, string tag, string alarmName)
+        {
+            var details = new Dictionary<string, object>
+            {
+                { "reason", "alarm_not_found" },
+                { "action", action }
+            };
+            string message;
+            if (tag != null)
+            {
+                details["tag"] = tag;
+                message = "Alarm '" + tag + "' was not found in the live Alarm table.";
+            }
+            else
+            {
+                details["alarm_name"] = alarmName;
+                message = "Alarm named '" + alarmName + "' was not found in the live Alarm table.";
+            }
+
+            return new ToolException(ToolErrorCode.NotFound, message, details);
+        }
+
+        private static string AlarmTagExpression(
+            string function, string tag, string cluster, bool fourArg, long endTimeEpoch, string comment)
+        {
+            if (fourArg)
+            {
+                return function + "(\"" + tag + "\", \"" + cluster + "\", "
+                    + endTimeEpoch.ToString(CultureInfo.InvariantCulture)
+                    + ", \"" + (comment ?? string.Empty) + "\")";
+            }
+
+            return function + "(\"" + tag + "\", \"" + cluster + "\")";
+        }
+
+        /// <summary>
+        /// Spike-locked ctCicode success rule for alarm actions: return != 0
+        /// AND trimmed result string == "0". Win32 transport gles are
+        /// whole-call errors (mirror <see cref="RuntimeCallCicode"/>);
+        /// everything else (non-zero numeric result such as 403/274, or
+        /// ret == 0) is a validation_failed carrying the raw result/gle/status.
+        /// </summary>
+        private RuntimeCicodeCallResult ExecuteAlarmCicodeChecked(
+            ICtApiRuntimeBridge bridge, string expression, Dictionary<string, object> baseDetails)
+        {
+            RuntimeCicodeCallResult result = bridge.CallCicode(expression);
+            if (result == null)
+            {
+                var nullDetails = new Dictionary<string, object>(baseDetails);
+                nullDetails["expression"] = expression;
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Runtime bridge returned no result for runtime_alarm_action.",
+                    nullDetails);
+            }
+
+            if (!result.Success
+                && result.Gle.HasValue
+                && result.Gle.Value != 0
+                && !RuntimeCtApiErrors.IsCitectError(result.Gle.Value))
+            {
+                uint gle = result.Gle.Value;
+                bool notRunning = RuntimeCtApiErrors.IsNotRunningGle(gle);
+                var details = new Dictionary<string, object>(baseDetails);
+                details["expression"] = expression;
+                details["gle"] = gle;
+                details["citect_status"] = result.CitectStatus.HasValue ? (object)result.CitectStatus.Value : null;
+                details["reason"] = notRunning ? ReasonRuntimeNotRunning : ReasonCtapiTransportFailed;
+                string message = !string.IsNullOrEmpty(result.ErrorMessage)
+                    ? result.ErrorMessage
+                    : "ctCicode failed (gle=" + gle + ").";
+                LogWarning("runtime_alarm_action executed: expression '" + TruncateForLog(expression, LogExpressionHeadChars)
+                    + "' failed (outcome=failed, gle=" + gle + ").");
+                throw new ToolException(
+                    notRunning ? ToolErrorCode.ValidationFailed : ToolErrorCode.InternalError,
+                    message,
+                    details);
+            }
+
+            string resultTrimmed = (result.Result ?? string.Empty).Trim();
+            if (result.ReturnValue != 0 && resultTrimmed == "0")
+            {
+                return result;
+            }
+
+            int parsedStatus;
+            int? status = int.TryParse(resultTrimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedStatus)
+                ? (int?)parsedStatus
+                : result.CitectStatus;
+            var failureDetails = new Dictionary<string, object>(baseDetails);
+            failureDetails["expression"] = expression;
+            failureDetails["cicode_result"] = resultTrimmed;
+            failureDetails["return_value"] = result.ReturnValue;
+            failureDetails["gle"] = result.Gle.HasValue ? (object)result.Gle.Value : null;
+            failureDetails["citect_status"] = status.HasValue ? (object)status.Value : null;
+            failureDetails["reason"] = "alarm_action_failed";
+            string failureMessage = "Alarm action failed: Cicode expression '"
+                + TruncateForLog(expression, LogExpressionHeadChars)
+                + "' returned result '" + resultTrimmed + "'"
+                + (status.HasValue ? " (citect_status=" + status.Value + ")" : string.Empty)
+                + (result.Gle.HasValue ? " (gle=" + result.Gle.Value + ")" : string.Empty) + ".";
+            LogWarning("runtime_alarm_action failed: " + failureMessage);
+            throw new ToolException(ToolErrorCode.ValidationFailed, failureMessage, failureDetails);
+        }
+
+        private static DateTimeOffset? ReadOptionalUtc(
+            IReadOnlyDictionary<string, object> arguments, string name)
+        {
+            object value;
+            if (arguments == null || !arguments.TryGetValue(name, out value) || value == null)
+            {
+                return null;
+            }
+
+            string text = value as string;
+            if (text == null)
+            {
+                throw AlarmValidation("Argument '" + name + "' must be an ISO-8601 UTC date/time string.", name);
+            }
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return null;
+            }
+
+            DateTimeOffset parsed;
+            if (!DateTimeOffset.TryParse(
+                text.Trim(), CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out parsed))
+            {
+                throw AlarmValidation("Argument '" + name + "' must be an ISO-8601 UTC date/time string.", name);
+            }
+
+            return parsed.ToUniversalTime();
+        }
+
+        private static DateTimeOffset TruncateToMilliseconds(DateTimeOffset value)
+        {
+            long ticks = value.Ticks - (value.Ticks % TimeSpan.TicksPerMillisecond);
+            return new DateTimeOffset(ticks, TimeSpan.Zero);
+        }
+
+        private static string FormatUtc(DateTimeOffset value)
+        {
+            return value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+        }
+
+        private static TrendSamplePoint ParseTrendPoint(RuntimeTrendSampleRaw raw)
+        {
+            if (raw == null)
+            {
+                return null;
+            }
+
+            DateTimeOffset timestamp;
+            try
+            {
+                timestamp = TrendEpoch.AddSeconds(raw.DateTimeSeconds).AddMilliseconds(raw.MSeconds);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            long quality;
+            bool qualityParsed = long.TryParse(
+                raw.QualityRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out quality);
+            if (!qualityParsed)
+            {
+                quality = 0;
+            }
+
+            double parsedValue;
+            bool valueParsed = double.TryParse(
+                raw.ValueRaw, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedValue);
+
+            int valueType = qualityParsed ? (int)(quality & 0xF) : 0;
+            return new TrendSamplePoint
+            {
+                Timestamp = timestamp,
+                Value = valueParsed ? (double?)parsedValue : null,
+                Valid = qualityParsed && valueParsed && valueType != 0,
+                Quality = quality,
+                ValueType = valueType,
+                ValueQuality = qualityParsed ? (int)((quality >> 4) & 0xF) : 0,
+                LastValueQuality = qualityParsed ? (int)((quality >> 8) & 0xF) : 0,
+                Partial = qualityParsed && ((quality >> 12) & 1) != 0
+            };
         }
 
         /// <summary>

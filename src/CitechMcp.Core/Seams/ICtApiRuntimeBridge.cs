@@ -110,6 +110,41 @@ namespace CitechMcp.Core.Seams
         RuntimeCicodeCallResult CallCicode(string expression);
 
         /// <summary>
+        /// Enumerates live **Alarms** over CtAPI (Issue #73, ADR-0024
+        /// Phase-0 Spike Probe 1): <c>ctFindFirst(h, "Alarm", serverFilter)</c>
+        /// + <c>ctFindNext</c> + <c>ctGetProperty(DBTYPE_STR)</c> for the
+        /// Spike-verified `Alarm` fields, on a fresh per-call connection
+        /// (same lifecycle as <see cref="ReadTags"/>). A null/empty filter
+        /// returns all configured alarms (active and off alike). An empty
+        /// result (status 347 on the first search) returns an empty list —
+        /// it is NOT an error for alarm listing. Invalid filter (413) and
+        /// invalid search (274) throw <c>validation_failed</c> with the raw
+        /// gle/citect_status in details; load/connect/not-running failures
+        /// throw exactly like <see cref="ReadTags"/>. Individual properties
+        /// that fail to read (348) are skipped (null on the row). Client-side
+        /// `state` filtering/counts are the Core service's job, not this
+        /// seam's.
+        /// </summary>
+        IReadOnlyList<RuntimeAlarmRow> ListLiveAlarms(string serverFilter);
+
+        /// <summary>
+        /// Enumerates raw historical trend samples (Issue #73, ADR-0024
+        /// Phase-0 Spike Probe 3): <c>ctFindFirst(h, trnQueryTableName, NULL)</c>
+        /// with the 8-arg `TRNQUERY,&lt;endUnixUtc&gt;,&lt;endMs&gt;,&lt;periodSec&gt;,&lt;numSamples&gt;,&lt;tagRef&gt;,0,1`
+        /// command in the table-name slot (built by the Core service,
+        /// passed verbatim here), reading `DATETIME`/`MSECONDS`/`VALUE`/
+        /// `QUALITY` via `ctGetProperty(DBTYPE_STR)`, on a fresh per-call
+        /// connection. Rows arrive newest-first (vendor order is not
+        /// trusted — the service sorts ascending). An empty lookup (347)
+        /// throws <c>not_found</c> and a malformed search (274) throws
+        /// <c>validation_failed</c>, both with the raw status in details;
+        /// load/connect/not-running failures throw exactly like
+        /// <see cref="ReadTags"/>. `ctFindNumRecords` is never used for
+        /// trend searches (status 256 on this build, per the spike).
+        /// </summary>
+        IReadOnlyList<RuntimeTrendSampleRaw> QueryTrendSamples(string trnQueryTableName);
+
+        /// <summary>
         /// <c>PrintWindow</c> capture of the **Runtime** Client window
         /// as a <see cref="PreviewCapture"/> with
         /// <c>capture_source="runtime_window"</c> (existing image

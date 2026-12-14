@@ -16,7 +16,9 @@ namespace CitechMcp.Server.Runtime
     /// satellite <c>Citect.Platform.Transport.Interfaces</c> is probed
     /// from the AppDomain base only) → <c>LoadLibrary(full path)</c> →
     /// <c>GetProcAddress</c> for <c>ctOpen</c>/<c>ctClose</c>/
-    /// <c>ctTagRead</c>/<c>ctTagWrite</c>/<c>ctCicode</c>. A naive
+    /// <c>ctTagRead</c>/<c>ctTagWrite</c>/<c>ctCicode</c> plus (Issue #73)
+    /// <c>ctFindFirst</c>/<c>ctFindNext</c>/<c>ctGetProperty</c>/
+    /// <c>ctFindClose</c>. A naive
     /// <c>[DllImport("ctapi.dll")]</c> would
     /// hit <c>gle=126</c> and the managed-satellite
     /// <see cref="FileNotFoundException"/> inside <c>ctOpen</c>; both
@@ -39,6 +41,11 @@ namespace CitechMcp.Server.Runtime
         /// </summary>
         internal const int CicodeResultBufferChars = 4096;
 
+        /// <summary><c>DBTYPE_STR</c> (`ctapi.h`): the `ctGetProperty` type argument for string reads (Issue #73 spike — every `Alarm` field and every `TRNQUERY` field is read as STR).</summary>
+        internal const uint DbTypeStr = 129;
+
+        private const int PropertyBufferChars = 4096;
+
         private readonly ICitectHostEnvironment _host;
         private readonly object _gate = new object();
 
@@ -53,6 +60,10 @@ namespace CitechMcp.Server.Runtime
         private CtTagReadDelegate _ctTagRead;
         private CtTagWriteDelegate _ctTagWrite;
         private CtCicodeDelegate _ctCicode;
+        private CtFindFirstDelegate _ctFindFirst;
+        private CtFindNextDelegate _ctFindNext;
+        private CtGetPropertyDelegate _ctGetProperty;
+        private CtFindCloseDelegate _ctFindClose;
 
         public NativeCtApi(ICitectHostEnvironment host)
         {
@@ -128,11 +139,19 @@ namespace CitechMcp.Server.Runtime
                 IntPtr readPtr = NativeMethods.GetProcAddress(module, "ctTagRead");
                 IntPtr writePtr = NativeMethods.GetProcAddress(module, "ctTagWrite");
                 IntPtr cicodePtr = NativeMethods.GetProcAddress(module, "ctCicode");
+                IntPtr findFirstPtr = NativeMethods.GetProcAddress(module, "ctFindFirst");
+                IntPtr findNextPtr = NativeMethods.GetProcAddress(module, "ctFindNext");
+                IntPtr getPropertyPtr = NativeMethods.GetProcAddress(module, "ctGetProperty");
+                IntPtr findClosePtr = NativeMethods.GetProcAddress(module, "ctFindClose");
                 string missing = openPtr == IntPtr.Zero ? "ctOpen"
                     : closePtr == IntPtr.Zero ? "ctClose"
                     : readPtr == IntPtr.Zero ? "ctTagRead"
                     : writePtr == IntPtr.Zero ? "ctTagWrite"
                     : cicodePtr == IntPtr.Zero ? "ctCicode"
+                    : findFirstPtr == IntPtr.Zero ? "ctFindFirst"
+                    : findNextPtr == IntPtr.Zero ? "ctFindNext"
+                    : getPropertyPtr == IntPtr.Zero ? "ctGetProperty"
+                    : findClosePtr == IntPtr.Zero ? "ctFindClose"
                     : null;
                 if (missing != null)
                 {
@@ -146,6 +165,10 @@ namespace CitechMcp.Server.Runtime
                 _ctTagRead = (CtTagReadDelegate)Marshal.GetDelegateForFunctionPointer(readPtr, typeof(CtTagReadDelegate));
                 _ctTagWrite = (CtTagWriteDelegate)Marshal.GetDelegateForFunctionPointer(writePtr, typeof(CtTagWriteDelegate));
                 _ctCicode = (CtCicodeDelegate)Marshal.GetDelegateForFunctionPointer(cicodePtr, typeof(CtCicodeDelegate));
+                _ctFindFirst = (CtFindFirstDelegate)Marshal.GetDelegateForFunctionPointer(findFirstPtr, typeof(CtFindFirstDelegate));
+                _ctFindNext = (CtFindNextDelegate)Marshal.GetDelegateForFunctionPointer(findNextPtr, typeof(CtFindNextDelegate));
+                _ctGetProperty = (CtGetPropertyDelegate)Marshal.GetDelegateForFunctionPointer(getPropertyPtr, typeof(CtGetPropertyDelegate));
+                _ctFindClose = (CtFindCloseDelegate)Marshal.GetDelegateForFunctionPointer(findClosePtr, typeof(CtFindCloseDelegate));
                 _loaded = true;
                 detail = null;
                 gle = 0;
@@ -294,6 +317,98 @@ namespace CitechMcp.Server.Runtime
             return ret;
         }
 
+        public IntPtr CtFindFirst(IntPtr handle, string tableName, string filter, out IntPtr hObject, uint flags, out uint gle)
+        {
+            hObject = IntPtr.Zero;
+            gle = 0;
+            string detail;
+            uint loadGle;
+            if (!EnsureLoaded(out detail, out loadGle))
+            {
+                gle = loadGle;
+                return IntPtr.Zero;
+            }
+
+            // Header order (ctapi.h): ctFindFirst(HANDLE, LPCTSTR, LPCTSTR,
+            // HANDLE*, DWORD). A null filter marshals to NULL (= all rows
+            // for table searches; the TRNQUERY form always passes NULL).
+            IntPtr search = _ctFindFirst(handle, tableName, filter, out hObject, flags);
+            gle = (uint)Marshal.GetLastWin32Error();
+            return search;
+        }
+
+        public bool CtFindNext(IntPtr hSearch, out IntPtr hObject, out uint gle)
+        {
+            hObject = IntPtr.Zero;
+            gle = 0;
+            string detail;
+            uint loadGle;
+            if (!EnsureLoaded(out detail, out loadGle))
+            {
+                gle = loadGle;
+                return false;
+            }
+
+            bool ok = _ctFindNext(hSearch, out hObject);
+            gle = (uint)Marshal.GetLastWin32Error();
+            return ok;
+        }
+
+        public bool CtGetProperty(IntPtr hObject, string propertyName, out string value, out uint gle)
+        {
+            value = null;
+            gle = 0;
+            string detail;
+            uint loadGle;
+            if (!EnsureLoaded(out detail, out loadGle))
+            {
+                gle = loadGle;
+                return false;
+            }
+
+            // Header order: ctGetProperty(HANDLE, LPCTSTR, void*, DWORD,
+            // DWORD*, DWORD) — buffer + capacity, NULL size pointer,
+            // trailing DBTYPE_STR (129). Buffer-growth retry mirrors
+            // CtTagRead (256 -> 1024 -> 4096).
+            // CRITICAL (spike): on success the gle is stale garbage
+            // (observed 87) — return true regardless; callers ignore gle
+            // when the call returns TRUE.
+            foreach (int capacity in new[] { InitialBufferChars, RetryBufferChars, PropertyBufferChars })
+            {
+                var buffer = new StringBuilder(capacity);
+                bool ok = _ctGetProperty(hObject, propertyName, buffer, (uint)capacity, IntPtr.Zero, DbTypeStr);
+                gle = (uint)Marshal.GetLastWin32Error();
+                if (ok)
+                {
+                    value = buffer.ToString().TrimEnd('\0');
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public bool CtFindClose(IntPtr hSearch, out uint gle)
+        {
+            gle = 0;
+            string detail;
+            uint loadGle;
+            if (!EnsureLoaded(out detail, out loadGle))
+            {
+                gle = loadGle;
+                return false;
+            }
+
+            if (hSearch == IntPtr.Zero || _ctFindClose == null)
+            {
+                return hSearch == IntPtr.Zero;
+            }
+
+            bool ok = _ctFindClose(hSearch);
+            gle = (uint)Marshal.GetLastWin32Error();
+            return ok;
+        }
+
         [UnmanagedFunctionPointer(CallingConvention.StdCall, SetLastError = true)]
         private delegate IntPtr CtOpenDelegate(IntPtr computer, IntPtr user, IntPtr password, uint mode);
 
@@ -312,6 +427,31 @@ namespace CitechMcp.Server.Runtime
             IntPtr handle,
             [MarshalAs(UnmanagedType.LPStr)] string tagName,
             [MarshalAs(UnmanagedType.LPStr)] string value);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall, SetLastError = true)]
+        private delegate IntPtr CtFindFirstDelegate(
+            IntPtr handle,
+            [MarshalAs(UnmanagedType.LPStr)] string tableName,
+            [MarshalAs(UnmanagedType.LPStr)] string filter,
+            out IntPtr hObject,
+            uint flags);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall, SetLastError = true)]
+        private delegate bool CtFindNextDelegate(
+            IntPtr hSearch,
+            out IntPtr hObject);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall, SetLastError = true)]
+        private delegate bool CtGetPropertyDelegate(
+            IntPtr hObject,
+            [MarshalAs(UnmanagedType.LPStr)] string propertyName,
+            [MarshalAs(UnmanagedType.LPStr)] StringBuilder buffer,
+            uint length,
+            IntPtr sizePointer,
+            uint dbType);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall, SetLastError = true)]
+        private delegate bool CtFindCloseDelegate(IntPtr hSearch);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall, SetLastError = true)]
         private delegate uint CtCicodeDelegate(

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using CitechMcp.Core.Logging;
 using CitechMcp.Core.Runtime;
 using CitechMcp.Core.Seams;
@@ -464,6 +465,364 @@ namespace CitechMcp.Server.Runtime
             finally
             {
                 CloseQuietly(handle);
+            }
+        }
+
+        /// <summary>
+        /// Live alarm enumeration (Issue #73, ADR-0024 Spike Probe 1):
+        /// per-call connect → <c>ctFindFirst(h, "Alarm", serverFilter, 0)</c>
+        /// → per-row <c>ctGetProperty(DBTYPE_STR)</c> for the spike-verified
+        /// `Alarm` fields (a failed property read — 348 — leaves that field
+        /// null; a stale gle on a successful read is ignored) →
+        /// <c>ctFindClose</c> in a finally → close, all on the MTA worker.
+        /// Empty result (347 on the first search) returns an empty list.
+        /// Invalid filter (413) / invalid search (274) throw
+        /// <c>validation_failed</c> with the raw gle/citect_status;
+        /// load/connect/not-running failures throw exactly like reads.
+        /// Read-only: no Runtime Write Gate involvement.
+        /// </summary>
+        public IReadOnlyList<RuntimeAlarmRow> ListLiveAlarms(string serverFilter)
+        {
+            TimeSpan timeout = TimeSpan.FromSeconds(ConnectTimeout.TotalSeconds + 30.0);
+            try
+            {
+                return _queue.Invoke<IReadOnlyList<RuntimeAlarmRow>>(
+                    delegate { return ListLiveAlarmsCore(serverFilter); },
+                    timeout,
+                    "ctFindFirst Alarm");
+            }
+            catch (TimeoutException ex)
+            {
+                if (_logger != null)
+                {
+                    _logger.Warning("CtAPI runtime alarm enumeration timed out: " + ex.Message);
+                }
+
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Enumerating live Alarms from the Runtime timed out (" + ex.Message + ")",
+                    new Dictionary<string, object>
+                    {
+                        { "reason", "ctapi_timeout" },
+                        { "timeout_seconds", timeout.TotalSeconds },
+                        { "filter", serverFilter }
+                    });
+            }
+        }
+
+        private IReadOnlyList<RuntimeAlarmRow> ListLiveAlarmsCore(string serverFilter)
+        {
+            IntPtr handle = OpenConnectionOrThrow();
+            try
+            {
+                IntPtr hObject;
+                uint gle;
+                IntPtr hSearch = _native.CtFindFirst(handle, "Alarm", serverFilter, out hObject, 0, out gle);
+                if (hSearch == IntPtr.Zero)
+                {
+                    int? status = RuntimeCtApiErrors.CitectStatusOf(gle);
+                    if (status.HasValue && status.Value == (int)RuntimeCtApiErrors.EmptyResultStatus)
+                    {
+                        // 347 empty result: NOT an error for alarm listing.
+                        return new List<RuntimeAlarmRow>();
+                    }
+
+                    ThrowForFailedFind(gle, false, serverFilter);
+                    return new List<RuntimeAlarmRow>(); // unreachable (helper always throws)
+                }
+
+                var rows = new List<RuntimeAlarmRow>();
+                try
+                {
+                    while (true)
+                    {
+                        rows.Add(ReadAlarmRow(hObject));
+                        IntPtr nextObject;
+                        uint nextGle;
+                        bool ok = _native.CtFindNext(hSearch, out nextObject, out nextGle);
+                        if (!ok)
+                        {
+                            int? endStatus = RuntimeCtApiErrors.CitectStatusOf(nextGle);
+                            if (endStatus.HasValue && endStatus.Value == (int)RuntimeCtApiErrors.EmptyResultStatus)
+                            {
+                                break; // end of table
+                            }
+
+                            ThrowForFailedFind(nextGle, false, serverFilter);
+                            break; // unreachable
+                        }
+
+                        hObject = nextObject;
+                    }
+                }
+                finally
+                {
+                    CloseSearchQuietly(hSearch);
+                }
+
+                return rows;
+            }
+            finally
+            {
+                CloseQuietly(handle);
+            }
+        }
+
+        private RuntimeAlarmRow ReadAlarmRow(IntPtr hObject)
+        {
+            // Spike-verified `Alarm` fields (Probe 1, 40-field row), read as
+            // STR. A property that fails (348) stays null — never fatal.
+            return new RuntimeAlarmRow
+            {
+                Tag = GetPropertyOrNull(hObject, "TAG"),
+                Name = GetPropertyOrNull(hObject, "NAME"),
+                Desc = GetPropertyOrNull(hObject, "DESC"),
+                State = GetPropertyOrNull(hObject, "STATE"),
+                Category = GetPropertyOrNull(hObject, "CATEGORY"),
+                Priority = GetPropertyOrNull(hObject, "PRIORITY"),
+                Cluster = GetPropertyOrNull(hObject, "CLUSTER"),
+                Area = GetPropertyOrNull(hObject, "AREA"),
+                Equipment = GetPropertyOrNull(hObject, "EQUIPMENT"),
+                AlarmType = GetPropertyOrNull(hObject, "ALARMTYPE"),
+                Value = GetPropertyOrNull(hObject, "VALUE"),
+                High = GetPropertyOrNull(hObject, "HIGH"),
+                Low = GetPropertyOrNull(hObject, "LOW"),
+                HighHigh = GetPropertyOrNull(hObject, "HIGHHIGH"),
+                LowLow = GetPropertyOrNull(hObject, "LOWLOW"),
+                Time = GetPropertyOrNull(hObject, "TIME"),
+                Date = GetPropertyOrNull(hObject, "DATE"),
+                AlmComment = GetPropertyOrNull(hObject, "ALMCOMMENT"),
+                StateDesc = GetPropertyOrNull(hObject, "STATE_DESC"),
+                StateNumericRaw = GetPropertyOrNull(hObject, "STATENUMERIC"),
+                RecNo = GetPropertyOrNull(hObject, "RECNO")
+            };
+        }
+
+        private string GetPropertyOrNull(IntPtr hObject, string propertyName)
+        {
+            string value;
+            uint gle;
+            bool ok = _native.CtGetProperty(hObject, propertyName, out value, out gle);
+            // Spike rule: gle on a TRUE return is stale (observed 87) — ignore.
+            return ok ? value : null;
+        }
+
+        /// <summary>
+        /// Historical trend enumeration (Issue #73, ADR-0024 Spike
+        /// Probe 3): per-call connect → <c>ctFindFirst(h, trnQuery, NULL)</c>
+        /// with the 8-arg `TRNQUERY,...` command verbatim in the table-name
+        /// slot → per-row `DATETIME`/`MSECONDS`/`VALUE`/`QUALITY` STR reads
+        /// (rows without a readable DATETIME/MSECONDS are skipped) →
+        /// <c>ctFindClose</c> in a finally → close, all on the MTA worker.
+        /// Empty lookup (347) throws <c>not_found</c>; malformed search
+        /// (274) throws <c>validation_failed</c>; load/connect/not-running
+        /// failures throw exactly like reads. Read-only.
+        /// </summary>
+        public IReadOnlyList<RuntimeTrendSampleRaw> QueryTrendSamples(string trnQueryTableName)
+        {
+            if (string.IsNullOrWhiteSpace(trnQueryTableName))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Argument 'trn_query' is required and must be a non-empty TRNQUERY command.",
+                    new Dictionary<string, object> { { "reason", "trend_query_required" } });
+            }
+
+            TimeSpan timeout = TimeSpan.FromSeconds(ConnectTimeout.TotalSeconds + 30.0);
+            try
+            {
+                return _queue.Invoke<IReadOnlyList<RuntimeTrendSampleRaw>>(
+                    delegate { return QueryTrendSamplesCore(trnQueryTableName); },
+                    timeout,
+                    "ctFindFirst TRNQUERY");
+            }
+            catch (TimeoutException ex)
+            {
+                if (_logger != null)
+                {
+                    _logger.Warning("CtAPI runtime trend query timed out: " + ex.Message);
+                }
+
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Querying historical trend samples from the Runtime timed out (" + ex.Message + ")",
+                    new Dictionary<string, object>
+                    {
+                        { "reason", "ctapi_timeout" },
+                        { "timeout_seconds", timeout.TotalSeconds },
+                        { "trend_query", trnQueryTableName }
+                    });
+            }
+        }
+
+        private IReadOnlyList<RuntimeTrendSampleRaw> QueryTrendSamplesCore(string trnQueryTableName)
+        {
+            IntPtr handle = OpenConnectionOrThrow();
+            try
+            {
+                IntPtr hObject;
+                uint gle;
+                IntPtr hSearch = _native.CtFindFirst(handle, trnQueryTableName, null, out hObject, 0, out gle);
+                if (hSearch == IntPtr.Zero)
+                {
+                    ThrowForFailedFind(gle, true, trnQueryTableName);
+                    return new List<RuntimeTrendSampleRaw>(); // unreachable (helper always throws)
+                }
+
+                var rows = new List<RuntimeTrendSampleRaw>();
+                try
+                {
+                    while (true)
+                    {
+                        RuntimeTrendSampleRaw sample = ReadTrendSample(hObject);
+                        if (sample != null)
+                        {
+                            rows.Add(sample);
+                        }
+
+                        IntPtr nextObject;
+                        uint nextGle;
+                        bool ok = _native.CtFindNext(hSearch, out nextObject, out nextGle);
+                        if (!ok)
+                        {
+                            int? endStatus = RuntimeCtApiErrors.CitectStatusOf(nextGle);
+                            if (endStatus.HasValue && endStatus.Value == (int)RuntimeCtApiErrors.EmptyResultStatus)
+                            {
+                                break; // end of table
+                            }
+
+                            ThrowForFailedFind(nextGle, true, trnQueryTableName);
+                            break; // unreachable
+                        }
+
+                        hObject = nextObject;
+                    }
+                }
+                finally
+                {
+                    CloseSearchQuietly(hSearch);
+                }
+
+                return rows;
+            }
+            finally
+            {
+                CloseQuietly(handle);
+            }
+        }
+
+        private RuntimeTrendSampleRaw ReadTrendSample(IntPtr hObject)
+        {
+            string secondsText = GetPropertyOrNull(hObject, "DATETIME");
+            string millisecondsText = GetPropertyOrNull(hObject, "MSECONDS");
+            long seconds;
+            int milliseconds;
+            if (!long.TryParse(secondsText, NumberStyles.Integer, CultureInfo.InvariantCulture, out seconds)
+                || !int.TryParse(millisecondsText, NumberStyles.Integer, CultureInfo.InvariantCulture, out milliseconds))
+            {
+                return null; // unreadable timestamp: skip the row, never fabricate one
+            }
+
+            return new RuntimeTrendSampleRaw
+            {
+                DateTimeSeconds = seconds,
+                MSeconds = milliseconds,
+                ValueRaw = GetPropertyOrNull(hObject, "VALUE"),
+                QualityRaw = GetPropertyOrNull(hObject, "QUALITY")
+            };
+        }
+
+        /// <summary>
+        /// Frozen find-failure mapping (Issue #73 spike): trend 347 ⇒
+        /// <c>not_found</c>, 413 ⇒ <c>validation_failed</c>/invalid_filter,
+        /// 274 ⇒ <c>validation_failed</c>/invalid search, Win32 2/233 ⇒
+        /// <c>validation_failed</c>/runtime_not_running, other Citect ⇒
+        /// validation_failed, other Win32 ⇒ internal_error. Raw
+        /// gle/citect_status always ride in details. Always throws.
+        /// </summary>
+        private static void ThrowForFailedFind(uint gle, bool isTrend, string filterOrTable)
+        {
+            int? status = RuntimeCtApiErrors.CitectStatusOf(gle);
+            string subjectKey = isTrend ? "trend_query" : "filter";
+            if (RuntimeCtApiErrors.IsNotRunningGle(gle))
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Citect Runtime is not running (no CtAPI connection could be opened, gle=" + gle + ").",
+                    new Dictionary<string, object>
+                    {
+                        { "reason", RuntimeService.ReasonRuntimeNotRunning },
+                        { "gle", gle },
+                        { "citect_status", null },
+                        { subjectKey, filterOrTable }
+                    });
+            }
+
+            if (status.HasValue)
+            {
+                if (isTrend && status.Value == (int)RuntimeCtApiErrors.EmptyResultStatus)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.NotFound,
+                        "Trend search returned no rows (citect_status=" + status.Value + ", gle=" + gle + ").",
+                        new Dictionary<string, object>
+                        {
+                            { "reason", "trend_not_found" },
+                            { "gle", gle },
+                            { "citect_status", status.Value },
+                            { subjectKey, filterOrTable }
+                        });
+                }
+
+                string reason;
+                if (status.Value == (int)RuntimeCtApiErrors.InvalidFilterStatus)
+                {
+                    reason = "invalid_filter";
+                }
+                else if (status.Value == (int)RuntimeCtApiErrors.InvalidSearchStatus)
+                {
+                    reason = isTrend ? "invalid_trend_query" : "invalid_search";
+                }
+                else
+                {
+                    reason = "ctapi_search_failed";
+                }
+
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "CtAPI search failed (gle=" + gle + ", citect_status=" + status.Value + ").",
+                    new Dictionary<string, object>
+                    {
+                        { "reason", reason },
+                        { "gle", gle },
+                        { "citect_status", status.Value },
+                        { subjectKey, filterOrTable }
+                    });
+            }
+
+            throw new ToolException(
+                ToolErrorCode.InternalError,
+                "CtAPI search failed (gle=" + gle + ").",
+                new Dictionary<string, object>
+                {
+                    { "reason", "ctapi_search_failed" },
+                    { "gle", gle },
+                    { "citect_status", null },
+                    { subjectKey, filterOrTable }
+                });
+        }
+
+        private void CloseSearchQuietly(IntPtr hSearch)
+        {
+            try
+            {
+                uint ignored;
+                _native.CtFindClose(hSearch, out ignored);
+            }
+            catch (Exception)
+            {
+                // Close failure on a search handle: nothing sane to retry;
+                // the collected result already stands.
             }
         }
 

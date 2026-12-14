@@ -58,6 +58,11 @@ namespace CitechMcp.Server
     /// Issue #71 (V4.0, ADR-0024) adds <c>import_io_list</c> (59 → 60),
     /// the Canonical PLC I/O Map bulk import over the standard guarded
     /// DBF pipeline with a single multi-table Snapshot Backup.
+    /// Issue #73 (V4.0, ADR-0024 Phase-0 Spike) adds the three live
+    /// Runtime commissioning tools (60 → 63): <c>runtime_list_alarms</c>/
+    /// <c>runtime_query_trends</c> (read-only) and
+    /// <c>runtime_alarm_action</c> (behind the Runtime Write Gate), over
+    /// the extended CtAPI find/get-property native seam.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -124,6 +129,9 @@ namespace CitechMcp.Server
             registry.Register(FindTagReferencesTool.CreateDefinition());
             registry.Register(AuditProjectTool.CreateDefinition());
             registry.Register(ImportIoListTool.CreateDefinition());
+            registry.Register(RuntimeListAlarmsTool.CreateDefinition());
+            registry.Register(RuntimeAlarmActionTool.CreateDefinition());
+            registry.Register(RuntimeQueryTrendsTool.CreateDefinition());
             return registry;
         }
 
