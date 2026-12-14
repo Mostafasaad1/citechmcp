@@ -76,7 +76,9 @@ namespace CitechMcp.Core.Environment
     /// <c>citech://guides/hmi-design</c> is the backwards-compatible thin
     /// router/index, plus five focused guides (scada-bootstrap,
     /// hmi-layout-theme, pid-graphics, instrumentation-trends-alarms,
-    /// visual-qa). Single source of truth is
+    /// visual-qa), plus the machine-readable <c>theme.json</c> palette
+    /// (issue #64, ADR-0023) served as <c>application/json</c>. Single
+    /// source of truth for the markdown guides is
     /// <c>docs/agents/guides/*.md</c>, embedded via
     /// <c>&lt;EmbeddedResource&gt;</c> in <c>CitechMcp.Core.csproj</c>;
     /// the repo Skill Packs under <c>skills/citech-*/</c> mirror the same
@@ -130,7 +132,14 @@ namespace CitechMcp.Core.Environment
                 "CitechMCP Visual QA Guide",
                 MimeType,
                 "inspect_graphics_page layout_diagnostics, uncropped preview_graphics_page(mode: full) review, Graphics Builder vs live Runtime rendering differences, and the mandatory 2-state verification loop.",
-                "CitechMcp.Core.Guides.VisualQa.md")
+                "CitechMcp.Core.Guides.VisualQa.md"),
+            new GuideDefinition(
+                "citech://guides/theme.json",
+                "theme.json",
+                "CitechMCP Theme Palette (theme.json)",
+                "application/json",
+                "Machine-readable theme.json palettes (isa101_dark, isa101_light, vivid_dark): exact hex tokens for surfaces, text, equipment, ISA-18.2 alarms and trend pens, WCAG minimums, and the default theme. Single source of truth parsed by ThemeCatalog for LayoutDiagnosticsAnalyzer off-palette and contrast checks.",
+                "CitechMcp.Core.Guides.theme.json")
         };
 
         public static IReadOnlyList<GuideDefinition> All

@@ -18,9 +18,9 @@ namespace CitechMcp.Tests
     public sealed class GuideCatalogTests
     {
         [Fact]
-        public void AllExposesSixGuidesWithStableIdentity()
+        public void AllExposesSevenGuidesWithStableIdentity()
         {
-            Assert.Equal(6, GuideCatalog.All.Count);
+            Assert.Equal(7, GuideCatalog.All.Count);
 
             string[] expectedUris =
             {
@@ -29,7 +29,8 @@ namespace CitechMcp.Tests
                 "citech://guides/hmi-layout-theme",
                 "citech://guides/pid-graphics",
                 "citech://guides/instrumentation-trends-alarms",
-                "citech://guides/visual-qa"
+                "citech://guides/visual-qa",
+                "citech://guides/theme.json"
             };
             string[] expectedSlugs =
             {
@@ -38,7 +39,18 @@ namespace CitechMcp.Tests
                 "hmi-layout-theme",
                 "pid-graphics",
                 "instrumentation-trends-alarms",
-                "visual-qa"
+                "visual-qa",
+                "theme.json"
+            };
+            string[] expectedMimeTypes =
+            {
+                "text/markdown",
+                "text/markdown",
+                "text/markdown",
+                "text/markdown",
+                "text/markdown",
+                "text/markdown",
+                "application/json"
             };
 
             for (int i = 0; i < expectedUris.Length; i++)
@@ -47,7 +59,7 @@ namespace CitechMcp.Tests
                 Assert.Equal(expectedUris[i], guide.Uri);
                 Assert.Equal(expectedSlugs[i], guide.Slug);
                 Assert.False(string.IsNullOrWhiteSpace(guide.Name));
-                Assert.Equal("text/markdown", guide.MimeType);
+                Assert.Equal(expectedMimeTypes[i], guide.MimeType);
                 Assert.False(string.IsNullOrWhiteSpace(guide.Description));
                 Assert.False(string.IsNullOrWhiteSpace(guide.EmbeddedResourceName));
             }

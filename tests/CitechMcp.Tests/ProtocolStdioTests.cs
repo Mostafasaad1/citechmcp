@@ -235,18 +235,24 @@ namespace CitechMcp.Tests
                     JArray resources = (JArray)list["result"]["resources"];
                     // Issue #58: the modular 5+1 built-in guides are always
                     // advertised alongside any per-Project hmi-guidelines.
-                    Assert.Equal(7, resources.Count);
+                    // Issue #64: theme.json is the 7th built-in guide.
+                    Assert.Equal(8, resources.Count);
                     JObject projAGuide = null;
                     JObject builtInGuide = null;
+                    JObject themeGuide = null;
                     var guideUris = new List<string>();
                     foreach (JObject resource in resources)
                     {
                         if ((string)resource["uri"] == "citech://projects/ProjA/hmi-guidelines") projAGuide = resource;
                         if ((string)resource["uri"] == "citech://guides/hmi-design") builtInGuide = resource;
+                        if ((string)resource["uri"] == "citech://guides/theme.json") themeGuide = resource;
                         if (((string)resource["uri"]).StartsWith("citech://guides/"))
                         {
                             guideUris.Add((string)resource["uri"]);
-                            Assert.Equal("text/markdown", (string)resource["mimeType"]);
+                            string expectedMime = (string)resource["uri"] == "citech://guides/theme.json"
+                                ? "application/json"
+                                : "text/markdown";
+                            Assert.Equal(expectedMime, (string)resource["mimeType"]);
                         }
                     }
 
@@ -261,7 +267,10 @@ namespace CitechMcp.Tests
                     Assert.Contains("citech://guides/pid-graphics", guideUris);
                     Assert.Contains("citech://guides/instrumentation-trends-alarms", guideUris);
                     Assert.Contains("citech://guides/visual-qa", guideUris);
-                    Assert.Equal(6, guideUris.Count);
+                    Assert.Contains("citech://guides/theme.json", guideUris);
+                    Assert.Equal(7, guideUris.Count);
+                    Assert.NotNull(themeGuide);
+                    Assert.Equal("application/json", (string)themeGuide["mimeType"]);
 
                     session.Send("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://guides/hmi-design\"}}");
                     JObject guideRead = session.WaitForId(6);
@@ -276,6 +285,15 @@ namespace CitechMcp.Tests
                     Assert.Contains("1920x1080", layoutText);
                     Assert.Contains("#0F172A", layoutText);
                     Assert.Equal("text/markdown", (string)layoutRead["result"]["contents"][0]["mimeType"]);
+
+                    // Issue #64: machine-readable theme palette over MCP resources.
+                    session.Send("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://guides/theme.json\"}}");
+                    JObject themeRead = session.WaitForId(11);
+                    string themeText = (string)themeRead["result"]["contents"][0]["text"];
+                    Assert.Contains("isa101_dark", themeText);
+                    Assert.Contains("vivid_dark", themeText);
+                    Assert.Contains("#0F172A", themeText);
+                    Assert.Equal("application/json", (string)themeRead["result"]["contents"][0]["mimeType"]);
 
                     session.Send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"citech://projects/ProjA/hmi-guidelines\"}}");
                     JObject read = session.WaitForId(3);
@@ -409,7 +427,8 @@ namespace CitechMcp.Tests
                     JObject list = session.WaitForId(2);
                     JArray resources = (JArray)list["result"]["resources"];
                     // Issue #58: six built-in guides + the one Project guideline.
-                    Assert.Equal(7, resources.Count);
+                    // Issue #64: theme.json makes seven built-in guides.
+                    Assert.Equal(8, resources.Count);
                     Assert.Contains(resources, resource =>
                         (string)resource["uri"] == "citech://projects/ProjA/hmi-guidelines");
 

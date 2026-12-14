@@ -12,6 +12,8 @@
   <ItemGroup>
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
+    <!-- Issue #64: framework JSON parser for ThemeCatalog (no JSON package in Core). -->
+    <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 
   <!-- Issue #58 (ADR-0022): modular 5+1 Guide Resource Library.
@@ -41,6 +43,13 @@
     <EmbeddedResource Include="..\..\docs\agents\guides\visual-qa.md">
       <Link>Guides\VisualQa.md</Link>
       <LogicalName>CitechMcp.Core.Guides.VisualQa.md</LogicalName>
+    </EmbeddedResource>
+    <!-- Issue #64 (ADR-0023): machine-readable theme.json, served as
+         citech://guides/theme.json (application/json) and parsed by
+         ThemeCatalog. File lives beside Environment code; the LogicalName
+         keeps the Guides.* embedded-resource family. -->
+    <EmbeddedResource Include="Environment\theme.json">
+      <LogicalName>CitechMcp.Core.Guides.theme.json</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 

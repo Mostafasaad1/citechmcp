@@ -214,7 +214,7 @@ namespace CitechMcp.Server
                 || !HmiGuidelines.TryReadGuidelines(ResolveUserRootPathOrNull(), projectName, out content))
             {
                 throw new McpProtocolException(
-                    "Resource '" + (uri ?? string.Empty) + "' was not found. Only the six citech://guides/* built-in guides and citech://projects/{project_name}/hmi-guidelines resources with an existing hmi-guidelines.md are advertised.",
+                    "Resource '" + (uri ?? string.Empty) + "' was not found. Only the seven citech://guides/* built-in guides (including citech://guides/theme.json) and citech://projects/{project_name}/hmi-guidelines resources with an existing hmi-guidelines.md are advertised.",
                     McpErrorCode.InvalidParams);
             }
 

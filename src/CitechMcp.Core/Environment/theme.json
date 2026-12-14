@@ -1,0 +1,136 @@
+{
+  "version": "3.4",
+  "default_theme": "isa101_dark",
+  "wcag": {
+    "min_text_contrast": 4.5,
+    "min_graphics_contrast": 3.0
+  },
+  "themes": {
+    "isa101_dark": {
+      "name": "isa101_dark",
+      "description": "High-Performance ISA-101 Dark (default): quiet muted dark normal state; saturated colour reserved for ISA-18.2 alarm priorities.",
+      "surfaces": {
+        "canvas": "#0F172A",
+        "card": "#1E293B",
+        "card_elevated": "#263348",
+        "border": "#334155",
+        "border_subtle": "#1E293B",
+        "track": "#334155",
+        "button_surface": "#334155",
+        "button_border": "#475569"
+      },
+      "text": {
+        "text_primary": "#F8FAFC",
+        "text_muted": "#94A3B8",
+        "text_on_warning": "#0F172A",
+        "text_on_alarm_high": "#F8FAFC"
+      },
+      "equipment": {
+        "equipment_stopped": "#475569",
+        "equipment_running": "#E2E8F0",
+        "fluid_normal": "#0E7490",
+        "gauge_band_normal": "#334155",
+        "gauge_band_warn": "#475569",
+        "gauge_pointer": "#F8FAFC",
+        "accent_interactive": "#2563EB"
+      },
+      "alarms": {
+        "alarm_high": "#DC2626",
+        "alarm_medium": "#F59E0B",
+        "alarm_low": "#38BDF8",
+        "alarm_unack_flash": "#FACC15",
+        "quality_bad": "#C084FC"
+      },
+      "pens": {
+        "pen_1": "#38BDF8",
+        "pen_2": "#C084FC",
+        "pen_3": "#94A3B8",
+        "pen_4": "#F472B6"
+      }
+    },
+    "isa101_light": {
+      "name": "isa101_light",
+      "description": "High-Performance ISA-101 Light: paired with native situational_awareness SA templates; quiet light normal state.",
+      "surfaces": {
+        "canvas": "#D4D8DC",
+        "card": "#E5E9EC",
+        "card_elevated": "#F1F4F6",
+        "border": "#9AA3AB",
+        "border_subtle": "#CBD2D9",
+        "track": "#CBD2D9",
+        "button_surface": "#CBD2D9",
+        "button_border": "#7B8794"
+      },
+      "text": {
+        "text_primary": "#1E293B",
+        "text_muted": "#475569",
+        "text_on_warning": "#0F172A",
+        "text_on_alarm_high": "#F8FAFC"
+      },
+      "equipment": {
+        "equipment_stopped": "#64748B",
+        "equipment_running": "#FFFFFF",
+        "fluid_normal": "#0E7490",
+        "gauge_band_normal": "#CBD2D9",
+        "gauge_band_warn": "#9AA3AB",
+        "gauge_pointer": "#1E293B",
+        "accent_interactive": "#1D4ED8"
+      },
+      "alarms": {
+        "alarm_high": "#DC2626",
+        "alarm_medium": "#D97706",
+        "alarm_low": "#0284C7",
+        "alarm_unack_flash": "#FACC15",
+        "quality_bad": "#9333EA"
+      },
+      "pens": {
+        "pen_1": "#0284C7",
+        "pen_2": "#7C3AED",
+        "pen_3": "#475569",
+        "pen_4": "#DB2777"
+      }
+    },
+    "vivid_dark": {
+      "name": "vivid_dark",
+      "description": "Opt-in Modern Vivid Dark SCADA: same dark slate surfaces and text as isa101_dark with vivid green running and cyan fluid states; no Win32 bevels, grey buttons, permanent red bands, or contrast violations.",
+      "surfaces": {
+        "canvas": "#0F172A",
+        "card": "#1E293B",
+        "card_elevated": "#263348",
+        "border": "#334155",
+        "border_subtle": "#1E293B",
+        "track": "#334155",
+        "button_surface": "#334155",
+        "button_border": "#475569"
+      },
+      "text": {
+        "text_primary": "#F8FAFC",
+        "text_muted": "#94A3B8",
+        "text_on_warning": "#0F172A",
+        "text_on_alarm_high": "#F8FAFC"
+      },
+      "equipment": {
+        "equipment_stopped": "#64748B",
+        "equipment_running": "#22C55E",
+        "fluid_normal": "#06B6D4",
+        "gauge_band_normal": "#334155",
+        "gauge_band_warn": "#475569",
+        "gauge_pointer": "#F8FAFC",
+        "accent_interactive": "#38BDF8"
+      },
+      "alarms": {
+        "alarm_high": "#DC2626",
+        "alarm_medium": "#F59E0B",
+        "alarm_low": "#38BDF8",
+        "alarm_unack_flash": "#FACC15",
+        "quality_bad": "#C084FC"
+      },
+      "pens": {
+        "pen_1": "#06B6D4",
+        "pen_2": "#F59E0B",
+        "pen_3": "#A78BFA",
+        "pen_4": "#38BDF8"
+      }
+    }
+  }
+}
