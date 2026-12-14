@@ -2563,7 +2563,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                     string genieClass = ReadClassOnSta();
                     ApplyInlinePropertiesAfterPlacementOnSta(mutation, genieAn);
                     RegisterResolvedRef(resolvedRefs, mutation, genieAn);
-                    return PlacementResult(operationIndex, operation, genieAn, genieClass);
+                    return PlacementResult(operationIndex, operation, genieAn, genieClass, TryReadBoundsOnSta());
 
                 case "place_symbol":
                     InvokeOnSta(
@@ -2577,9 +2577,24 @@ namespace CitechMcp.Server.GraphicsBuilder
                         (short)(mutation.Y ?? 0));
                     int symbolAn = ReadAnimationNumberOnSta();
                     string symbolClass = ReadClassOnSta();
+                    // Ticket #65 (ADR-0023 Probe 3): LibraryObjectPlaceEx
+                    // already places a Symbol top-left at (x, y); the
+                    // explicit bottom_left anchor shifts up by the native
+                    // height so the rendered bottom lands on reqY.
+                    if (AnchorIsBottomLeft(mutation))
+                    {
+                        GraphicsObjectBounds native = TryReadBoundsOnSta();
+                        if (native != null)
+                        {
+                            TryPositionAtOnSta(
+                                mutation.X ?? native.X,
+                                (mutation.Y ?? native.Y) - native.Height);
+                        }
+                    }
+
                     ApplyInlinePropertiesAfterPlacementOnSta(mutation, symbolAn);
                     RegisterResolvedRef(resolvedRefs, mutation, symbolAn);
-                    return PlacementResult(operationIndex, operation, symbolAn, symbolClass);
+                    return PlacementResult(operationIndex, operation, symbolAn, symbolClass, TryReadBoundsOnSta());
 
                 case "place_symbol_set":
                     // Ticket #45 (ADR-0020 §4/§5): DrawSymbolSet places
@@ -2601,17 +2616,41 @@ namespace CitechMcp.Server.GraphicsBuilder
                     string placedClass = ReadClassOnSta();
                     GraphicsAnimationCompatibility.ThrowIfIncompatible(placedAn, placedClass, GraphicsAnimationCompatibility.CategorySymbolSet);
                     ApplySymbolSetBindingOnSta(placeBinding, placedAn);
+                    // Ticket #65 (ADR-0023 Probe 3): DrawSymbolSet centers a
+                    // placeholder and binding lands bottom-anchored
+                    // (ExtY ~ reqY + 6, X ~ reqX - 5). The default top_left
+                    // anchor converts AFTER binding with the exact delta
+                    // shift (before any scaling, which then preserves the
+                    // top-left); bottom_left preserves legacy placement.
+                    // Unreadable positions in minimal fakes skip gracefully.
+                    if (!AnchorIsBottomLeft(mutation) && mutation.X.HasValue && mutation.Y.HasValue)
+                    {
+                        int? readX = TryReadCoordinateOnSta(MemberAttributeX);
+                        int? readY = TryReadCoordinateOnSta(MemberAttributeY);
+                        if (readX.HasValue && readY.HasValue)
+                        {
+                            TryPositionAtOnSta(
+                                mutation.X.Value + (mutation.X.Value - readX.Value),
+                                mutation.Y.Value + (mutation.Y.Value - readY.Value));
+                        }
+                    }
+
                     ApplyInlinePropertiesAfterPlacementOnSta(mutation, placedAn);
                     RegisterResolvedRef(resolvedRefs, mutation, placedAn);
-                    return PlacementResult(operationIndex, operation, placedAn, placedClass);
+                    return PlacementResult(operationIndex, operation, placedAn, placedClass, TryReadBoundsOnSta());
 
                 case "place_primitive":
                     ExecutePrimitiveOnSta(mutation);
                     int primitiveAn = ReadAnimationNumberOnSta();
                     string primitiveClass = ReadClassOnSta();
                     ApplyInlinePropertiesAfterPlacementOnSta(mutation, primitiveAn);
+                    // Ticket #65 (ADR-0023 Probe 1): single-line DrawText is
+                    // always left-anchored at AttributeX, so center/right
+                    // alignment (and the font-size Y-drift fix) finish with
+                    // a PositionAt AFTER all typography puts.
+                    ApplyTextPlacementAlignmentOnSta(mutation);
                     RegisterResolvedRef(resolvedRefs, mutation, primitiveAn);
-                    return PlacementResult(operationIndex, operation, primitiveAn, primitiveClass);
+                    return PlacementResult(operationIndex, operation, primitiveAn, primitiveClass, TryReadBoundsOnSta());
 
                 case "place_pipe":
                     ExecutePlacePipeOnSta(mutation, operationIndex);
@@ -2619,7 +2658,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                     string pipeClass = ReadClassOnSta();
                     ApplyInlinePropertiesAfterPlacementOnSta(mutation, pipeAn);
                     RegisterResolvedRef(resolvedRefs, mutation, pipeAn);
-                    return PlacementResult(operationIndex, operation, pipeAn, pipeClass);
+                    return PlacementResult(operationIndex, operation, pipeAn, pipeClass, TryReadBoundsOnSta());
 
                 case "place_polygon":
                     ExecutePlacePolygonOnSta(mutation, operationIndex);
@@ -2627,7 +2666,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                     string polygonClass = ReadClassOnSta();
                     ApplyInlinePropertiesAfterPlacementOnSta(mutation, polygonAn);
                     RegisterResolvedRef(resolvedRefs, mutation, polygonAn);
-                    return PlacementResult(operationIndex, operation, polygonAn, polygonClass);
+                    return PlacementResult(operationIndex, operation, polygonAn, polygonClass, TryReadBoundsOnSta());
 
                 case "place_trend":
                     ExecutePlaceTrendOnSta(mutation, operationIndex);
@@ -2635,14 +2674,14 @@ namespace CitechMcp.Server.GraphicsBuilder
                     string trendClass = ReadClassOnSta();
                     ApplyInlinePropertiesAfterPlacementOnSta(mutation, trendAn);
                     RegisterResolvedRef(resolvedRefs, mutation, trendAn);
-                    return PlacementResult(operationIndex, operation, trendAn, trendClass);
+                    return PlacementResult(operationIndex, operation, trendAn, trendClass, TryReadBoundsOnSta());
 
                 case "import_image":
                     int importedAn = ExecuteImportImageOnSta(mutation, operationIndex);
                     string importedClass = ReadClassOnSta();
                     ApplyInlinePropertiesAfterPlacementOnSta(mutation, importedAn);
                     RegisterResolvedRef(resolvedRefs, mutation, importedAn);
-                    return PlacementResult(operationIndex, operation, importedAn, importedClass);
+                    return PlacementResult(operationIndex, operation, importedAn, importedClass, TryReadBoundsOnSta());
 
                 case "set_properties":
                     int targetAn = ResolveSetPropertiesTargetOnSta(mutation, operationIndex, resolvedRefs);
@@ -2814,15 +2853,87 @@ namespace CitechMcp.Server.GraphicsBuilder
             }
         }
 
-        private static GraphicsMutationResult PlacementResult(int operationIndex, string operation, int an, string objectClass)
+        private static GraphicsMutationResult PlacementResult(int operationIndex, string operation, int an, string objectClass, GraphicsObjectBounds bounds = null)
         {
             return new GraphicsMutationResult
             {
                 OperationIndex = operationIndex,
                 Operation = operation,
                 AnimationNumbers = new List<int> { an },
-                ObjectType = objectClass
+                ObjectType = objectClass,
+                Bounds = bounds
             };
+        }
+
+        /// <summary>
+        /// Read one Int16 coordinate on STA (ticket #65): non-RPC COM
+        /// misses degrade to null (minimal scripted fakes skip the shift);
+        /// RPC session loss always rethrows.
+        /// </summary>
+        private int? TryReadCoordinateOnSta(string member)
+        {
+            try
+            {
+                ComInvocationResult result = InvokeOnSta(member);
+                return ToInt32OrNull(result != null ? result.ReturnValue : null);
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Rendered bounds of the currently selected object (ticket #65):
+        /// (AttributeX, AttributeY, AttributeExtentX, AttributeExtentY)
+        /// when all four are readable; null on any non-RPC miss. RPC
+        /// session loss always rethrows.
+        /// </summary>
+        private GraphicsObjectBounds TryReadBoundsOnSta()
+        {
+            int? x = TryReadCoordinateOnSta(MemberAttributeX);
+            int? y = TryReadCoordinateOnSta(MemberAttributeY);
+            int? extentX = TryReadCoordinateOnSta(MemberAttributeExtentX);
+            int? extentY = TryReadCoordinateOnSta(MemberAttributeExtentY);
+            if (!x.HasValue || !y.HasValue || !extentX.HasValue || !extentY.HasValue) return null;
+            return new GraphicsObjectBounds
+            {
+                X = x.Value,
+                Y = y.Value,
+                Width = extentX.Value - x.Value,
+                Height = extentY.Value - y.Value
+            };
+        }
+
+        /// <summary>
+        /// Best-effort <c>PositionAt</c> for #65 alignment/anchor shifts:
+        /// non-RPC failures skip the shift (unscripted minimal fakes);
+        /// RPC session loss always rethrows.
+        /// </summary>
+        private void TryPositionAtOnSta(int x, int y)
+        {
+            try
+            {
+                InvokeOnSta(MemberPositionAt, (short)ClampInt16(x), (short)ClampInt16(y));
+            }
+            catch (ComInvocationException ex)
+            {
+                if (IsRpcSessionLoss(ex)) throw;
+            }
+        }
+
+        private static int ClampInt16(int value)
+        {
+            if (value < short.MinValue) return short.MinValue;
+            return value > short.MaxValue ? short.MaxValue : value;
+        }
+
+        /// <summary>True when the mutation anchor is explicitly "bottom_left" (ticket #65; null/unknown defaults to top_left, service rejects unknown values).</summary>
+        private static bool AnchorIsBottomLeft(GraphicsPageMutation mutation)
+        {
+            return mutation != null
+                && string.Equals((mutation.Anchor ?? string.Empty).Trim(), "bottom_left", StringComparison.OrdinalIgnoreCase);
         }
 
         // ------------------------------------------------------------------
@@ -2889,7 +3000,33 @@ namespace CitechMcp.Server.GraphicsBuilder
                 // Placement lane: no class gate (the Trend object was
                 // just created by DrawTrend); omitted samples/pixels
                 // default to width/1 exactly as the service parser does.
-                ApplyTrendPutExOnSta(trend, defaultWidth: width);
+                // Ticket #65 (ADR-0023; ADR-0022 Probe 3): fit_width
+                // derives the missing sizing so samples * pixels fills the
+                // requested box; PutEx then resizes anchored at the fixed
+                // right edge, so a drifted left edge is repositioned cleanly.
+                TrendProperties effectiveTrend = trend;
+                if (mutation.FitWidth == true)
+                {
+                    int fittedSamples;
+                    int fittedPps;
+                    PidGeometryAndTrendParser.ComputeAutoFitTrendSizing(
+                        width, trend.Samples, trend.PixelsPerSample, out fittedSamples, out fittedPps);
+                    effectiveTrend = new TrendProperties
+                    {
+                        Samples = fittedSamples,
+                        PixelsPerSample = fittedPps,
+                        Pens = trend.Pens
+                    };
+                    ValidateTrendForCom(effectiveTrend);
+                }
+
+                ApplyTrendPutExOnSta(effectiveTrend, defaultWidth: width);
+
+                int? readX = TryReadCoordinateOnSta(MemberAttributeX);
+                if (readX.HasValue && readX.Value != x)
+                {
+                    TryPositionAtOnSta(x, y);
+                }
             }
         }
 
@@ -3973,6 +4110,8 @@ namespace CitechMcp.Server.GraphicsBuilder
                 Touch = mutation.Touch,
                 Access = mutation.Access,
                 Trend = isPlaceTrendInline && !inlineHasTrend ? null : mutation.Trend,
+                Anchor = mutation.Anchor,
+                FitWidth = mutation.FitWidth,
                 AffineScale = mutation.AffineScale,
                 Font = mutation.Font,
                 FontSize = mutation.FontSize,
@@ -4051,6 +4190,105 @@ namespace CitechMcp.Server.GraphicsBuilder
                         "Unsupported primitive type '" + (mutation.PrimitiveType ?? string.Empty) + "'.",
                         new Dictionary<string, object> { { "primitive_type", mutation.PrimitiveType } });
             }
+        }
+
+        /// <summary>
+        /// Spike-locked text placement finish (ticket #65, ADR-0023
+        /// Probe 1): single-line <c>DrawText</c> is always left-anchored at
+        /// <c>AttributeX</c> (<c>AttributeTextJustification</c> only
+        /// justifies multiline lines within the widest line), and a
+        /// font-size put after <c>DrawText(x, y)</c> shifts Y by −8px.
+        /// After all typography puts, center/right alignment with an
+        /// explicit box width shifts by the read-back extent, and any
+        /// font-size placement re-anchors at the requested (x, y).
+        /// Plain placements without typography never read extents or
+        /// reposition. RPC session loss always rethrows.
+        /// </summary>
+        private void ApplyTextPlacementAlignmentOnSta(GraphicsPageMutation mutation)
+        {
+            string primitiveType = mutation.PrimitiveType ?? string.Empty;
+            if (!string.Equals(primitiveType, "text", StringComparison.Ordinal)
+                && !string.Equals(primitiveType, "number_display", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (!mutation.X.HasValue || !mutation.Y.HasValue) return;
+            int reqX = mutation.X.Value;
+            int reqY = mutation.Y.Value;
+            int reqWidth = mutation.Width ?? 0;
+
+            int? alignCode = ResolvePlacementTextAlignCode(mutation);
+            int? fontSize = ResolvePlacementFontSize(mutation);
+
+            if ((alignCode == 2 || alignCode == 1) && reqWidth > 0)
+            {
+                int? readX = TryReadCoordinateOnSta(MemberAttributeX);
+                int? extentX = TryReadCoordinateOnSta(MemberAttributeExtentX);
+                if (readX.HasValue && extentX.HasValue)
+                {
+                    int extentWidth = extentX.Value - readX.Value;
+                    if (extentWidth > 0)
+                    {
+                        int targetX = alignCode == 2
+                            ? reqX + (reqWidth - extentWidth) / 2
+                            : reqX + reqWidth - extentWidth;
+                        TryPositionAtOnSta(targetX, reqY);
+                        return;
+                    }
+                }
+            }
+
+            // Left alignment (or no explicit alignment) with a font-size
+            // put during placement: re-anchor to kill the −8px Y drift.
+            if (fontSize.HasValue)
+            {
+                TryPositionAtOnSta(reqX, reqY);
+            }
+        }
+
+        private static int? ResolvePlacementTextAlignCode(GraphicsPageMutation mutation)
+        {
+            if (mutation.TextAlignCode.HasValue) return mutation.TextAlignCode;
+            object value;
+            if (mutation.InlineProperties != null
+                && mutation.InlineProperties.TryGetValue("text_align", out value) && value != null)
+            {
+                int code;
+                string ignored;
+                if (VisualDesignStyling.TryParseTextAlign(value, out code, out ignored)) return code;
+            }
+
+            if (mutation.Properties != null
+                && mutation.Properties.TryGetValue("text_align", out value) && value != null)
+            {
+                int code;
+                string ignored;
+                if (VisualDesignStyling.TryParseTextAlign(value, out code, out ignored)) return code;
+            }
+
+            return null;
+        }
+
+        private static int? ResolvePlacementFontSize(GraphicsPageMutation mutation)
+        {
+            if (mutation.FontSize.HasValue) return mutation.FontSize;
+            object value;
+            if (mutation.InlineProperties != null
+                && mutation.InlineProperties.TryGetValue("font_size", out value) && value != null)
+            {
+                int parsed;
+                if (FillAndDisplayAnimationParser.TryParseInt(value, out parsed)) return parsed;
+            }
+
+            if (mutation.Properties != null
+                && mutation.Properties.TryGetValue("font_size", out value) && value != null)
+            {
+                int parsed;
+                if (FillAndDisplayAnimationParser.TryParseInt(value, out parsed)) return parsed;
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -4275,6 +4513,32 @@ namespace CitechMcp.Server.GraphicsBuilder
             string currentMember = MemberAttributeTransformationMatrixGet;
             try
             {
+                // Ticket #65 (ADR-0023 Probe 3): Symbol-class objects rebase
+                // their local coordinates on MatrixPut, so the legacy
+                // anchor-preserving Put moves them off-page. Pure scale on a
+                // Symbol instead emits the rebase recipe keeping the native
+                // top-left exact: MatrixPut(sx, 0, 0, sy, X, Y + sy*nativeH).
+                // Set and all other classes keep the proven legacy path.
+                bool pureScale = !spec.RotateDeg.HasValue || spec.RotateDeg.Value == 0.0;
+                if (pureScale
+                    && string.Equals(
+                        GraphicsAnimationCompatibility.NormalizeClass(SafeReadClassOnSta()),
+                        GraphicsAnimationCompatibility.ClassSymbol,
+                        StringComparison.Ordinal))
+                {
+                    GraphicsObjectBounds native = TryReadBoundsOnSta();
+                    if (native != null)
+                    {
+                        currentMember = MemberAttributeTransformationMatrixPut;
+                        InvokeOnSta(
+                            MemberAttributeTransformationMatrixPut,
+                            spec.EffectiveScaleX, 0.0, 0.0, spec.EffectiveScaleY,
+                            (double)native.X,
+                            native.Y + spec.EffectiveScaleY * native.Height);
+                        return;
+                    }
+                }
+
                 ComInvocationResult matrixResult = InvokeOnSta(
                     MemberAttributeTransformationMatrixGet,
                     ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double(), ComOut.Double());
