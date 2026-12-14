@@ -55,6 +55,9 @@ namespace CitechMcp.Server
     /// audit tools (57 → 59): <c>find_tag_references</c>/<c>audit_project</c>
     /// over DBF tables and token-scanned Cicode files, with optional
     /// read-only Graphics Page scanning.
+    /// Issue #71 (V4.0, ADR-0024) adds <c>import_io_list</c> (59 → 60),
+    /// the Canonical PLC I/O Map bulk import over the standard guarded
+    /// DBF pipeline with a single multi-table Snapshot Backup.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -120,6 +123,7 @@ namespace CitechMcp.Server
             registry.Register(ImportProjectArchiveTool.CreateDefinition());
             registry.Register(FindTagReferencesTool.CreateDefinition());
             registry.Register(AuditProjectTool.CreateDefinition());
+            registry.Register(ImportIoListTool.CreateDefinition());
             return registry;
         }
 
