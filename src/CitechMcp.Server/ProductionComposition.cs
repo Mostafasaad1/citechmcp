@@ -48,6 +48,10 @@ namespace CitechMcp.Server
     /// <c>configure_computer_setup</c> (54 → 55), the automated
     /// standalone Computer Setup tool over the shared Core
     /// <c>ICitectIniStore</c> seam.
+    /// Issue #70 (V4.0, ADR-0024) adds the two read-only offline static
+    /// audit tools (55 → 57): <c>find_tag_references</c>/<c>audit_project</c>
+    /// over DBF tables and token-scanned Cicode files, with optional
+    /// read-only Graphics Page scanning.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -109,6 +113,8 @@ namespace CitechMcp.Server
             registry.Register(RuntimeStartTool.CreateDefinition());
             registry.Register(RuntimeStopTool.CreateDefinition());
             registry.Register(ConfigureComputerSetupTool.CreateDefinition());
+            registry.Register(FindTagReferencesTool.CreateDefinition());
+            registry.Register(AuditProjectTool.CreateDefinition());
             return registry;
         }
 
