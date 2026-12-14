@@ -3382,7 +3382,7 @@ namespace CitechMcp.Core.Graphics
                     });
                 }
 
-                if (parsed.Effect3d != null
+                if (parsed.Effect3d != null && parsed.Effect3d.StyleCode != 0
                     && (isPipe || (isRectangle && (IsDarkThemeColor(parsed.FillColorValue) || batchDarkBackground))))
                 {
                     warnings.Add(new Dictionary<string, object>

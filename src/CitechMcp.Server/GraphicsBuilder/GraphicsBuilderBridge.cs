@@ -2577,22 +2577,23 @@ namespace CitechMcp.Server.GraphicsBuilder
                         (short)(mutation.Y ?? 0));
                     int symbolAn = ReadAnimationNumberOnSta();
                     string symbolClass = ReadClassOnSta();
+                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, symbolAn);
                     // Ticket #65 (ADR-0023 Probe 3): LibraryObjectPlaceEx
                     // already places a Symbol top-left at (x, y); the
-                    // explicit bottom_left anchor shifts up by the native
-                    // height so the rendered bottom lands on reqY.
+                    // explicit bottom_left anchor shifts up AFTER inline
+                    // properties (including scale_y) so the rendered bottom
+                    // lands on reqY using the post-scale height.
                     if (AnchorIsBottomLeft(mutation))
                     {
-                        GraphicsObjectBounds native = TryReadBoundsOnSta();
-                        if (native != null)
+                        GraphicsObjectBounds rendered = TryReadBoundsOnSta();
+                        if (rendered != null)
                         {
                             TryPositionAtOnSta(
-                                mutation.X ?? native.X,
-                                (mutation.Y ?? native.Y) - native.Height);
+                                mutation.X ?? rendered.X,
+                                (mutation.Y ?? rendered.Y) - rendered.Height);
                         }
                     }
 
-                    ApplyInlinePropertiesAfterPlacementOnSta(mutation, symbolAn);
                     RegisterResolvedRef(resolvedRefs, mutation, symbolAn);
                     return PlacementResult(operationIndex, operation, symbolAn, symbolClass, TryReadBoundsOnSta());
 
@@ -2618,20 +2619,32 @@ namespace CitechMcp.Server.GraphicsBuilder
                     ApplySymbolSetBindingOnSta(placeBinding, placedAn);
                     // Ticket #65 (ADR-0023 Probe 3): DrawSymbolSet centers a
                     // placeholder and binding lands bottom-anchored
-                    // (ExtY ~ reqY + 6, X ~ reqX - 5). The default top_left
-                    // anchor converts AFTER binding with the exact delta
-                    // shift (before any scaling, which then preserves the
-                    // top-left); bottom_left preserves legacy placement.
-                    // Unreadable positions in minimal fakes skip gracefully.
+                    // (ExtY ~ reqY + 6, X ~ reqX - 5). Calling PositionAt(reqX, reqY)
+                    // already moves a bound Set's top to reqY (with X ~ reqX - 5),
+                    // so we first PositionAt(reqX, reqY), read back the actual
+                    // post-move top-left, and apply a single delta correction only
+                    // if either axis still differs (e.g. +5px X padding). Passing
+                    // reqY + (reqY - preMoveY) directly would double-shift Y by
+                    // +61px. bottom_left preserves legacy placement; unreadable
+                    // positions in minimal fakes skip gracefully.
                     if (!AnchorIsBottomLeft(mutation) && mutation.X.HasValue && mutation.Y.HasValue)
                     {
                         int? readX = TryReadCoordinateOnSta(MemberAttributeX);
                         int? readY = TryReadCoordinateOnSta(MemberAttributeY);
                         if (readX.HasValue && readY.HasValue)
                         {
-                            TryPositionAtOnSta(
-                                mutation.X.Value + (mutation.X.Value - readX.Value),
-                                mutation.Y.Value + (mutation.Y.Value - readY.Value));
+                            int reqX = mutation.X.Value;
+                            int reqY = mutation.Y.Value;
+                            TryPositionAtOnSta(reqX, reqY);
+                            int? postX = TryReadCoordinateOnSta(MemberAttributeX);
+                            int? postY = TryReadCoordinateOnSta(MemberAttributeY);
+                            if (postX.HasValue && postY.HasValue
+                                && (postX.Value != reqX || postY.Value != reqY))
+                            {
+                                TryPositionAtOnSta(
+                                    reqX + (reqX - postX.Value),
+                                    reqY + (reqY - postY.Value));
+                            }
                         }
                     }
 

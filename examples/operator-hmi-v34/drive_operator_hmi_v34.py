@@ -1029,13 +1029,11 @@ def overview_ops(pump_library, pump_symbol):
                 "points": points(896, 548, 920, 560, 896, 572),
                 "properties": {"fill_color": FLUID, "line_color": FLUID,
                                "line_width": 1}})
-    # Live read-back (run 2): anchor top_left lands the Set bbox top 61px
-    # below the requested y (native frame offset), so request y=155 to
-    # land the pump top at ~216 with its mid-height on the y=280 run.
-    # fill/line CARD: the Set's default #000000 static colours are
-    # off-palette; CARD-on-CARD is invisible on the card surface.
+    # Top-left anchor lands the pump top at y=216 with its mid-height on
+    # the y=280 feedwater run. fill/line CARD: the Set's default #000000
+    # static colours are off-palette; CARD-on-CARD is invisible on the card surface.
     ops.append({"kind": "place_symbol_set", "ref": "pump_set",
-                "x": 96, "y": 155, "anchor": "top_left",
+                "x": 96, "y": 216, "anchor": "top_left",
                 "mode": "on_off", "expressions": [TAG_PUMP],
                 "symbols": [
                     {"state_index": 0, "library_name": pump_library,
@@ -1240,10 +1238,9 @@ def unit_ops(pump_library, pump_symbol):
                        16, PRIMARY, bold=True))
     ops.append(text_op("fp_cmd_lbl", 544, 256, 300, 20, "FEEDWATER PUMP P-101",
                        11, MUTED, bold=True))
-    # Same +61px anchor landing offset as the overview pump: request
-    # y=235 to land the Set top at ~296, clear of the caption above.
+    # Top-left anchor lands the Set top at y=296, clear of the caption above.
     ops.append({"kind": "place_symbol_set", "ref": "fp_pump_set",
-                "x": 544, "y": 235, "anchor": "top_left",
+                "x": 544, "y": 296, "anchor": "top_left",
                 "mode": "on_off", "expressions": [TAG_PUMP],
                 "symbols": [
                     {"state_index": 0, "library_name": pump_library,

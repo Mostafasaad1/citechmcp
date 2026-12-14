@@ -564,7 +564,7 @@
         "kind": "place_symbol_set",
         "ref": "pump_set",
         "x": 96,
-        "y": 155,
+        "y": 216,
         "anchor": "top_left",
         "mode": "on_off",
         "expressions": [

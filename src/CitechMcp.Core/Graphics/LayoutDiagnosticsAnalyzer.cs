@@ -550,6 +550,21 @@ namespace CitechMcp.Core.Graphics
                     if (ReferenceEquals(other, card)) continue;
 
                     IntRect rect = BuilderBounds(other);
+                    if (canvasWidth.HasValue && canvasHeight.HasValue
+                        && IsFullCanvasRect(rect, canvasWidth.Value, canvasHeight.Value))
+                    {
+                        continue;
+                    }
+
+                    string otherNormalized = GraphicsAnimationCompatibility.NormalizeClass(other.ObjectType);
+                    if (IsLargeCard(otherNormalized, rect) && other.FillLevel == null
+                        && rect.Area > cardRect.Area
+                        && rect.X <= cardRect.X && rect.Y <= cardRect.Y
+                        && rect.Right >= cardRect.Right && rect.Bottom >= cardRect.Bottom)
+                    {
+                        continue;
+                    }
+
                     int left = Math.Max(rect.X, cardRect.X);
                     int top = Math.Max(rect.Y, cardRect.Y);
                     int right = Math.Min(rect.Right, cardRect.Right);
@@ -962,6 +977,7 @@ namespace CitechMcp.Core.Graphics
                 }
 
                 IntRect rect = BuilderBounds(candidate);
+                if (rect.Width <= 0 || rect.Height <= 0) continue;
                 if (centerX < rect.X || centerX > rect.Right || centerY < rect.Y || centerY > rect.Bottom) continue;
                 if (rect.Area >= bestArea) continue;
 

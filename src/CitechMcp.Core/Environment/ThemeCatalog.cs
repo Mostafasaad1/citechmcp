@@ -231,7 +231,7 @@ namespace CitechMcp.Core.Environment
 
         /// <summary>
         /// WCAG 2.1 relative luminance: sRGB channels linearized with
-        /// the 0.03928 threshold, combined as
+        /// the 0.04045 threshold, combined as
         /// 0.2126R + 0.7152G + 0.0722B.
         /// </summary>
         public static double ComputeRelativeLuminance(string hex)
@@ -286,7 +286,7 @@ namespace CitechMcp.Core.Environment
         private static double Linearize(int channel)
         {
             double c = channel / 255.0;
-            return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+            return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
         }
 
         private static ThemeData Load()

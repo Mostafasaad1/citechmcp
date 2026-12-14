@@ -7477,11 +7477,9 @@ namespace CitechMcp.Tests
             ops.Add(Op("kind", "place_polygon", "ref", "outlet_arrow", "closed", true,
                 "points", V32Points(896, 548, 920, 560, 896, 572),
                 "properties", Args("fill_color", "#0E7490", "line_color", "#0E7490", "line_width", 1)));
-            // Live read-back: anchor top_left lands the Set bbox top 61px
-            // below the requested y (native frame offset), so y=155 lands
-            // the pump top at ~216 with mid-height on the y=280 run.
+            // Top-left anchor lands the pump top at y=216 with mid-height on the y=280 run.
             ops.Add(Op("kind", "place_symbol_set", "ref", "pump_set",
-                "x", 96, "y", 155, "anchor", "top_left",
+                "x", 96, "y", 216, "anchor", "top_left",
                 "mode", "on_off", "expressions", new List<object> { V34PumpTag },
                 "symbols", new List<object>
                 {
@@ -7648,7 +7646,7 @@ namespace CitechMcp.Tests
             ops.Add(V34TextOp("fp_title", 544, 216, 600, 28, "PUMP P-101 FACEPLATE", 16, "#F8FAFC", bold: true));
             ops.Add(V34TextOp("fp_cmd_lbl", 544, 256, 300, 20, "FEEDWATER PUMP P-101", 11, "#94A3B8", bold: true));
             ops.Add(Op("kind", "place_symbol_set", "ref", "fp_pump_set",
-                "x", 544, "y", 235, "anchor", "top_left",
+                "x", 544, "y", 296, "anchor", "top_left",
                 "mode", "on_off", "expressions", new List<object> { V34PumpTag },
                 "symbols", new List<object>
                 {

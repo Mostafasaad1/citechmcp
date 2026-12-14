@@ -721,5 +721,44 @@ namespace CitechMcp.Tests
             Dictionary<string, object> entry = Assert.Single(issues);
             Assert.Equal("#FACC15", entry["background_color"]);
         }
+
+        [Fact]
+        public void EmptyCardOverFullCanvasAndEnclosingPanelReportsFullEmptiness()
+        {
+            // Full-canvas backdrop + enclosing outer panel must not mask an
+            // empty inner card as 0% empty.
+            var objects = new List<GraphicsPageObject>
+            {
+                Obj(1, "SquareV3", 0, 0, 1920, 1080),
+                Obj(2, "SquareV3", 50, 50, 800, 600),
+                Obj(3, "SquareV3", 100, 100, 300, 200)
+            };
+
+            Dictionary<string, object> diag = LayoutDiagnosticsAnalyzer.Analyze(objects, Appearance(1920, 1080));
+            List<Dictionary<string, object>> cards = DictRows(diag["card_emptiness"]);
+
+            Dictionary<string, object> inner = cards.Single(c => (int)c["an"] == 3);
+            Assert.Equal(100.0, inner["empty_area_pct"]);
+        }
+
+        [Fact]
+        public void ZeroSizeFilledSquareDoesNotOverrideContrastBackground()
+        {
+            // A 0x0 filled yellow shape sitting at the text centre must be
+            // ignored so the real enclosing dark card (#1E293B) is used.
+            GraphicsPageObject text = TextObj(3, 100, 100, 200, 40, "PRESSURE");
+            text.TextColorValue = GraphicsColorValue.FromHex("#F8FAFC");
+            var objects = new List<GraphicsPageObject>
+            {
+                FilledSquare(1, 50, 50, 400, 200, "#1E293B"),
+                FilledSquare(2, 200, 120, 0, 0, "#FACC15"),
+                text
+            };
+
+            Dictionary<string, object> diag = LayoutDiagnosticsAnalyzer.Analyze(
+                objects, Appearance(1920, 1080, "#0F172A"));
+
+            Assert.Empty(DictRows(diag["contrast_issues"]));
+        }
     }
 }

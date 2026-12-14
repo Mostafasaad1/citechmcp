@@ -52,10 +52,9 @@ written next to the driver — delete them before committing.
   Quiet normal state: stopped `#475569`, running lamp `#E2E8F0`, fluid
   `#0E7490`. Diagnostics: `off_palette_colors == []`, `contrast_issues == []`.
 - **Runs:** `place_polygon(closed: false)` PolyLineV2 (`#0E7490`, lw 4) touching
-  pump/tank edges — static `Pipe` renders black (Probe 2). Symbols use
-  `anchor: "top_left"`; note the Set bbox lands ~61 px below the requested y
-  (native frame offset), so the driver requests `y=155` to land the pump top
-  at 216. Open polylines, the Symbol Set, and the Trend object all carry
+  pump/tank edges — static `Pipe` renders black (Probe 2). Symbols and Symbol
+  Sets use `anchor: "top_left"`, landing exact `(x, y)` without manual offset
+  workarounds. Open polylines, the Symbol Set, and the Trend object all carry
   explicit theme fill/line colours — their `#000000` defaults are off-palette.
 - **Instruments:** `MovementHorizontal` sliding pointer (muted bar + `#475569`
   normal zone + `#F59E0B` SP tick + `#F8FAFC` triangle) with PV/SP/deviation

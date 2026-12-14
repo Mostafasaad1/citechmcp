@@ -460,6 +460,27 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Effect3dNoneOnDarkRectangleAndPipeDoesNotWarn()
+        {
+            ToolResult result = Call(MutateArgs(
+                Op("kind", "set_page_properties", "background_color", "#0F172A"),
+                Op(
+                    "kind", "place_primitive", "primitive_type", "rectangle",
+                    "x", 10, "y", 20, "width", 100, "height", 50,
+                    "properties", Props(
+                        "fill_color", "#1E293B",
+                        "effect_3d", Props("style", "none"))),
+                Op(
+                    "kind", "place_pipe",
+                    "points", Points(10, 80, 110, 80),
+                    "properties", Props("effect_3d", Props("style", "none")))));
+
+            Data(result);
+            Assert.DoesNotContain(WarningRows(result), w =>
+                WarningMessage(w).Contains("effect_3d"));
+        }
+
+        [Fact]
         public void Effect3dWithDarkPageBackgroundInSameBatchWarns()
         {
             ToolResult result = Call(MutateArgs(
@@ -990,17 +1011,87 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void SymbolBottomLeftWithInlineScaleShiftsByPostScaleHeight()
+        {
+            ScriptBase("Symbol");
+            short curX = 400;
+            short curY = 760;
+            short curExtX = 455;
+            short curExtY = 822;
+            object[] positionArgs = null;
+            _invoker.OnReturns("LibraryObjectPlaceEx", null);
+            _invoker.On("AttributeX", delegate { return new ComInvocationResult(curX, null); });
+            _invoker.On("AttributeY", delegate { return new ComInvocationResult(curY, null); });
+            _invoker.On("AttributeExtentX", delegate { return new ComInvocationResult(curExtX, null); });
+            _invoker.On("AttributeExtentY", delegate { return new ComInvocationResult(curExtY, null); });
+            _invoker.On("AttributeTransformationMatrixPut", delegate(object[] args)
+            {
+                double sx = Convert.ToDouble(args[0], CultureInfo.InvariantCulture);
+                double sy = Convert.ToDouble(args[3], CultureInfo.InvariantCulture);
+                curExtX = (short)(curX + (int)Math.Round(55 * sx));
+                curExtY = (short)(curY + (int)Math.Round(62 * sy));
+                return new ComInvocationResult(null, null);
+            });
+            _invoker.On("PositionAt", delegate(object[] args)
+            {
+                positionArgs = args;
+                short w = (short)(curExtX - curX);
+                short h = (short)(curExtY - curY);
+                curX = (short)args[0];
+                curY = (short)args[1];
+                curExtX = (short)(curX + w);
+                curExtY = (short)(curY + h);
+                return new ComInvocationResult(null, null);
+            });
+
+            var mutation = new GraphicsPageMutation
+            {
+                Operation = "place_symbol",
+                LibraryProjectName = "SteamBoilerV32",
+                LibraryName = "pumps_base_large",
+                ItemName = "left_grey",
+                X = 400,
+                Y = 760,
+                Anchor = "bottom_left",
+                AffineScale = new AffineScaleProperties { ScaleX = 2.0, ScaleY = 2.0 }
+            };
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsMutationBatchResult result = bridge.ApplyMutationBatch("qq", "Home", new[] { mutation });
+
+                Assert.True(result.Saved);
+                // Native height 62 * scale_y 2.0 = 124 -> bottom_left shifts to 760 - 124 = 636.
+                Assert.NotNull(positionArgs);
+                Assert.Equal(new object[] { (short)400, (short)636 }, positionArgs.ToArray());
+                Assert.NotNull(result.Results[0].Bounds);
+                Assert.Equal(636, result.Results[0].Bounds.Y);
+                Assert.Equal(124, result.Results[0].Bounds.Height);
+            }
+        }
+
+        [Fact]
         public void SymbolSetDefaultTopLeftShiftsAfterBinding()
         {
             ScriptBase("Set");
             ScriptSymbolSetBindingFrames();
-            object[] positionArgs = null;
-            _invoker.On("PositionAt", delegate(object[] args) { positionArgs = args; return new ComInvocationResult(null, null); });
-            // After binding (ADR-0023 Probe 3): X = reqX - 5, Y = 859 for reqY 920.
-            _invoker.OnReturns("AttributeX", (short)395);
-            _invoker.OnReturns("AttributeY", (short)859);
-            _invoker.OnReturns("AttributeExtentX", (short)455);
-            _invoker.OnReturns("AttributeExtentY", (short)926);
+            // Simulate real Citect Builder Probe 3 behaviour:
+            // After DrawSymbolSet(400,920) + binding: X=395, Y=859, ExtX=455, ExtY=926 (60x67).
+            // PositionAt(px, py) moves top to exact py and left to px - 5.
+            short curX = 395;
+            short curY = 859;
+            var positionCalls = new List<object[]>();
+            _invoker.On("AttributeX", delegate { return new ComInvocationResult(curX, null); });
+            _invoker.On("AttributeY", delegate { return new ComInvocationResult(curY, null); });
+            _invoker.On("AttributeExtentX", delegate { return new ComInvocationResult((short)(curX + 60), null); });
+            _invoker.On("AttributeExtentY", delegate { return new ComInvocationResult((short)(curY + 67), null); });
+            _invoker.On("PositionAt", delegate(object[] args)
+            {
+                positionCalls.Add(args);
+                curX = (short)((short)args[0] - 5);
+                curY = (short)args[1];
+                return new ComInvocationResult(null, null);
+            });
 
             var mutation = new GraphicsPageMutation
             {
@@ -1015,11 +1106,56 @@ namespace CitechMcp.Tests
                 GraphicsMutationBatchResult result = bridge.ApplyMutationBatch("qq", "Home", new[] { mutation });
 
                 Assert.True(result.Saved);
-                // Delta shift: (400 + (400-395), 920 + (920-859)) = (405, 981).
-                Assert.Equal(new object[] { (short)405, (short)981 }, positionArgs.ToArray());
+                // Call 1: PositionAt(400, 920) -> lands at (395, 920) (exact Y, no +61px overshoot).
+                // Call 2: single X delta correction PositionAt(405, 920) -> lands at exact (400, 920).
+                Assert.Equal(2, positionCalls.Count);
+                Assert.Equal(new object[] { (short)400, (short)920 }, positionCalls[0].ToArray());
+                Assert.Equal(new object[] { (short)405, (short)920 }, positionCalls[1].ToArray());
                 Assert.NotNull(result.Results[0].Bounds);
+                Assert.Equal(400, result.Results[0].Bounds.X);
+                Assert.Equal(920, result.Results[0].Bounds.Y);
                 Assert.Equal(60, result.Results[0].Bounds.Width);
                 Assert.Equal(67, result.Results[0].Bounds.Height);
+            }
+        }
+
+        [Fact]
+        public void SymbolSetDefaultTopLeftSkipsSecondPositionAtWhenAlreadyExact()
+        {
+            ScriptBase("Set");
+            ScriptSymbolSetBindingFrames();
+            short curX = 395;
+            short curY = 859;
+            var positionCalls = new List<object[]>();
+            _invoker.On("AttributeX", delegate { return new ComInvocationResult(curX, null); });
+            _invoker.On("AttributeY", delegate { return new ComInvocationResult(curY, null); });
+            _invoker.On("AttributeExtentX", delegate { return new ComInvocationResult((short)(curX + 60), null); });
+            _invoker.On("AttributeExtentY", delegate { return new ComInvocationResult((short)(curY + 67), null); });
+            _invoker.On("PositionAt", delegate(object[] args)
+            {
+                positionCalls.Add(args);
+                curX = (short)args[0];
+                curY = (short)args[1];
+                return new ComInvocationResult(null, null);
+            });
+
+            var mutation = new GraphicsPageMutation
+            {
+                Operation = "place_symbol_set",
+                X = 400,
+                Y = 920,
+                SymbolSet = ParseSymbolSetBinding()
+            };
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                GraphicsMutationBatchResult result = bridge.ApplyMutationBatch("qq", "Home", new[] { mutation });
+
+                Assert.True(result.Saved);
+                Assert.Single(positionCalls);
+                Assert.Equal(new object[] { (short)400, (short)920 }, positionCalls[0].ToArray());
+                Assert.Equal(400, result.Results[0].Bounds.X);
+                Assert.Equal(920, result.Results[0].Bounds.Y);
             }
         }
 
