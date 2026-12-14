@@ -17,7 +17,7 @@ namespace CitechMcp.Tests
     /// and procedural Skill Playbooks checked by semantic consistency
     /// (valid URIs, valid theme.json hex tokens, zero banned factual
     /// errors) instead of the old verbatim guide mirror. Offline only.
-    /// Tool count must stay exactly 55.
+    /// Tool count must stay exactly 57.
     /// </summary>
     public sealed class GuideCatalogTests
     {
@@ -323,10 +323,10 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void ToolCountStays55()
+        public void ToolCountStays57()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(57, registry.Definitions.Count);
+            Assert.Equal(59, registry.Definitions.Count);
         }
     }
 

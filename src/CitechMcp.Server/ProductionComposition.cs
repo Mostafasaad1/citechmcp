@@ -51,6 +51,10 @@ namespace CitechMcp.Server
     /// Issue #72 (V4.0, ADR-0024) adds the two portable <c>.ctz</c>
     /// Project Archive tools (55 → 57):
     /// <c>export_project_archive</c>/<c>import_project_archive</c>.
+    /// Issue #70 (V4.0, ADR-0024) adds the two read-only offline static
+    /// audit tools (57 → 59): <c>find_tag_references</c>/<c>audit_project</c>
+    /// over DBF tables and token-scanned Cicode files, with optional
+    /// read-only Graphics Page scanning.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -114,6 +118,8 @@ namespace CitechMcp.Server
             registry.Register(ConfigureComputerSetupTool.CreateDefinition());
             registry.Register(ExportProjectArchiveTool.CreateDefinition());
             registry.Register(ImportProjectArchiveTool.CreateDefinition());
+            registry.Register(FindTagReferencesTool.CreateDefinition());
+            registry.Register(AuditProjectTool.CreateDefinition());
             return registry;
         }
 

@@ -427,8 +427,8 @@ namespace CitechMcp.Tests
             // cached search tool (ticket #39) plus the additive V3
             // list_starter_styles tool (ticket #38) plus the additive V3
             // configure_computer_setup tool (ticket #40).
-            // Issue #72 (V4.0): + export_project_archive / import_project_archive (55 -> 57).
-            Assert.Equal(57, registry.Definitions.Count);
+            // Issue #72 + #70 (V4.0): + export/import archive + find_tag_references/audit_project (55 -> 59).
+            Assert.Equal(59, registry.Definitions.Count);
             string[] names = registry.Definitions.Select(d => d.Name).ToArray();
             Assert.Contains("diagnose_environment", names);
             Assert.Contains("create_project", names);
@@ -3338,8 +3338,8 @@ namespace CitechMcp.Tests
 
                     // ---------- Step 1: tools/list == 55 ----------
                     JArray tools = client.ListTools();
-                    _output.WriteLine("V31 tools/list count=" + tools.Count + " (expected exactly 55).");
-                    Assert.Equal(57, tools.Count);
+                    _output.WriteLine("V31 tools/list count=" + tools.Count + " (expected exactly 59).");
+                    Assert.Equal(59, tools.Count);
 
                     // ---------- Step A: starter styles ----------
                     JObject stylesData = V31RequireData(
@@ -4494,8 +4494,8 @@ namespace CitechMcp.Tests
 
                     // ---------- Protocol & resource gate ----------
                     JArray tools = client.ListTools();
-                    _output.WriteLine("V32 tools/list count=" + tools.Count + " (expected exactly 55).");
-                    Assert.Equal(57, tools.Count);
+                    _output.WriteLine("V32 tools/list count=" + tools.Count + " (expected exactly 59).");
+                    Assert.Equal(59, tools.Count);
 
                     JArray resources = client.ListResources();
                     var resourceUris = new List<string>();
@@ -5955,8 +5955,8 @@ namespace CitechMcp.Tests
                     _output.WriteLine("V33 initialize capabilities=" + capabilities.ToString(Formatting.None) + ".");
 
                     JArray tools = client.ListTools();
-                    _output.WriteLine("V33 tools/list count=" + tools.Count + " (expected exactly 55).");
-                    Assert.Equal(57, tools.Count);
+                    _output.WriteLine("V33 tools/list count=" + tools.Count + " (expected exactly 59).");
+                    Assert.Equal(59, tools.Count);
 
                     JArray resources = client.ListResources();
                     var resourceUris = new List<string>();
@@ -7873,8 +7873,8 @@ namespace CitechMcp.Tests
                         + (capabilities == null ? "(null)" : capabilities.ToString(Formatting.None)));
 
                     JArray tools = client.ListTools();
-                    _output.WriteLine("V34 tools/list count=" + tools.Count + " (expected exactly 55).");
-                    Assert.Equal(57, tools.Count);
+                    _output.WriteLine("V34 tools/list count=" + tools.Count + " (expected exactly 59).");
+                    Assert.Equal(59, tools.Count);
 
                     JArray resources = client.ListResources();
                     var resourceUris = new List<string>();
