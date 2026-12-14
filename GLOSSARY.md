@@ -159,8 +159,16 @@ The stable numeric identifier assigned by Graphics Builder to an object placed o
 _Avoid_: Object ID, selection handle, cursor
 
 **Layout Diagnostics**:
-Deterministic geometry checks returned by `inspect_graphics_page` from placed object bounds and **Graphics Page** dimensions—reporting canvas coverage, out-of-bounds or clipped objects, and unintended text overlaps without extra Graphics Builder calls.
+Deterministic geometry and visual-quality checks returned by `inspect_graphics_page` from placed object bounds, colours, and **Graphics Page** dimensions—reporting occupancy-grid coverage, per-card emptiness, out-of-bounds/clipped objects, foreground object overlaps, unattached pipe endpoints, off-palette colours, and WCAG contrast violations without extra Graphics Builder calls.
 _Avoid_: Linter output, screenshot diff, QA score
+
+**Theme Palette**:
+A machine-readable named set of colour, surface, status, and alarm-priority tokens (`theme.json`, such as `isa101_dark`, `isa101_light`, or `vivid_dark`) shared by **Guide Resources**, **Skill Packs**, and **Layout Diagnostics** so authored **Graphics Pages** remain visually consistent and WCAG-legible.
+_Avoid_: Color scheme, stylesheet, CSS
+
+**Design Acceptance Rubric**:
+The 10-criterion, 20-point independent visual QA checklist (0–2 per criterion, ship threshold `>= 16/20` with zero `0`s) used by `qa_graphics_page` and independent visual reviewers to verify operator-grade HMI quality beyond mechanical compile/plumbing checks.
+_Avoid_: Vibe check, smoke test, visual pass
 
 ### Runtime
 
