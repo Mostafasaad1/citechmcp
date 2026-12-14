@@ -8,6 +8,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
+using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Environment;
 using CitechMcp.Core.Tools;
 
@@ -506,6 +507,39 @@ namespace CitechMcp.Core.Runtime
                         foreach (string subdir in Directory.GetDirectories(userRoot))
                         {
                             AddForbidden(roots, seen, subdir);
+                        }
+
+                        // Also scan MASTER.DBF for registered projects stored
+                        // at custom paths outside UserRoot.
+                        string masterPath = Directory.GetFiles(userRoot)
+                            .FirstOrDefault(f => string.Equals(Path.GetFileName(f), "MASTER.DBF", StringComparison.OrdinalIgnoreCase));
+                        if (masterPath != null)
+                        {
+                            DbfTableFile master = DbfTableFile.ReadFromFile(masterPath);
+                            DbfFieldDefinition pathField = master.FindField("PATH");
+                            if (pathField != null)
+                            {
+                                foreach (DbfRecord rec in master.Records)
+                                {
+                                    if (rec.IsDeleted) continue;
+                                    object rawPath;
+                                    if (rec.Values != null && rec.Values.TryGetValue(pathField.Name, out rawPath) && rawPath != null)
+                                    {
+                                        string registeredPath = Convert.ToString(rawPath, CultureInfo.InvariantCulture).Trim();
+                                        if (registeredPath.Length > 0)
+                                        {
+                                            try
+                                            {
+                                                AddForbidden(roots, seen, registeredPath);
+                                            }
+                                            catch (Exception)
+                                            {
+                                                // Ignore malformed legacy MASTER.DBF paths.
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2386,6 +2420,10 @@ namespace CitechMcp.Core.Runtime
             {
                 result = (float)value;
             }
+            else if (value is decimal)
+            {
+                result = (double)(decimal)value;
+            }
             else if (value is long)
             {
                 result = (long)value;
@@ -2534,9 +2572,18 @@ namespace CitechMcp.Core.Runtime
 
         private static string CanonicalizePath(string path, string field)
         {
+            string trimmed = path != null ? path.Trim() : string.Empty;
+            if (trimmed.StartsWith(@"\\?\", StringComparison.Ordinal)
+                || trimmed.StartsWith(@"\\.\", StringComparison.Ordinal))
+            {
+                throw FatValidation(
+                    "Argument '" + field + "' must not use Windows device or extended-length path prefixes ('" + path + "').",
+                    field);
+            }
+
             try
             {
-                string full = Path.GetFullPath(path.Trim());
+                string full = Path.GetFullPath(trimmed);
                 string root = Path.GetPathRoot(full) ?? string.Empty;
                 while (full.Length > root.Length
                     && (full.EndsWith("\\", StringComparison.Ordinal) || full.EndsWith("/", StringComparison.Ordinal)))

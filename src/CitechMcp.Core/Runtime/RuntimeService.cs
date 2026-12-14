@@ -514,11 +514,12 @@ namespace CitechMcp.Core.Runtime
         /// pre-limit) set; <c>truncated</c> reports limit clipping. An empty
         /// result (Citect status 347) is empty data, not an error.
         /// Acknowledged decode (documented heuristic, raw value always
-        /// exposed): the spike proved digital ON unack 161 (0xA1) → acked 209
-        /// (0xD1) and analog unack 430 (0x1AE) corroborates the unack low
-        /// bits 0x20; acked is therefore derived as
-        /// <c>(STATENUMERIC &amp; 0x30) == 0x10</c>, null when STATENUMERIC is
-        /// missing/unparseable. All other bits stay opaque.
+        /// exposed): across all live-observed STATENUMERIC values from the
+        /// Phase-0 spike and #75 hardening (unacked: 161=0xA1, 417=0x1A1,
+        /// 430=0x1AE; acked: 209=0xD1, 177=0xB1), bit 4 (0x10) is clear
+        /// when unacknowledged and set when acknowledged. Acked is therefore
+        /// derived as <c>(STATENUMERIC &amp; 0x10) != 0</c>, null when
+        /// STATENUMERIC is missing/unparseable. All other bits stay opaque.
         /// </summary>
         public ToolResult RuntimeListAlarms(IReadOnlyDictionary<string, object> arguments)
         {
@@ -887,6 +888,13 @@ namespace CitechMcp.Core.Runtime
             }
 
             long endUnix = (long)Math.Floor((endUtc - TrendEpoch).TotalSeconds);
+            if (endUnix < 0)
+            {
+                throw AlarmValidation(
+                    "Argument 'end_time' must be on or after 1970-01-01T00:00:00Z.",
+                    "end_time");
+            }
+
             int endMs = endUtc.Millisecond;
             string tagRef = cluster != null ? cluster + "." + trendName.Trim() : trendName.Trim();
             string tableName = string.Format(
@@ -1993,7 +2001,8 @@ namespace CitechMcp.Core.Runtime
 
             foreach (char ch in value)
             {
-                if (char.IsControl(ch) || ch == '"' || ch == ';' || (forbidEquals && ch == '='))
+                if (char.IsControl(ch) || ch == '"' || ch == ';' || ch == '^' || ch == '\\'
+                    || (forbidEquals && ch == '='))
                 {
                     return true;
                 }
@@ -2007,7 +2016,7 @@ namespace CitechMcp.Core.Runtime
             if (ContainsInjectionChars(value, forbidEquals))
             {
                 throw AlarmValidation(
-                    "Argument '" + field + "' contains characters that are not permitted (quotes, ';'"
+                    "Argument '" + field + "' contains characters that are not permitted (quotes, ';', '^', '\\'"
                     + (forbidEquals ? ", '='" : string.Empty) + ", or control characters).",
                     field);
             }
@@ -2071,10 +2080,10 @@ namespace CitechMcp.Core.Runtime
         }
 
         /// <summary>
-        /// Spike-derived acknowledged flag: acked iff
-        /// <c>(STATENUMERIC &amp; 0x30) == 0x10</c> (digital pair 161 unack
-        /// 0x20 → 209 ack 0x10; analog unack 430 also carries 0x20). Null
-        /// when STATENUMERIC is missing/unparseable. Remaining bits opaque.
+        /// Spike- and live-hardening-derived acknowledged flag: acked iff
+        /// <c>(STATENUMERIC &amp; 0x10) != 0</c> (unacked: 161=0xA1,
+        /// 417=0x1A1, 430=0x1AE; acked: 209=0xD1, 177=0xB1). Null when
+        /// STATENUMERIC is missing/unparseable. Remaining bits stay opaque.
         /// </summary>
         private static bool? AlarmAcknowledged(RuntimeAlarmRow row)
         {
@@ -2084,7 +2093,7 @@ namespace CitechMcp.Core.Runtime
                 return null;
             }
 
-            return (numeric.Value & 0x30) == 0x10;
+            return (numeric.Value & 0x10) != 0;
         }
 
         private static bool MatchesAlarmState(RuntimeAlarmRow row, string state)

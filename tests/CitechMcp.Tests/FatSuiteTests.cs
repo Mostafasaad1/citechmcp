@@ -867,5 +867,38 @@ namespace CitechMcp.Tests
             Assert.True(properties.ContainsKey("auto_restore"));
             Assert.True(properties.ContainsKey("stop_on_failure"));
         }
+
+        [Fact]
+        public void AssertTagsAcceptsDecimalThresholds()
+        {
+            _bridge.TagValues["TempC"] = "75.5";
+
+            ToolResult result = RunFat(Args(
+                "suite_name", "DecimalThresholds",
+                "steps", Steps(Step(
+                    "kind", "assert_tags",
+                    "assertions", Steps(Dict(
+                        "tag", "TempC",
+                        "min", 70.0m,
+                        "max", 80.5m,
+                        "approx", 75.4m,
+                        "tolerance", 0.25m))))));
+
+            Dictionary<string, object> data = DataOf(result);
+            Assert.True((bool)data["passed"]);
+        }
+
+        [Fact]
+        public void SaveReportRejectsExtendedLengthDevicePathPrefix()
+        {
+            ToolResult result = RunFat(Args(
+                "suite_name", "DevicePrefix",
+                "steps", Steps(Step("kind", "assert_tags", "assertions", Steps(Dict("tag", "TagA", "equals", "10")))),
+                "save_report", Dict("format", "json", "output_dir", @"\\?\" + _projectDir)));
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+            Assert.Empty(_bridge.CallLog);
+        }
     }
 }

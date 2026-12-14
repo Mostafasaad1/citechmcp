@@ -903,6 +903,41 @@ namespace CitechMcp.Tests
             Assert.Contains("project_name", importRequired.Select(r => (string)r));
         }
 
+        [Fact]
+        public void ExportWithInvalidPathCharsFailsValidationNotInternalError()
+        {
+            ToolResult result = Call("export_project_archive", Args(
+                "project_name", "ArchiveSource",
+                "output_path", "C:\\bad|path\\out.ctz"));
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+        }
+
+        [Fact]
+        public void ImportWrapperArchiveDoesNotCreateEmptyWrapperSubfolder()
+        {
+            string archivePath = Path.Combine(_root, "wrapped_with_dir_entry.ctz");
+            using (ZipArchive zip = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                zip.CreateEntry("WrappedProj/");
+                ZipArchiveEntry inc = zip.CreateEntry("WrappedProj/INCLUDE.DBF");
+                using (Stream s = inc.Open())
+                {
+                    byte[] bytes = File.ReadAllBytes(Path.Combine(ProjectDir("ArchiveSource"), "INCLUDE.DBF"));
+                    s.Write(bytes, 0, bytes.Length);
+                }
+            }
+
+            Dictionary<string, object> data = DataOf(Call("import_project_archive", Args(
+                "archive_path", archivePath,
+                "project_name", "UnwrappedClean")));
+
+            string importedDir = Convert.ToString(data["project_directory"]);
+            Assert.True(File.Exists(Path.Combine(importedDir, "INCLUDE.DBF")));
+            Assert.False(Directory.Exists(Path.Combine(importedDir, "WrappedProj")));
+        }
+
         private static string LocateFixtureDirectory(string fixtureName)
         {
             string directory = AppDomain.CurrentDomain.BaseDirectory;

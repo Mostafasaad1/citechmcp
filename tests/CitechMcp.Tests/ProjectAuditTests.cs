@@ -1030,6 +1030,34 @@ namespace CitechMcp.Tests
             Assert.Equal(ToolErrorCode.NotFound, result.Error.Code);
         }
 
+        [Fact]
+        public void AuditGraphicsPagesDoesNotFlagStaticTextLabelsAsDanglingTags()
+        {
+            _bridge.PageObjects = new List<GraphicsPageObject>
+            {
+                new GraphicsPageObject
+                {
+                    AnimationNumber = 10,
+                    ObjectType = "Text",
+                    Text = "Feedwater Pump Status Overview"
+                },
+                new GraphicsPageObject
+                {
+                    AnimationNumber = 11,
+                    ObjectType = "Text",
+                    Text = "STATIC LABEL",
+                    DisplayValue = new DisplayValueProperties { Values = new List<string> { "MissingDynamicTag" } }
+                }
+            };
+
+            Dictionary<string, object> data = Audit(Args("project_name", MainProject, "include_graphics_pages", true));
+            List<Dictionary<string, object>> dangling = FindingsByRule(data, "dangling_tag_reference");
+
+            Assert.DoesNotContain(dangling, f => string.Equals(Convert.ToString(f["symbol"]), "Feedwater", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(dangling, f => string.Equals(Convert.ToString(f["symbol"]), "Overview", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(dangling, f => string.Equals(Convert.ToString(f["symbol"]), "MissingDynamicTag", StringComparison.OrdinalIgnoreCase));
+        }
+
         // --------------------------------------------------------------
         // Tool registration / schema
         // --------------------------------------------------------------

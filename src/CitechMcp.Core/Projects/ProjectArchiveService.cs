@@ -139,8 +139,8 @@ namespace CitechMcp.Core.Projects
                     });
             }
 
-            string canonicalSource = CanonicalFullPath(sourceDirectory);
-            string outputFullPath = CanonicalFullPath(outputPathArg);
+            string canonicalSource = CanonicalFullPath(sourceDirectory, "project_directory");
+            string outputFullPath = CanonicalFullPath(outputPathArg, "output_path");
             if (string.Equals(outputFullPath, canonicalSource, StringComparison.OrdinalIgnoreCase)
                 || outputFullPath.StartsWith(canonicalSource + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
                 || outputFullPath.StartsWith(canonicalSource + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -302,7 +302,7 @@ namespace CitechMcp.Core.Projects
                     });
             }
 
-            string archiveFullPath = CanonicalFullPath(archivePathArg);
+            string archiveFullPath = CanonicalFullPath(archivePathArg, "archive_path");
             if (!File.Exists(archiveFullPath))
             {
                 throw new ToolException(
@@ -512,17 +512,17 @@ namespace CitechMcp.Core.Projects
                             });
                     }
 
+                    string wrapperPrefix = WrapperPrefix(entries);
                     HashSet<string> seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach (ValidatedEntry validated in entries)
                     {
-                        string effective = EffectiveRelativeName(validated.NormalizedName, WrapperPrefix(entries));
+                        string effective = EffectiveRelativeName(validated.NormalizedName, wrapperPrefix);
                         if (!validated.IsDirectory && !seenNames.Add(effective))
                         {
                             throw EntryInvalid(projectName, archiveFullPath, validated.Entry.FullName, "duplicate_entry");
                         }
                     }
 
-                    string wrapperPrefix = WrapperPrefix(entries);
                     if (!HasCoreDbfAtRoot(entries, wrapperPrefix))
                     {
                         throw ArchiveValidation(
@@ -540,6 +540,13 @@ namespace CitechMcp.Core.Projects
                     byte[] buffer = new byte[81920];
                     foreach (ValidatedEntry validated in entries)
                     {
+                        if (validated.IsDirectory
+                            && !string.IsNullOrEmpty(wrapperPrefix)
+                            && string.Equals(validated.NormalizedName + "/", wrapperPrefix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
                         string relative = EffectiveRelativeName(validated.NormalizedName, wrapperPrefix);
                         string destinationPath = CanonicalFullPath(Path.Combine(
                             stagingDirectory,
@@ -1730,10 +1737,24 @@ namespace CitechMcp.Core.Projects
             return trimmed;
         }
 
-        private static string CanonicalFullPath(string path)
+        private static string CanonicalFullPath(string path, string field = "path")
         {
-            string full = Path.GetFullPath(path);
-            return TrimTrailingSeparators(full);
+            try
+            {
+                string full = Path.GetFullPath(path);
+                return TrimTrailingSeparators(full);
+            }
+            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
+            {
+                throw ArchiveValidation(
+                    "Argument '" + field + "' is not a valid file path: " + ex.Message,
+                    "invalid_path",
+                    new Dictionary<string, object>
+                    {
+                        { field, path },
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue("Invalid file path: " + ex.Message, field)) }
+                    });
+            }
         }
 
         private static bool PathsEqual(string left, string right)

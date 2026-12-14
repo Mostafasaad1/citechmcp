@@ -1187,5 +1187,36 @@ namespace CitechMcp.Tests
             Assert.Equal(64, registry.Definitions.Count);
             Assert.Contains(registry.Definitions, d => d.Name == "import_io_list");
         }
+
+        [Fact]
+        public void AlarmClusterAndEquipOverridesAreValidatedBeforeAnyWrite()
+        {
+            byte[] varBefore = File.ReadAllBytes(ProjectFile(MainProject, "variable.DBF"));
+            ToolResult result = Call(Args(
+                "project_name", MainProject,
+                "rows", new List<object>
+                {
+                    new Dictionary<string, object>
+                    {
+                        { "name", "Tag_BadAlmCluster" },
+                        { "type", "DIGITAL" },
+                        { "unit", "ModDev1" },
+                        { "addr", "00099" },
+                        { "cluster", "Cluster1" },
+                        {
+                            "alarm", new Dictionary<string, object>
+                            {
+                                { "kind", "digital" },
+                                { "cluster", "NoSuchCluster" },
+                                { "equip", "NoSuchEquip" }
+                            }
+                        }
+                    }
+                }));
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+            Assert.Equal(varBefore, File.ReadAllBytes(ProjectFile(MainProject, "variable.DBF")));
+        }
     }
 }

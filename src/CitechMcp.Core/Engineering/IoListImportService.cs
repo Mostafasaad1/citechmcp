@@ -817,6 +817,21 @@ namespace CitechMcp.Core.Engineering
                     issues.Add(issue);
                 }
 
+                if (!string.IsNullOrWhiteSpace(alarm.Cluster)
+                    && !references.ClusterNamesUpper.Contains(alarm.Cluster.Trim().ToUpperInvariant()))
+                {
+                    issues.Add(Issue(idx, plan.Name, "alarm_cluster", "CLUSTER",
+                        "Field 'alarm.cluster' references Cluster '" + alarm.Cluster.Trim() + "', which does not exist in the Project or its Include chain."));
+                }
+
+                string alarmEquip = !string.IsNullOrWhiteSpace(alarm.Equip) ? alarm.Equip.Trim() : plan.Equip;
+                if (alarmEquip.Length > 0
+                    && !references.EquipmentNamesUpper.Contains(alarmEquip.ToUpperInvariant()))
+                {
+                    issues.Add(Issue(idx, plan.Name, "alarm_equip", "EQUIP",
+                        "Field 'alarm.equip' references Equipment '" + alarmEquip + "', which does not exist in the Project or its Include chain."));
+                }
+
                 if (alarm.Kind == "analog")
                 {
                     ValidateNumericAlarm(plan, "alarm_high", "HIGH", alarm.High, issues, idx);
@@ -1825,10 +1840,33 @@ namespace CitechMcp.Core.Engineering
                 }
             }
 
-            foreach (LoadedTable table in affected)
+            var swapped = new List<Tuple<LoadedTable, string>>();
+            try
             {
-                WriteTableAtomically(table, chain.Own.Directory);
-                DeleteStaleIndex(chain.Own.Directory, table.ActualFileName);
+                for (int i = 0; i < affected.Count; i++)
+                {
+                    LoadedTable table = affected[i];
+                    WriteTableAtomically(table, chain.Own.Directory);
+                    swapped.Add(Tuple.Create(table, backups[i]));
+                    DeleteStaleIndex(chain.Own.Directory, table.ActualFileName);
+                }
+            }
+            catch
+            {
+                for (int i = swapped.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        RestoreTableFromSnapshot(swapped[i].Item2, swapped[i].Item1.FilePath, chain.Own.Directory);
+                        DeleteStaleIndex(chain.Own.Directory, swapped[i].Item1.ActualFileName);
+                    }
+                    catch (Exception)
+                    {
+                        // Best-effort rollback of remaining swapped tables.
+                    }
+                }
+
+                throw;
             }
 
             Dictionary<string, object> data = new Dictionary<string, object>
@@ -3345,6 +3383,44 @@ namespace CitechMcp.Core.Engineering
                 catch (Exception)
                 {
                     // Best-effort temp cleanup; the swapped target is durable.
+                }
+            }
+        }
+
+        private static void RestoreTableFromSnapshot(string snapshotPath, string targetPath, string projectDirectory)
+        {
+            if (string.IsNullOrWhiteSpace(snapshotPath) || !File.Exists(snapshotPath))
+            {
+                return;
+            }
+
+            string tempPath = Path.Combine(
+                projectDirectory,
+                Path.GetFileName(targetPath) + ".citechmcp-rb-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                File.Copy(snapshotPath, tempPath, overwrite: true);
+                if (File.Exists(targetPath))
+                {
+                    File.Replace(tempPath, targetPath, null);
+                }
+                else
+                {
+                    File.Move(tempPath, targetPath);
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Best-effort rollback temp cleanup.
                 }
             }
         }

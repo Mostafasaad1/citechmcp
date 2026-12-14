@@ -1245,5 +1245,54 @@ namespace CitechMcp.Tests
                 Assert.IsType<Dictionary<string, object>>(trends.InputSchema)["required"]);
             Assert.Contains("trend_name", trendsRequired);
         }
+
+        [Fact]
+        public void ListAlarmsDecodesLive417To177AckTransitionCorrectly()
+        {
+            // Live #75 evidence: Alm_PumpFault ON unack=417 (0x1A1) -> acked=177 (0xB1).
+            _bridge.Alarms.Clear();
+            _bridge.Alarms.Add(Alarm("Alm_Unack417", "Unack 417", "ON", "417"));
+            _bridge.Alarms.Add(Alarm("Alm_Ack177", "Ack 177", "ON", "177"));
+
+            ToolResult result = ListAlarms(Args());
+            List<Dictionary<string, object>> rows = AlarmEntries(result);
+            Dictionary<string, object> unack = rows.Find(r => (string)r["tag"] == "Alm_Unack417");
+            Dictionary<string, object> acked = rows.Find(r => (string)r["tag"] == "Alm_Ack177");
+            Assert.NotNull(unack);
+            Assert.NotNull(acked);
+
+            Assert.False((bool)unack["acknowledged"]);
+            Assert.True((bool)acked["acknowledged"]);
+            Dictionary<string, object> counts = CountsOf(result);
+            Assert.Equal(1, counts["unacknowledged"]);
+        }
+
+        [Fact]
+        public void AlarmActionRejectsCaretEscapeInjectionInClusterAndComment()
+        {
+            ToolResult clusterResult = AlarmAction(
+                Args("action", "disable", "tag", "Alm_AgitatorOff", "cluster", "Cluster1^", "comment", "ok"));
+            Assert.False(clusterResult.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, clusterResult.Error.Code);
+
+            ToolResult commentResult = AlarmAction(
+                Args("action", "disable", "tag", "Alm_AgitatorOff", "cluster", "Cluster1", "comment", "bad^comment"));
+            Assert.False(commentResult.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, commentResult.Error.Code);
+            Assert.Empty(_bridge.CallLog);
+        }
+
+        [Fact]
+        public void QueryTrendsRejectsPre1970EndTime()
+        {
+            ToolResult result = QueryTrends(Args(
+                "trend_name", "Tr_BatchTempC",
+                "start_time", "1969-12-31T23:50:00Z",
+                "end_time", "1969-12-31T23:59:00Z"));
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+            Assert.Empty(_bridge.CallLog);
+        }
     }
 }

@@ -433,9 +433,16 @@ namespace CitechMcp.Core.Audit
                 findings.Add(pair.Value);
             }
 
-            // Graphics Pages: per page/AN/field/symbol.
+            // Graphics Pages: per page/AN/field/symbol (skip static display
+            // label text — dynamic text bindings are covered by display_value
+            // and display_states).
             foreach (GraphicsExpressionInfo expression in snapshot.GraphicsExpressions)
             {
+                if (string.Equals(expression.Field, "text", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 Dictionary<string, AuditFinding> perExpression =
                     new Dictionary<string, AuditFinding>(StringComparer.OrdinalIgnoreCase);
                 AddDanglingForExpression(snapshot, perExpression, expression.Expression, expression.Location, expression);
