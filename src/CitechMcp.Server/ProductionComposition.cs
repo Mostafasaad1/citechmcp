@@ -48,6 +48,9 @@ namespace CitechMcp.Server
     /// <c>configure_computer_setup</c> (54 → 55), the automated
     /// standalone Computer Setup tool over the shared Core
     /// <c>ICitectIniStore</c> seam.
+    /// Issue #72 (V4.0, ADR-0024) adds the two portable <c>.ctz</c>
+    /// Project Archive tools (55 → 57):
+    /// <c>export_project_archive</c>/<c>import_project_archive</c>.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -109,6 +112,8 @@ namespace CitechMcp.Server
             registry.Register(RuntimeStartTool.CreateDefinition());
             registry.Register(RuntimeStopTool.CreateDefinition());
             registry.Register(ConfigureComputerSetupTool.CreateDefinition());
+            registry.Register(ExportProjectArchiveTool.CreateDefinition());
+            registry.Register(ImportProjectArchiveTool.CreateDefinition());
             return registry;
         }
 

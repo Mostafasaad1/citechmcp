@@ -675,7 +675,7 @@ namespace CitechMcp.Tests
         public void ToolCountStays55AndDescriptionsDocumentNewOps()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(55, registry.Definitions.Count);
+            Assert.Equal(57, registry.Definitions.Count);
 
             ToolDefinition mutate = null;
             ToolDefinition inspect = null;
