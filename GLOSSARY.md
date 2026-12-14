@@ -112,6 +112,18 @@ _Avoid_: Compact, vacuum, reindex
 A structured error or warning produced by compiling a **Project**, identifying the offending table or **Cicode File**, record or line, field, code, and message.
 _Avoid_: Build log, compiler output
 
+**Canonical I/O Map**:
+A structured JSON or CSV register-to-tag specification ingested by `import_io_list` to strictly pre-validate and bulk-provision **Variable Tags** alongside optional **Alarms** and **Trend Tags** (with `dry_run` preview and configurable conflict handling).
+_Avoid_: Tag sheet, Excel dump, PLC export
+
+**Cross-Reference Audit**:
+An offline static integrity scan (`find_tag_references`, `audit_project`) across DBF tables, **Cicode Files**, and optionally **Graphics Pages** that traces tag usage and detects duplicate PLC addresses, dangling references, orphan tags, and broken topology or **Include** links before compile.
+_Avoid_: Linter, grep scan, static checker
+
+**Project Archive (`.ctz`)**:
+A portable Citect SCADA ZIP archive of a **Project** directory exported by `export_project_archive` and restored into a brand-new **Project** by `import_project_archive`.
+_Avoid_: Backup zip, bundle, package file
+
 ### Graphics
 
 **Graphics Page**:
@@ -181,5 +193,9 @@ The machine-local **Runtime** configuration in `Citect.ini` that binds a worksta
 _Avoid_: Setup wizard, machine profile, INI hack
 
 **Runtime Write Gate**:
-The explicit server opt-in safety control that defaults **Runtime** tools to read-only inspection and blocks live **Variable Tag** writes unless explicitly enabled at startup.
+The explicit server opt-in safety control that defaults **Runtime** tools to read-only inspection and blocks live **Variable Tag** writes, **Alarm** control actions, and mutating **FAT Suite** steps unless explicitly enabled at startup.
 _Avoid_: Safety toggle, write mode, prod lock
+
+**FAT Suite**:
+A stateless, declarative Factory Acceptance Test specification executed by `runtime_run_fat` against live **Runtime**—combining tag/alarm/trend assertions, optional gated writes/actions, automatic `finally` tag restoration, and optional out-of-**Project** JSON/Markdown reporting.
+_Avoid_: Smoke test, test script, live macro
