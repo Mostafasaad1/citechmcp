@@ -3033,19 +3033,28 @@ namespace CitechMcp.Core.Graphics
                 return fromHost;
             }
 
-            string userRoot = ResolveUserRootOrNull();
-            if (string.IsNullOrWhiteSpace(userRoot) || !Directory.Exists(userRoot)) return null;
+            if (!CitectHostEnvironment.IsSinglePathSegment(projectName)) return null;
 
-            string candidate = Path.Combine(userRoot, projectName);
-            if (Directory.Exists(candidate)) return candidate;
-
-            foreach (string directory in Directory.GetDirectories(userRoot))
+            try
             {
-                string leaf = Path.GetFileName(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                if (string.Equals(leaf, projectName, StringComparison.OrdinalIgnoreCase))
+                string userRoot = ResolveUserRootOrNull();
+                if (string.IsNullOrWhiteSpace(userRoot) || !Directory.Exists(userRoot)) return null;
+
+                string candidate = Path.Combine(userRoot, projectName);
+                if (Directory.Exists(candidate)) return candidate;
+
+                foreach (string directory in Directory.GetDirectories(userRoot))
                 {
-                    return directory;
+                    string leaf = Path.GetFileName(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    if (string.Equals(leaf, projectName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return directory;
+                    }
                 }
+            }
+            catch (Exception)
+            {
+                return null;
             }
 
             return null;

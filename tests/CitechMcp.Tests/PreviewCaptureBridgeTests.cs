@@ -366,6 +366,29 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void FullModePortraitPageRequestsLongerDimensionForClipboardFull()
+        {
+            byte[] bmp = TestImages.MakeBmp(10, 18);
+            object requestedSize = null;
+            _invoker.OnReturns("ProjectSelected", "qq");
+            _invoker.OnReturns("PageName", "Home");
+            ScriptPageAppearance(1080, 1920);
+            _invoker.On("PageThumbnailToClipboard", delegate (object[] args)
+            {
+                requestedSize = args != null && args.Length > 0 ? args[0] : null;
+                return new ComInvocationResult(null, null);
+            });
+
+            using (GraphicsBuilderBridge bridge = CreateBridge(clipboardReader: delegate { return bmp; }))
+            {
+                PreviewCapture capture = bridge.CapturePreview("qq", "Home", PreviewModes.Full);
+
+                Assert.Equal("clipboard_full", capture.CaptureSource);
+                Assert.Equal((short)1920, requestedSize);
+            }
+        }
+
+        [Fact]
         public void FullModeFallsBackToFullWindowWithCroppedTrueWhenClipboardFullUnavailable()
         {
             byte[] fullPng = TestImages.MakePng(8, 5);

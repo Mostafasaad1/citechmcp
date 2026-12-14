@@ -366,8 +366,6 @@ namespace CitechMcp.Core.Parameters
                 }
             }
 
-            string backup = BackupTable(chain.Own.Name, own, operationId, operationTimestamp);
-
             var plans = new List<ParameterKey>
             {
                 new ParameterKey { Section = "Page", Name = "Startup" }
@@ -377,6 +375,9 @@ namespace CitechMcp.Core.Parameters
                 plans.Add(new ParameterKey { Section = "MultiMonitors", Name = "StartupPageScreen1" });
             }
 
+            // Validate and apply all in-memory mutations before taking the
+            // Snapshot Backup on disk so a validation failure never leaves an
+            // orphaned backup behind.
             foreach (ParameterKey plan in plans)
             {
                 UpsertStartupKey(own, plan, pageName);
@@ -388,6 +389,7 @@ namespace CitechMcp.Core.Parameters
                 });
             }
 
+            string backup = BackupTable(chain.Own.Name, own, operationId, operationTimestamp);
             WriteTableAtomically(own, chain.Own.Directory);
             DeleteStaleIndex(chain.Own.Directory, own.ActualFileName);
             return backup;

@@ -6035,8 +6035,10 @@ namespace CitechMcp.Server.GraphicsBuilder
                     // null (1920 default request); RPC session loss
                     // rethrows so RunSta resets the dead RCW.
                     TryReadPageDimensionsOnSta(out pageWidth, out pageHeight);
-                    int targetWidth = pageWidth.HasValue ? pageWidth.Value : 1920;
-                    short clipboardFullSize = (short)Math.Min(Math.Max(targetWidth, 512), 4096);
+                    int targetSize = (pageWidth.HasValue && pageHeight.HasValue)
+                        ? Math.Max(pageWidth.Value, pageHeight.Value)
+                        : (pageWidth ?? pageHeight ?? 1920);
+                    short clipboardFullSize = (short)Math.Min(Math.Max(targetSize, 512), 4096);
 
                     // Lane 1 (mode:"full" only, ticket #60): uncropped
                     // full-canvas PageThumbnailToClipboard(page_width).

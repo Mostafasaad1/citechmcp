@@ -1240,6 +1240,23 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void SetAsStartupDuplicateStartupRowFailsWithoutCreatingOrphanParamBackup()
+        {
+            RewriteParam(ProjectDir(MainProject),
+                ParamRec("Page", "Startup", "OldA", "dup a"),
+                ParamRec("Page", "Startup", "OldB", "dup b"));
+
+            int paramBackupsBefore = Directory.GetFiles(_backupsDirectory, "*param*", SearchOption.AllDirectories).Length;
+
+            ToolResult result = Call("create_graphics_page", CreateArgs("DupParamPage", true));
+
+            Assert.False(result.Ok);
+            Assert.Equal("validation_failed", ErrorCode(result));
+            int paramBackupsAfter = Directory.GetFiles(_backupsDirectory, "*param*", SearchOption.AllDirectories).Length;
+            Assert.Equal(paramBackupsBefore, paramBackupsAfter);
+        }
+
+        [Fact]
         public void ToolCountStays55AndDescriptionsDocumentV33Features()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();

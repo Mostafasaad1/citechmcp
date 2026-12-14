@@ -223,7 +223,9 @@ namespace CitechMcp.Core.Environment
             }
             catch
             {
-                return IsCitectStudioRunning();
+                // Fail closed on process-enumeration errors so Studio Lockout
+                // can never be bypassed on transient OS/access failures.
+                return true;
             }
 
             try
@@ -240,7 +242,13 @@ namespace CitechMcp.Core.Environment
                             {
                                 using (Process parent = Process.GetProcessById(parentProcessId))
                                 {
-                                    parentName = parent.ProcessName;
+                                    // Guard against PID reuse: a real parent must have started
+                                    // no later than its child Studio process. Any StartTime
+                                    // access error falls through with parentName = null (fail closed).
+                                    if (parent.StartTime <= studio.StartTime)
+                                    {
+                                        parentName = parent.ProcessName;
+                                    }
                                 }
                             }
                             catch
