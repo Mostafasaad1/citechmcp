@@ -744,7 +744,7 @@ namespace CitechMcp.Tests
             {
                 "#0F172A", "#1E293B", "#334155",
                 "#F8FAFC", "#94A3B8", "#D4D8DC", "#E5E9EC", "#64748B",
-                "#22C55E", "#06B6D4", "#F59E0B", "#EF4444", "#FACC15",
+                "#22C55E", "#06B6D4", "#F59E0B", "#DC2626", "#FACC15",
                 "16px", "24px", "display_format", "Z-order",
                 "preview_graphics_page(mode: \"full\")", "inspect_graphics_page",
                 "$ref", "set_page_properties",

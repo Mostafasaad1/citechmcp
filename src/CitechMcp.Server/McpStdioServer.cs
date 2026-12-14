@@ -62,8 +62,9 @@ namespace CitechMcp.Server
                 {
                     Tools = new ToolsCapability(),
                     Resources = new ResourcesCapability(),
-                    // Issue #58 (ADR-0022): 4 structured workflow prompts
-                    // backed by the pure Core McpPromptCatalog. Zero new tools.
+                    // Issue #58 (ADR-0022): structured workflow prompts
+                    // backed by the pure Core McpPromptCatalog; issue #66
+                    // (ADR-0023) adds the 5th, layout_grid. Zero new tools.
                     Prompts = new PromptsCapability()
                 },
                 Handlers = new McpServerHandlers

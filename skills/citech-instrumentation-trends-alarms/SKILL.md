@@ -1,138 +1,97 @@
 ---
 name: citech-instrumentation-trends-alarms
-description: Add live Citect instrumentation: clockwise-from-12 CircleV2 arc gauges, Trend Object pens bound to TREND.DBF Trend Tags, setpoint sliders, and ISA-101 flashing alarm indicators.
+description: Use when adding live Citect instruments (analog PV/SP pointers, Trend Objects with Trend Tags, setpoint sliders, ISA-18.2 alarm indicators, data-quality cues) and you need pointer/trend recipes that actually move and plot at Runtime.
 ---
-# Instrumentation, Trends & Alarms Guide — Arc Gauges, Live Trends, Sliders, ISA-101 Alarm Indicators
 
-Served over MCP as `citech://guides/instrumentation-trends-alarms`.
-Read after `citech://guides/pid-graphics`. Index:
-`citech://guides/hmi-design`. Theme tokens and the flat-button recipe:
-`citech://guides/hmi-layout-theme`. Tag/alarm/trend records:
-`citech://guides/scada-bootstrap`.
+# Playbook: Live Instruments, Trends & Alarms That Move at Runtime
 
-## 1. Segmented Radial Arc Gauges (`CircleV2`, `ellipse_style: "arc"`)
+Canonical reference: `citech://guides/instrumentation-trends-alarms` ·
+Palette/pens: `citech://guides/theme.json` · P&ID geometry:
+`citech://guides/pid-graphics` · Golden showcase: `examples/operator-hmi-v34/`
 
-Radial gauges are `CircleV2` objects with **`ellipse_style: "arc"`**
-(a partial ellipse sweep), layered as coloured segments over a neutral
-track. The angle convention is the trap — Citect angles run
-**clockwise from 12 o'clock**:
+## Workflow (step-by-step)
 
-| Angle | Points at |
-|---|---|
-| `0°` | 12 o'clock (top centre) |
-| `90°` | 3 o'clock (right) |
-| `180°` | 6 o'clock (bottom centre) |
-| `270°` | 9 o'clock (left) |
+1. **Analog pointer (locked recipe, Probe 4):** muted track bar
+   (`SquareV3` `#334155`) + SP tick (`SquareV3` `#F59E0B`) + PV pointer
+   triangle driven by **`MovementHorizontal`
+   (`PropertiesTransformationPut` action 0)** over travelPx, moving
+   ±1px at Runtime + PV/SP/limits/deviation readout (`###.#` + units).
+   **Never a `Rotation` needle** on `PolyLineV2` — it does not move.
+   Static `CircleV2` arcs (clockwise from 12 o'clock, `270°..90°`) are
+   furniture only, muted bands (`#334155`/`#475569`), **never
+   permanent red**.
+2. **Trend:** `place_trend` auto-fits the requested width (≥50% of
+   card width). Pens bind **`TREND.DBF` Trend Tags** (`Tr_*`, e.g.
+   `Tr_SteamPressure` → `EXPR` `SB_SteamPressure`), never raw Variable
+   Tags. `samples` 1..32767, `pixels_per_sample` 1..32 (never 0).
+   Pen colours `pen_1..pen_4` from `theme.json`. Mandatory furniture:
+   Y-axis min/max labels, time-span label, adjacent pen legend **in
+   the same card**. Wait several `SAMPLEPER` intervals at Runtime.
+3. **Setpoint slider:** rail + thumb + `slider.horizontal`
+   range/offset + live numeric readout on the same tag; pair with the
+   step-1 indicator so SP tick + deviation are visible.
+4. **Alarms (ISA-18.2):** priority colour + **distinct shape** —
+   High `#DC2626` diamond/square + `#F8FAFC` text, Medium `#F59E0B`
+   triangle + `#0F172A` text, Low `#38BDF8` circle + `#0F172A` text.
+   **Flash = unacknowledged, steady = acknowledged**; wire the
+   acknowledge action; pair `display_states` with
+   `fill_color_animation` on the same expression.
+5. **Data Quality:** bad/stale comms show `#C084FC` outline + `"?"` /
+   `"BAD"` cue — never a plausible frozen value.
+6. One `mutate_graphics_page` batch (Z-order), then verify live at
+   Runtime (pointer moves, curves plot after `SAMPLEPER` wait, alarms
+   flash only when unacknowledged) via `citech-visual-qa`.
 
-So the **top semicircle is `270°..90°`, wrapping through `0°`** — start
-angles sweep clockwise 270° → 360°/0° → 90°. Never author a top gauge
-as `0..180` (that is the *bottom* semicircle in this convention).
+### Copy-paste recipe — MovementHorizontal pointer + SP tick + trend card
 
-**Segment recipe (top semicircle, green → amber → red):**
+```json
+{
+  "tool": "mutate_graphics_page",
+  "arguments": {
+    "project_name": "<Project>",
+    "page_name": "Unit1",
+    "operations": [
+      { "op": "place_primitive", "ref": "pv_track", "primitive_type": "rectangle", "x": 600, "y": 300, "width": 301, "height": 17, "properties": { "fill_color": "#334155", "line_color": "#334155" } },
+      { "op": "place_primitive", "ref": "sp_tick", "primitive_type": "rectangle", "x": 715, "y": 290, "width": 11, "height": 37, "properties": { "fill_color": "#F59E0B", "line_color": "#F59E0B" } },
+      { "op": "place_polygon", "ref": "pv_pointer", "closed": true, "points": [ { "x": 600, "y": 342 }, { "x": 624, "y": 342 }, { "x": 612, "y": 320 } ], "properties": { "fill_color": "#F8FAFC", "line_color": "#F8FAFC", "transformation": { "action": 0, "horizontal": { "expression": "SB_SteamPressure", "range_min": 0, "range_max": 100, "offset_min": 0, "offset_max": 240 } } } },
+      { "op": "place_trend", "ref": "trend_main", "x": 48, "y": 140, "width": 1200, "height": 420, "pens": [ { "expression": "Tr_SteamPressure", "color": "#38BDF8" } ], "properties": { "fit_width": true } }
+    ]
+  }
+}
+```
 
-- Green (normal): `270..20` — from 9 o'clock clockwise through top to
-  just past 12 o'clock, token `#22C55E`.
-- Amber (warning zone): `20..60`, token `#F59E0B`.
-- Red (alarm zone): `60..90`, token `#EF4444` — ending exactly at
-  3 o'clock.
+The transformation block above is the `MovementHorizontal`
+(`PropertiesTransformationPut` action 0) contract: marker drawn at
+`barMinX`, rendered at `barMinX + (PV−min)/(max−min) × travelPx`.
+Add Y-axis min/max + time-span `Text` labels and a grouped pen legend
+inside the same trend card (guide §2).
 
-Layer order: neutral full-semicircle track (`270..90`, `#334155` dark /
-`#9AA3AB` light) first, then the coloured segments on top, then the
-needle/value text last (Z-order: cards → segments → needle → text).
-Bind the needle to `movement` over the measured Variable Tag with the
-same clockwise-from-12 convention so the needle's 0% sits at 270° and
-100% at 90°.
+## Decision Tree — If you see X, do Y
 
-## 2. Live Trend Objects (`place_trend`) — Trend Tag pens only
+- **If you see** a gauge needle frozen at Runtime → **do** replace the
+  `Rotation` needle with a `MovementHorizontal` (action 0) marker +
+  SP tick + PV/SP/deviation readout; re-verify live (±1px travel).
+- **If you see** a permanent red arc segment with PV normal → **do**
+  mute the bands (`#334155`/`#475569`); red appears only via the
+  alarm binding when actually in alarm.
+- **If you see** a blank trend box → **do** check pens name Trend Tags
+  (`Tr_*`), `pixels_per_sample` ≥ 1, and wait several `SAMPLEPER`
+  intervals before judging.
+- **If you see** white text on a yellow alarm → **do** switch to
+  `#0F172A` text on `#F59E0B` (Medium) — white-on-yellow fails WCAG.
+- **If you see** a frozen plausible value on comms loss → **do** show
+  Data Quality `#C084FC` outline + `?`/`BAD` until quality recovers.
 
-A Runtime Trend Object plots **Trend Tag** names from `TREND.DBF` —
-never raw Variable Tags:
+## Anti-Pattern Table (Bad vs Good)
 
-- **Do:** pen expression `Tr_SteamPressure` (a Trend Tag whose
-  `TREND.DBF` record has `EXPR = SB_SteamPressure`).
-- **Don't:** pen expression `SB_SteamPressure` (the Variable Tag).
-  It compiles, validates, and renders a **blank chart** at Runtime —
-  the classic blank-Trend-Object bug. `mutate_graphics_page` warns when
-  a pen matches a Variable Tag that has a Trend Tag twin; heed it and
-  switch the pen to the Trend Tag name.
+| BAD — anti-pattern | Why it fails | GOOD — do this instead |
+|---|---|---|
+| BAD: permanent red gauge arc / alarm-zone band | Operator alarm fatigue; red means nothing | Muted bands only; `#DC2626` only while actually in High alarm |
+| BAD: rotary needle bound for live PV | `Rotation` on `PolyLineV2` never moves at Runtime (Probe 4) | `MovementHorizontal` action-0 marker, ±1px, + SP tick + deviation |
+| BAD: trend pen bound to a raw Variable Tag | Compiles, renders blank at Runtime | Pen = `TREND.DBF` Trend Tag (`Tr_SteamPressure`), `pen_1..pen_4` colours |
+| BAD: postage-stamp trend, no axes/legend | Illegible; values without scale/time are decoration | Auto-fit ≥50% card width + Y min/max + time-span + in-card legend |
+| BAD: white-on-yellow `1.46:1` alarm (contrast example) | WCAG text failure | `#0F172A` on `#F59E0B`/`#FACC15`; `#F8FAFC` on `#DC2626` |
+| BAD: flashing when acknowledged (or steady when unacknowledged) | Operator cannot tell ack state | Flash = unacknowledged, steady = acknowledged, + acknowledge action |
 
-**`TREND.DBF` setup** (see `scada-bootstrap` §6): upsert one `TREND.DBF`
-record per trended signal — Trend Tag `NAME` (`Tr_<Signal>`), `EXPR` =
-Variable Tag, sampling period — then `pack_project` → `compile_project`
-so the Trend Server owns the sampling before the page binds pens.
-
-**Trend pen sizing:**
-
-- `samples`: total points buffered, **1..32767** (e.g. 600 samples).
-  Below 1 the object is empty; above 32767 it is rejected.
-- `pixels_per_sample`: horizontal pixels per sample, **1..32** — and
-  **never `0`** (0 collapses every point onto one pixel column: another
-  blank chart). Pick `pixels_per_sample` so
-  `samples * pixels_per_sample` ≈ chart width in pixels.
-- Colour each pen from the semantic tokens in `hmi-layout-theme`
-  (`#06B6D4` primary trace, `#22C55E` secondary) — traces are data,
-  not decoration.
-
-**Trend sizing & wait (ADR-0022 Probe 3, live-proven):**
-
-- `PropertiesTrendPutEx` resizes the Trend Object width to
-  `samples × pixels_per_sample` anchored at the **fixed right edge**
-  (`ExtX`), so set `samples × pixels_per_sample` equal to your intended
-  card plot width (e.g. `samples: 240, pixels_per_sample: 2` → `480px`).
-  Changing samples/pps moves the left edge, never the right.
-- Trend curves are right-aligned and legitimately blank at `t = 0`;
-  wait several `SAMPLEPER` intervals after Runtime startup (with good
-  IO quality) before verifying live curves.
-
-## 3. Interactive Setpoint Sliders (`slider`)
-
-Compose a setpoint control from three pieces, front-most in Z-order:
-
-1. **Rail rectangle** — a thin `SquareV3` track in the border token
-   (`#334155` dark / `#9AA3AB` light) spanning the usable travel.
-2. **Styled thumb** — a small upright `SquareV3` (border token fill,
-   primary-token edge) positioned by the current setpoint fraction.
-3. **`slider.horizontal` binding** — the range/offset math lives on the
-   binding: `slider.horizontal` with `min`/`max` = engineering range
-   and `offset` = rail start x, so fraction
-   `(value - min) / (max - min)` maps linearly to
-   `offset .. offset + rail_width`. Add a live numeric readout beside
-   the rail (`display_value` + `###.#` `display_format` + muted unit)
-   driven by the same Variable Tag, so thumb position and digits can
-   never disagree. A slider without its numeric readout is a defect.
-
-Step the thumb on the 8px grid; keep the rail inside the card's 16px
-gutter discipline from `hmi-layout-theme` §2.
-
-## 4. ISA-101 Alarm & Status Indicators
-
-- **Flashing is alarm-only.** `#EF4444` with `#FACC15` flash is
-  reserved **exclusively for active alarms** — never for warnings,
-  running state, buttons, or decoration, and never more than a handful
-  of flashing elements per screen. If nothing is in alarm, nothing on
-  the page flashes.
-- Pair text with colour: an alarm indicator is a `display_states`
-  binding over the alarm threshold expression (on_off states: normal
-  text `#94A3B8`/`#5B6770` vs alarm text/fill), and pair the equipment
-  face with a threshold/on-off `fill_color_animation` over the same
-  expression (stopped `#64748B` → running `#22C55E` → warning
-  `#F59E0B` → alarm `#EF4444`). `display_states` + `fill_color_animation`
-  together mean the label and the colour can never disagree.
-- Status lamps: stopped `#64748B`, running `#22C55E`, fill/flow
-  `#06B6D4`, warning `#F59E0B` — saturated tokens live on the equipment
-  state (Symbol Set frame, fill, indicator), never on whole cards
-  (see `hmi-layout-theme` §3).
-
-## 5. Instrumentation checklist
-
-- [ ] Arc gauges: `CircleV2` + `ellipse_style: "arc"`, clockwise from
-      12 o'clock; top semicircle `270°..90°` (`270..20` green,
-      `20..60` amber, `60..90` red).
-- [ ] Every `place_trend` pen is a `TREND.DBF` Trend Tag
-      (`Tr_SteamPressure`), never a Variable Tag (`SB_SteamPressure`).
-- [ ] `samples` within 1..32767; `pixels_per_sample` within 1..32,
-      never 0; `TREND.DBF` records packed + compiled.
-- [ ] Sliders: rail + thumb + `slider.horizontal` range/offset +
-      live numeric readout on the same tag.
-- [ ] Flashing `#EF4444`/`#FACC15` only on active alarms; `display_states`
-      paired with `fill_color_animation` on shared expressions.
+Steal the live pointer + full-width trend layout from
+`examples/operator-hmi-v34/` before improvising instrumentation.

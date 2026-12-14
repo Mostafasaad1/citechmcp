@@ -5990,9 +5990,9 @@ namespace CitechMcp.Tests
                         if (p != null && p["name"] != null) promptNames.Add((string)p["name"]);
                     }
 
-                    _output.WriteLine("V33 prompts/list names=[" + string.Join(", ", promptNames.ToArray()) + "] (expected 4).");
-                    Assert.Equal(4, promptNames.Count);
-                    foreach (string expected in new[] { "bootstrap_scada_project", "design_hmi_page", "wire_pid_and_animations", "qa_graphics_page" })
+                    _output.WriteLine("V33 prompts/list names=[" + string.Join(", ", promptNames.ToArray()) + "] (expected 5).");
+                    Assert.Equal(5, promptNames.Count);
+                    foreach (string expected in new[] { "bootstrap_scada_project", "design_hmi_page", "layout_grid", "wire_pid_and_animations", "qa_graphics_page" })
                     {
                         Assert.Contains(expected, promptNames);
                     }

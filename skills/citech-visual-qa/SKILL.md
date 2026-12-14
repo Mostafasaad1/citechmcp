@@ -1,105 +1,115 @@
 ---
 name: citech-visual-qa
-description: QA a Citect Graphics Page: inspect_graphics_page layout_diagnostics, uncropped full preview, Graphics Builder vs Runtime differences, and the 2-state live Runtime verification loop.
+description: Use when QA-ing a Citect Graphics Page before handoff (LayoutDiagnostics v2 triage, full-preview review, 20-point rubric scoring, live Runtime verification) and you need the fix loop and ship gate, not just a screenshot glance.
 ---
-# Visual QA Guide — Layout Diagnostics, Full Preview, Builder vs Runtime
 
-Served over MCP as `citech://guides/visual-qa`. Read last, before every
-handoff. Index: `citech://guides/hmi-design`. Layout/theme rules:
-`citech://guides/hmi-layout-theme`; P&ID rules:
-`citech://guides/pid-graphics`.
+# Playbook: QA a Page to the 20-Point Ship Gate
 
-## 1. Read `inspect_graphics_page.layout_diagnostics` first
+Canonical reference: `citech://guides/visual-qa` · Palette/contrast:
+`citech://guides/theme.json` · Layout: `citech://guides/hmi-layout-theme` ·
+Golden showcase: `examples/operator-hmi-v34/`
 
-Every `inspect_graphics_page` call returns a deterministic
-`layout_diagnostics` object computed from already-read geometry — zero
-extra Builder round-trips. Read it before looking at any screenshot:
+## Workflow (step-by-step)
 
-- `canvas_width` / `canvas_height` — the page's real coordinate space
-  (1920x1080 for a full-screen page). If it reports a smaller canvas,
-  the page — not the layout — is wrong.
-- `canvas_coverage_pct` — how much of the canvas placed content spans.
-  A full-screen page authored to the old `1536x864` cap reports a low
-  coverage with a dead right/bottom margin (see `hmi-layout-theme` §1);
-  fix by authoring across `x: 24..1896, y: 20..1060`.
-- `content_bounds` — the bounding box of everything placed; compare
-  against the 24px margins and the header/content/footer bands.
-- `out_of_bounds[]` — objects partly or wholly outside the canvas.
-  Must be empty: a clipped card at Runtime is a missing card.
-- `clipped_objects[]` — objects cut by the canvas edge or by a parent
-  card. Must be empty.
-- `text_overlaps[]` — unintended Text-vs-Text (and label-vs-control)
-  collisions. Deliberate layering is ignored (text inside its card,
-  pipes behind symbols); anything listed is a real defect to fix.
+1. `inspect_graphics_page` — read **every** `layout_diagnostics` v2
+   key before looking at pixels: `object_overlaps`, `text_overlaps`,
+   `occupancy_coverage_pct`, `card_emptiness`,
+   `pipe_endpoints_unattached`, `off_palette_colors`,
+   `contrast_issues`, `out_of_bounds`, `clipped_objects` (plus canvas,
+   coverage, bounds, `active_theme`).
+2. Fix in a follow-up `mutate_graphics_page` batch addressed by the
+   previous response `refs`/ANs (recipe below); re-inspect until all
+   defect lists are empty and occupancy/emptiness are healthy.
+3. `preview_graphics_page(mode: "full")` — judge the whole uncropped
+   1920x1080 page: one `theme.json` theme, flat dark cards (no
+   `effect_3d`, no grey Win32 chrome), 72px header / 56px footer /
+   body `y=112..984`, runs touching ports, alarm colours absent when
+   nothing is unacknowledged.
+4. Score the **20-Point Design Acceptance Rubric** (§ scorecard below).
+   Ship only at `>= 16/20` with zero `0` scores.
+5. **Independent Visual Review:** a non-author reviewer scores from
+   only rubric + PNGs (never your narrative) and must also reach
+   `>= 16/20`, zero `0`s. Any `0`/shortfall → fix batch → re-score.
+6. Live Runtime loop: `pack_project` → `compile_project` (0 errors) →
+   Runtime proof (states flip, `PolyLineV2` runs/fills render,
+   `MovementHorizontal` pointers move ±1px, trends plot after several
+   `SAMPLEPER` waits, alarms flash unacknowledged / steady
+   acknowledged, Data Quality cues on bad comms, 125% DPI full-bleed).
+7. Repeat 1–6 until Builder **and** Runtime **and** rubric all pass.
+   Never hand off on Builder evidence alone.
 
-**Fix every issue in a follow-up batch:** address objects by the ANs /
-`refs` from the previous `mutate_graphics_page` response, re-inspect,
-and confirm `layout_diagnostics` is clean (0 out-of-bounds, 0 clipped,
-0 text overlaps, expected coverage) before capturing pixels. Never
-hand off a page whose diagnostics you have not read.
+### Copy-paste recipe — fix batch from diagnostics ANs
 
-## 2. `preview_graphics_page(mode: "full")` inspection checklist
+```json
+{
+  "tool": "mutate_graphics_page",
+  "arguments": {
+    "project_name": "<Project>",
+    "page_name": "Overview",
+    "operations": [
+      { "op": "set_properties", "an": 42, "properties": { "fill_color": "#1E293B", "line_color": "#334155" } },
+      { "op": "set_properties", "an": 57, "properties": { "text_color": "#0F172A" } },
+      { "op": "place_polygon", "ref": "run_fix", "closed": false, "points": [ { "x": 360, "y": 424 }, { "x": 640, "y": 424 }, { "x": 640, "y": 520 } ], "properties": { "line_width": 6, "line_color": "#0E7490" } }
+    ]
+  }
+}
+```
 
-Capture `preview_graphics_page(mode: "full")` (uncropped full-canvas
-capture — judge the whole 1920x1080 page, not a window crop) and check,
-in order:
+Use the actual ANs/`refs` and hexes from your diagnostics entries
+(off-palette → `theme.json` token; contrast → dark-on-amber or
+`#F8FAFC`-on-`#DC2626` pairs; unattached → endpoint from `bounds:`).
 
-- [ ] Theme correct for the whole page (one theme only): dark canvases
-      read `#0F172A` with `#1E293B` cards, no grey Win32 boxes except
-      deliberate native buttons on light themes.
-- [ ] Grid discipline visible: 24px outer margins, even 16px gutters,
-      header/content/footer bands intact, no dead right/bottom margin.
-- [ ] Hierarchy legible at arm's length: titles `Segoe UI` bold,
-      KPI values `###.#`-formatted with muted units, nothing bare.
-- [ ] Pipes touch both ports with clean 90° runs; equipment baselines
-      share `y`, columns share `x`; Z-order right (text above cards and
-      pipes, controls front-most and clickable).
-- [ ] Alarm colours absent when nothing is in alarm: no `#EF4444`/
-      `#FACC15` flashing, no stray `#F59E0B`; stopped `#64748B`, running
-      `#22C55E`, fill `#06B6D4` only where the state is real.
+## 20-Point Design Acceptance Rubric Scorecard
 
-If any box fails, fix it in a follow-up `mutate_graphics_page` batch
-and repeat §1 + §2 — the loop is the QA, not bureaucracy.
+Score each criterion 0–2 (0 = absent/defective, 1 = partial,
+2 = operator-grade). **Ship `>= 16/20`, zero `0` scores.** Record the
+per-criterion scores from the Independent Visual Reviewer (rubric +
+PNGs only, never the author's narrative):
 
-## 3. Graphics Builder vs live Runtime rendering differences
+| # | Criterion | Score 0–2 | Evidence (diagnostics key / PNG region) |
+|---|---|---|---|
+| 1 | Hierarchy & Navigation (L1→L2→L3, header/footer bars) | __/2 | Header bar, drill-down path |
+| 2 | Alignment & Grid (8px envelope, `layout_grid` rects) | __/2 | `out_of_bounds`, `clipped_objects` empty |
+| 3 | Colour & Contrast (theme.json only, WCAG) | __/2 | `off_palette_colors`, `contrast_issues` empty |
+| 4 | Typography & Readouts (Probe-1 centering, units) | __/2 | `text_overlaps` empty, 4–8px label→value |
+| 5 | Equipment State Colour (muted normal state) | __/2 | Symbol Set frames, tank fills correct |
+| 6 | Pipe Connectivity & Flow (PolyLineV2, ≤16px ends) | __/2 | `pipe_endpoints_unattached` empty, `object_overlaps` empty |
+| 7 | Alarm Presentation (ISA-18.2 shapes, flash/steady, Data Quality) | __/2 | Flash=unack, steady=ack, `#C084FC` BAD cue works |
+| 8 | Trend Legibility (auto-fit, axes/time-span/legend) | __/2 | Curves plot, `pen_1..pen_4`, Y labels present |
+| 9 | Safe Controls & Feedback (START/STOP, confirm, privilege) | __/2 | Separate START/STOP, `access`, interlock, cmd-vs-actual |
+| 10 | Density & Occupancy (honest occupancy, no empty cards) | __/2 | `occupancy_coverage_pct`, `card_emptiness` healthy |
+| | **Total** | **__/20** | Ship only `>= 16/20` **and** zero `0` scores |
 
-The Builder canvas is a design surface, not the operator's screen.
-Expect, and verify at Runtime, differences in:
+## Decision Tree — If you see X, do Y
 
-- **Symbol Sets / multistate** — Builder shows the authored frame;
-  Runtime swaps frames by state expression. A wrong `on_off` binding
-  looks fine in Builder and is stuck at Runtime.
-- **Pipes and TrueColor fills** — Builder draws pipe geometry; Runtime
-  shows the auto-filled TrueColor/fill animation. A pipe with
-  `filled: false` looks identical in Builder and is hollow at Runtime.
-- **Fill levels** — tank `fill_level` renders its percentage only at
-  Runtime; Builder shows the vessel outline. An unbound `fill_level`
-  is invisible until someone opens Runtime.
-- **Trends** — Builder draws the Trend Object box and axes; the plotted
-  curve (pens bound to `TREND.DBF` Trend Tags, `samples` /
-  `pixels_per_sample` honoured) exists only at Runtime. A Variable-Tag
-  pen shows an empty box in both — Runtime is where you catch it.
-- **DPI scaling** — Builder works in page coordinates; Runtime on a
-  125% DPI display scales 1920x1080 by 0.8x into 1536x864 physical
-  pixels. Judge dead margins at Runtime proportions, not Builder ones.
+- **If you see** `object_overlaps` (pump over header, arc over label) →
+  **do** move the foreground object or the text and re-inspect; do not
+  hide it under a card.
+- **If you see** `pipe_endpoints_unattached` → **do** extend the run
+  onto the nozzle from `bounds:` (≤16px) and re-inspect.
+- **If you see** `off_palette_colors` / `contrast_issues` → **do**
+  swap to the exact `theme.json` token pair (dark text on amber/yellow;
+  `#F8FAFC` on `#DC2626`).
+- **If you see** low `occupancy_coverage_pct` / high `card_emptiness`
+  → **do** populate or shrink the named card to its `layout_grid`
+  rectangle; delete decorative empty cards.
+- **If you see** Builder-clean but Runtime-wrong (black run, frozen
+  pointer, blank trend) → **do** apply Probe 2/3/4 fixes (`PolyLineV2`,
+  `MovementHorizontal`, Trend Tag pens) and re-run the Runtime loop.
+- **If you see** any rubric criterion at 0 → **do** stop: fix, then
+  get a fresh Independent Visual Review; totals cannot rescue a `0`.
 
-## 4. Mandatory 2-state live Runtime verification loop
+## Anti-Pattern Table (Bad vs Good)
 
-No page is done on Builder evidence alone. Run the **2-state** loop —
-state 1 (Builder) then state 2 (live Runtime) — and repeat until both
-pass:
+| BAD — anti-pattern | Why it fails | GOOD — do this instead |
+|---|---|---|
+| BAD: shipping on compile-clean + screenshot glance | Overlaps, black pipes, frozen needles pass plumbing checks | Full v2 diagnostics + 20-point rubric + live Runtime loop |
+| BAD: author self-review only | Author sees intentions, not pixels | Independent Visual Review (rubric + PNGs only), `>= 16/20`, zero `0`s |
+| BAD: inflating gaps to appease overlap flags | 20–70px voids from stale extents (Goodhart) | Trust glyph-aware bounds; tight 4–8px label→value is correct |
+| BAD: judging at Builder size/DPI | Run/pointer/trend defects hide until Runtime | Runtime proportions (125% DPI 0.8x), live 2-state loop |
+| BAD: grey Win32 buttons / `effect_3d` bevels passing QA | Visual debt ships as "done" | Flat dark recipe; rubric criterion 10/3 score it down |
+| BAD: single-click TOGGLE BURNER passing review | Unsafe control + no feedback | START/STOP split + confirm + privilege + feedback (criterion 9) |
 
-1. **State 1 — Builder:** `inspect_graphics_page` diagnostics clean
-   (§1), then `preview_graphics_page(mode: "full")` checklist (§2).
-2. **State 2 — Runtime:** compile clean (`pack_project` →
-   `compile_project`, 0 errors), launch Runtime, and confirm live:
-   Symbol Sets change state, pipes/fills render filled, tank
-   `fill_level` tracks its tag, trend pens plot curves, sliders move
-   their tags, alarms flash `#EF4444`/`#FACC15` only when truly in
-   alarm, and the full 1920x1080 page fills the screen at 125% DPI
-   with zero dead margin.
-
-Any failure in either state goes back into a follow-up
-`mutate_graphics_page` batch (addressed by `refs`/ANs), then §1 → §2 →
-state 2 again. Do not hand off a page that has not passed the 2-state
-live Runtime verification loop.
+Benchmark against `examples/operator-hmi-v34/` — if your page would
+not score `>= 16/20` next to it under Independent Visual Review, it
+is not done.

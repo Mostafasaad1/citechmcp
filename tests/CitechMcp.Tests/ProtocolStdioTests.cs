@@ -68,6 +68,7 @@ namespace CitechMcp.Tests
                 session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
                 JObject toolsList = session.WaitForId(2);
                 JArray tools = (JArray)toolsList["result"]["tools"];
+                Assert.Equal(55, tools.Count);
                 JObject diagnose = null;
                 List<string> toolNames = new List<string>();
                 foreach (JObject tool in tools)
@@ -486,19 +487,32 @@ namespace CitechMcp.Tests
                 session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"prompts/list\",\"params\":{}}");
                 JObject list = session.WaitForId(2);
                 JArray prompts = (JArray)list["result"]["prompts"];
-                Assert.Equal(4, prompts.Count);
+                Assert.Equal(5, prompts.Count);
                 var promptNames = new List<string>();
                 JObject bootstrap = null;
+                JObject layoutGrid = null;
                 foreach (JObject prompt in prompts)
                 {
                     promptNames.Add((string)prompt["name"]);
                     if ((string)prompt["name"] == "bootstrap_scada_project") bootstrap = prompt;
+                    if ((string)prompt["name"] == "layout_grid") layoutGrid = prompt;
                 }
 
                 Assert.Contains("bootstrap_scada_project", promptNames);
                 Assert.Contains("design_hmi_page", promptNames);
+                Assert.Contains("layout_grid", promptNames);
                 Assert.Contains("wire_pid_and_animations", promptNames);
                 Assert.Contains("qa_graphics_page", promptNames);
+                Assert.NotNull(layoutGrid);
+                var layoutGridArgNames = new List<string>();
+                foreach (JObject arg in (JArray)layoutGrid["arguments"])
+                {
+                    layoutGridArgNames.Add((string)arg["name"]);
+                    Assert.False(arg["required"] != null && (bool)arg["required"]);
+                }
+                Assert.Contains("archetype", layoutGridArgNames);
+                Assert.Contains("theme", layoutGridArgNames);
+                Assert.Contains("card_count", layoutGridArgNames);
                 Assert.NotNull(bootstrap);
                 var argNames = new List<string>();
                 foreach (JObject arg in (JArray)bootstrap["arguments"])
@@ -522,6 +536,15 @@ namespace CitechMcp.Tests
                 string noArgsText = (string)getNoArgs["result"]["messages"][0]["content"]["text"];
                 Assert.Contains("citech://guides/visual-qa", noArgsText);
                 Assert.Contains("layout_diagnostics", noArgsText);
+                Assert.Contains(">= 16/20", noArgsText);
+
+                session.Send("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"prompts/get\",\"params\":{\"name\":\"layout_grid\",\"arguments\":{\"archetype\":\"trend\",\"theme\":\"vivid_dark\"}}}");
+                JObject layoutGet = session.WaitForId(6);
+                string layoutText = (string)layoutGet["result"]["messages"][0]["content"]["text"];
+                Assert.Contains("trend", layoutText);
+                Assert.Contains("vivid_dark", layoutText);
+                Assert.Contains("x=24, y=24, w=1872, h=72", layoutText);
+                Assert.Contains("x=24, y=1000, w=1872, h=56", layoutText);
 
                 session.Send("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"prompts/get\",\"params\":{\"name\":\"no_such_prompt\"}}");
                 JObject unknown = session.WaitForId(5);

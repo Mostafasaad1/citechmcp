@@ -2,7 +2,8 @@
 
 Served over MCP as `citech://guides/scada-bootstrap`. Read this first for
 any new or rewired Citect SCADA 2018 Project. Index:
-`citech://guides/hmi-design`. Companion guides:
+`citech://guides/hmi-design`. Palette (single source of truth for every
+hex): `citech://guides/theme.json`. Companion guides:
 `citech://guides/hmi-layout-theme` (screens), `citech://guides/pid-graphics`
 (P&ID), `citech://guides/instrumentation-trends-alarms` (gauges/trends).
 
@@ -14,7 +15,7 @@ any new or rewired Citect SCADA 2018 Project. Index:
    choosing. The two proven choices:
    - `situational_awareness` — modern ISA-101 dark/light templates
      (`SA_Include`, `situational_awareness.blank@-HD1080` page template).
-     Prefer for new operator screens.
+     Prefer for new operator screens; pair it with `isa101_light`.
    - `tab_style` — classic Citect tabbed-template style for legacy
      look-and-feel or when the customer standard is tab navigation.
 3. `create_project` with the chosen starter style. Never hand-copy a
@@ -36,12 +37,21 @@ Name every computer explicitly; an unnamed server compiles but silently
 never starts at Runtime. Confirm names with `describe_table` /
 `list_records` on the topology tables before wiring devices to them.
 
-## 3. PLC wiring — MODNET30/CDAB
+## 3. PLC wiring — MODNET30 driver, CDAB word order
 
-Wire the IO Server device with the **MODNET30/CDAB** driver pair
-(MODNET30 protocol over CDAB device):
+Wire the IO Server device with the **MODNET30** driver and **CDAB**
+32-bit float word order. The two terms are different kinds of thing —
+do not confuse them:
 
-- Create the I/O Device on the IO Server pointing at the PLC IP/port.
+- **`MODNET30` is the Citect Modbus TCP protocol driver** (the I/O
+  device driver that speaks Modbus TCP to the PLC).
+- **`CDAB` is the 32-bit float word-order convention** — the
+  swapped-word float32 byte/word order for REAL/float values spanning
+  two 16-bit holding registers. `CDAB` is **not a device and not a
+  protocol**; it names only how the two words of a float32 are ordered.
+
+- Create the I/O Device on the IO Server pointing at the PLC IP/port,
+  with driver MODNET30 and word order CDAB where the PLC uses it.
 - **Byte order is explicit, never assumed**: set the device byte order
   (and word order for 32-bit values) to match the PLC's register layout
   (e.g. Modicon-style big-endian word order vs byte-swapped). A wrong
@@ -49,8 +59,10 @@ Wire the IO Server device with the **MODNET30/CDAB** driver pair
   register pair before bulk-creating tags.
 - **Address formats** (5-digit, zero-padded):
   - Discrete inputs/coils in the `00001` range (e.g. `00001`, `00002`).
-  - Holding registers in the `40011` range (e.g. `40011` = first holding
-    register shown to operators). Analogue values live here.
+  - Holding registers start at **`40001` — the first holding register**
+    (e.g. `40001`, `40003`). Analogue values live here. Register 11 is
+    written 40011, the eleventh register — do not mistake it for the
+    base register.
   Keep the address format consistent per device; mixed formats are the
   most common cause of "tag exists, value is nonsense" at Runtime.
 
@@ -68,8 +80,9 @@ Wire the IO Server device with the **MODNET30/CDAB** driver pair
 ## 5. Alarms — Alarm Categories & Alarms
 
 - Define **Alarm Categories** first (e.g. Critical / Warning / Advisory
-  with the ISA-101 colours in `hmi-layout-theme`), then create **Alarms**
-  per Variable Tag with high/low thresholds, deadband, and category.
+  with the ISA-18.2 priority colours in `theme.json` — High `#DC2626`,
+  Medium `#F59E0B`, Low `#38BDF8`), then create **Alarms** per Variable
+  Tag with high/low thresholds, deadband, and category.
 - Alarm colours/flashing are reserved for active alarms only (see
   `instrumentation-trends-alarms`); a page-level style must never borrow
   alarm red for decoration.
@@ -133,10 +146,29 @@ Note the positional spelling: key names use a slash namespace
 (`Page/Startup`, `MultiMonitors/StartupPageScreen1`), values are plain
 page names.
 
+### Dark-theme clean page creation (ADR-0023 Probe 3 contract)
+
+For dark themes (`isa101_dark` / `vivid_dark`) do **not** start from
+`situational_awareness.blank@-HD1080`: its light SA header furniture
+leaves an empty 150px top band on a dark canvas. Create the clean
+blank page instead:
+
+- `template_name: "standard.blank"` —
+  `PageNew("Include","Standard","blank",2,true,true)` followed by
+  `PageSaveAs`, then
+  `set_page_properties(width: 1920, height: 1080, background_color: "#0F172A")`
+  (the `PageAppearanceSetEx` + `PageSave` pair) for a zero-empty-band
+  `1920x1080` dark canvas. SetEx must be followed by `PageSave` or the
+  appearance reverts on reopen.
+- Pair **`isa101_light`** with `situational_awareness.blank@-HD1080`
+  (its native SA furniture belongs on the light theme).
+
 ## 10. Pack, compile, and finish
 
-1. `pack_project` — reindexes `pg*.dbf` page tables after repeated page
-   edits (an unindexed table fails compile with `F4019`).
+1. `pack_project` — reindexes page tables; **all 19 `pg*.dbf` tables
+   are now auto-reindexed**, so a plain `pack_project` → `compile_project`
+   sequence is the whole recipe (an unindexed table fails compile with
+   `F4019`).
 2. `compile_project` — must reach **0 errors** before handoff; fix font
    names (§8), Cicode, and tag references here, not at Runtime.
 3. `configure_computer_setup` — set the computer's startup mode,

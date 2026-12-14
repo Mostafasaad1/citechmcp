@@ -1,45 +1,50 @@
-# Instrumentation, Trends & Alarms Guide — Arc Gauges, Live Trends, Sliders, ISA-101 Alarm Indicators
+# Instrumentation, Trends & Alarms Guide — Linear Analog Pointers, Live Trends, Sliders, ISA-18.2 Alarms & Data Quality
 
 Served over MCP as `citech://guides/instrumentation-trends-alarms`.
 Read after `citech://guides/pid-graphics`. Index:
-`citech://guides/hmi-design`. Theme tokens and the flat-button recipe:
-`citech://guides/hmi-layout-theme`. Tag/alarm/trend records:
-`citech://guides/scada-bootstrap`.
+`citech://guides/hmi-design`. Theme tokens: `citech://guides/theme.json`.
+Tag/alarm/trend records: `citech://guides/scada-bootstrap`.
 
-## 1. Segmented Radial Arc Gauges (`CircleV2`, `ellipse_style: "arc"`)
+## 1. Live analog pointer: `MovementHorizontal` linear indicator (Probe 4)
 
-Radial gauges are `CircleV2` objects with **`ellipse_style: "arc"`**
-(a partial ellipse sweep), layered as coloured segments over a neutral
-track. The angle convention is the trap — Citect angles run
-**clockwise from 12 o'clock**:
+**Delete permanent-red gauge bands and delete rotary-needle guidance.**
+ADR-0023 Probe 4 proved at live Runtime that `Rotation` on
+`PolyLineV2` does **not** move (actions 2 and 7, either range flag:
+byte-identical screenshots at PV 20 and PV 80), while a
+`MovementHorizontal` marker moves **exactly ±1px**. The locked live
+instrument is therefore the **ISA-101 Linear Analog Moving-Pointer
+Indicator**:
 
-| Angle | Points at |
-|---|---|
-| `0°` | 12 o'clock (top centre) |
-| `90°` | 3 o'clock (right) |
-| `180°` | 6 o'clock (bottom centre) |
-| `270°` | 9 o'clock (left) |
+- **Track:** muted range bar `SquareV3` (`#334155` isa101_dark/vivid,
+  `#CBD2D9` isa101_light) spanning the engineering range.
+- **SP tick:** static `SquareV3` tick in `#F59E0B` at the setpoint
+  fraction (e.g. bar `x=600`, travel 240px, SP 50 on 0..100 → tick
+  centre x=720).
+- **PV pointer:** a small closed `PolyLineV2` triangle drawn at
+  `barMinX` and driven by **`MovementHorizontal`
+  (`PropertiesTransformationPut` action 0)**: `PropertiesTransformationPut(0,
+  expr, true, rangeMin, rangeMax, 0, travelPx, false, 0, 0)`; rendered
+  position = `barMinX + (value − rangeMin)/(rangeMax − rangeMin) ×
+  travelPx`, exact to ±1px.
+- **Readout (mandatory):** PV, SP, limits (min/max) and **deviation**
+  (`PV − SP`, `###.#` format + units) beside the track — the pointer
+  alone is not a measurement.
+- **Never ship a `Rotation` needle** on `PolyLineV2`: it renders as a
+  constant east-pointing wedge that ignores the expression at Runtime.
 
-So the **top semicircle is `270°..90°`, wrapping through `0°`** — start
-angles sweep clockwise 270° → 360°/0° → 90°. Never author a top gauge
-as `0..180` (that is the *bottom* semicircle in this convention).
+### Static arc geometry (context only, muted bands only)
 
-**Segment recipe (top semicircle, green → amber → red):**
+`CircleV2` arcs (`ellipse_style: "arc"`) remain valid **static
+geometry**: Citect angles run **clockwise from 12 o'clock** (`0°` top,
+`90°` right, `180°` bottom, `270°` left), so the top semicircle is
+`270°..90°` wrapping through `0°` — never author a top gauge as
+`0..180` (that is the *bottom* semicircle). If an arc is used as static
+furniture, its bands are **muted only** (`#334155` normal /
+`#475569` warn on dark themes, `#CBD2D9` / `#9AA3AB` on light) —
+**never a permanent red alarm-zone segment**; colour appears only when
+the PV is actually in alarm, via the indicator/alarm binding in §4.
 
-- Green (normal): `270..20` — from 9 o'clock clockwise through top to
-  just past 12 o'clock, token `#22C55E`.
-- Amber (warning zone): `20..60`, token `#F59E0B`.
-- Red (alarm zone): `60..90`, token `#EF4444` — ending exactly at
-  3 o'clock.
-
-Layer order: neutral full-semicircle track (`270..90`, `#334155` dark /
-`#9AA3AB` light) first, then the coloured segments on top, then the
-needle/value text last (Z-order: cards → segments → needle → text).
-Bind the needle to `movement` over the measured Variable Tag with the
-same clockwise-from-12 convention so the needle's 0% sits at 270° and
-100% at 90°.
-
-## 2. Live Trend Objects (`place_trend`) — Trend Tag pens only
+## 2. Complete Trend Design (`place_trend`) — Trend Tag pens only
 
 A Runtime Trend Object plots **Trend Tag** names from `TREND.DBF` —
 never raw Variable Tags:
@@ -57,35 +62,35 @@ record per trended signal — Trend Tag `NAME` (`Tr_<Signal>`), `EXPR` =
 Variable Tag, sampling period — then `pack_project` → `compile_project`
 so the Trend Server owns the sampling before the page binds pens.
 
-**Trend pen sizing:**
+**Auto-fit sizing:**
 
-- `samples`: total points buffered, **1..32767** (e.g. 600 samples).
-  Below 1 the object is empty; above 32767 it is rejected.
-- `pixels_per_sample`: horizontal pixels per sample, **1..32** — and
-  **never `0`** (0 collapses every point onto one pixel column: another
-  blank chart). Pick `pixels_per_sample` so
-  `samples * pixels_per_sample` ≈ chart width in pixels.
-- Colour each pen from the semantic tokens in `hmi-layout-theme`
-  (`#06B6D4` primary trace, `#22C55E` secondary) — traces are data,
-  not decoration.
-
-**Trend sizing & wait (ADR-0022 Probe 3, live-proven):**
-
-- `PropertiesTrendPutEx` resizes the Trend Object width to
-  `samples × pixels_per_sample` anchored at the **fixed right edge**
-  (`ExtX`), so set `samples × pixels_per_sample` equal to your intended
-  card plot width (e.g. `samples: 240, pixels_per_sample: 2` → `480px`).
-  Changing samples/pps moves the left edge, never the right.
+- `place_trend` **auto-fits the requested box width** (≥ 50% of the
+  card width): supply the card `width` and let the bridge choose
+  `samples` / `pixels_per_sample` so `samples × pixels_per_sample`
+  fills the box cleanly instead of shrinking right-anchored.
+  Explicit sizing still works: `samples` **1..32767**,
+  `pixels_per_sample` **1..32**, **never 0** (0 collapses every point
+  onto one pixel column: another blank chart).
+- **Pen colours from `theme.json`:** `pen_1..pen_4` of the active theme
+  (isa101_dark `#38BDF8` / `#C084FC` / `#94A3B8` / `#F472B6`;
+  vivid_dark `#06B6D4` / `#F59E0B` / `#A78BFA` / `#38BDF8`) — distinct
+  from status/alarm colours, so a trace can never be mistaken for an
+  alarm.
+- **Complete trend furniture (all mandatory):** Y-axis **min/max
+  labels**, a **time-span label** (e.g. "last 10 min"), and an
+  **adjacent pen legend inside the same card** (colour swatch + Trend
+  Tag name per pen, grouped per `pid-graphics` §7).
 - Trend curves are right-aligned and legitimately blank at `t = 0`;
-  wait several `SAMPLEPER` intervals after Runtime startup (with good
-  IO quality) before verifying live curves.
+  **wait several `SAMPLEPER` intervals** after Runtime startup (with
+  good IO quality) before verifying live curves.
 
 ## 3. Interactive Setpoint Sliders (`slider`)
 
 Compose a setpoint control from three pieces, front-most in Z-order:
 
-1. **Rail rectangle** — a thin `SquareV3` track in the border token
-   (`#334155` dark / `#9AA3AB` light) spanning the usable travel.
+1. **Rail rectangle** — a thin `SquareV3` track in the theme track
+   token (`#334155` dark themes / `#CBD2D9` isa101_light) spanning the
+   usable travel.
 2. **Styled thumb** — a small upright `SquareV3` (border token fill,
    primary-token edge) positioned by the current setpoint fraction.
 3. **`slider.horizontal` binding** — the range/offset math lives on the
@@ -98,37 +103,56 @@ Compose a setpoint control from three pieces, front-most in Z-order:
    never disagree. A slider without its numeric readout is a defect.
 
 Step the thumb on the 8px grid; keep the rail inside the card's 16px
-gutter discipline from `hmi-layout-theme` §2.
+gutter discipline from `hmi-layout-theme` §2. Pair every setpoint
+slider with the §1 linear analog indicator (SP tick + deviation) so
+the operator sees commanded-vs-actual at a glance.
 
-## 4. ISA-101 Alarm & Status Indicators
+## 4. ISA-18.2 Alarm Presentation & Data Quality
 
-- **Flashing is alarm-only.** `#EF4444` with `#FACC15` flash is
-  reserved **exclusively for active alarms** — never for warnings,
-  running state, buttons, or decoration, and never more than a handful
-  of flashing elements per screen. If nothing is in alarm, nothing on
-  the page flashes.
-- Pair text with colour: an alarm indicator is a `display_states`
-  binding over the alarm threshold expression (on_off states: normal
-  text `#94A3B8`/`#5B6770` vs alarm text/fill), and pair the equipment
-  face with a threshold/on-off `fill_color_animation` over the same
-  expression (stopped `#64748B` → running `#22C55E` → warning
-  `#F59E0B` → alarm `#EF4444`). `display_states` + `fill_color_animation`
-  together mean the label and the colour can never disagree.
-- Status lamps: stopped `#64748B`, running `#22C55E`, fill/flow
-  `#06B6D4`, warning `#F59E0B` — saturated tokens live on the equipment
-  state (Symbol Set frame, fill, indicator), never on whole cards
+Alarm priority is coded by **colour + distinct shape** (redundant
+coding — never colour alone), flash = **unacknowledged**, steady =
+**acknowledged**:
+
+| Priority | Fill | Text | Shape |
+|---|---|---|---|
+| High | `#DC2626` | `#F8FAFC` | diamond/square |
+| Medium | `#F59E0B` | `#0F172A` | triangle |
+| Low | `#38BDF8` | `#0F172A` | circle |
+
+- **Flash = unacknowledged / steady = acknowledged.** Flashing is
+  alarm-only and unacknowledged-only: never warnings, running state,
+  buttons, or decoration, and never more than a handful of flashing
+  elements per screen. If nothing is unacknowledged, nothing flashes.
+- Every alarm indicator carries an **acknowledge action** (touch →
+  acknowledge Cicode/tag) paired with a `display_states` binding over
+  the alarm expression and a threshold `fill_color_animation` over the
+  same expression, so label, colour, shape, and flash state can never
+  disagree.
+- **Data Quality:** bad/stale comms are never shown as a plausible
+  frozen value — show the **`#C084FC` outline + `"?"` / `"BAD"` cue**
+  (isa101_light: `#9333EA`) on the value/indicator while quality is
+  bad, and restore the normal presentation when quality recovers.
+- Status indication follows the active theme only (isa101_dark:
+  stopped `#475569`, running `#E2E8F0`, fluid `#0E7490`; vivid_dark:
+  stopped `#64748B`, running `#22C55E`, fluid `#06B6D4`; isa101_light:
+  stopped `#64748B`, running `#FFFFFF`, fluid `#0E7490`) — saturated
+  tokens live on equipment state, never on whole cards
   (see `hmi-layout-theme` §3).
 
 ## 5. Instrumentation checklist
 
-- [ ] Arc gauges: `CircleV2` + `ellipse_style: "arc"`, clockwise from
-      12 o'clock; top semicircle `270°..90°` (`270..20` green,
-      `20..60` amber, `60..90` red).
+- [ ] Live pointer is a `MovementHorizontal` (`PropertiesTransformationPut`
+      action 0) marker on a muted bar + `#F59E0B` SP tick + PV/SP/
+      limits/deviation readout; **no `Rotation` needle**, no permanent
+      red band (static arcs muted only, clockwise from 12 o'clock,
+      top semicircle `270°..90°`).
 - [ ] Every `place_trend` pen is a `TREND.DBF` Trend Tag
-      (`Tr_SteamPressure`), never a Variable Tag (`SB_SteamPressure`).
-- [ ] `samples` within 1..32767; `pixels_per_sample` within 1..32,
-      never 0; `TREND.DBF` records packed + compiled.
+      (`Tr_SteamPressure`), never a Variable Tag (`SB_SteamPressure`);
+      `samples` 1..32767, `pixels_per_sample` 1..32, never 0; pens use
+      `pen_1..pen_4`; Y-axis min/max + time-span + adjacent legend in
+      the same card; several `SAMPLEPER` intervals waited at Runtime.
 - [ ] Sliders: rail + thumb + `slider.horizontal` range/offset +
       live numeric readout on the same tag.
-- [ ] Flashing `#EF4444`/`#FACC15` only on active alarms; `display_states`
-      paired with `fill_color_animation` on shared expressions.
+- [ ] ISA-18.2: priority colour + shape, flash = unacknowledged /
+      steady = acknowledged, acknowledge action; Data Quality
+      `#C084FC` + `"?"`/`"BAD"` on bad/stale comms.
