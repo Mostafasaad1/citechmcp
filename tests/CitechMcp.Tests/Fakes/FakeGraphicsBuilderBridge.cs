@@ -210,6 +210,9 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>Failure thrown for <see cref="BatchFailureAtIndex"/> / save / verify phases (ToolException codes are preserved).</summary>
         public Exception BatchFailure { get; set; }
 
+        /// <summary>When set, placement results carry these rendered bounds (ticket #65); null (default) = no bounds.</summary>
+        public GraphicsObjectBounds BoundsToReturn { get; set; }
+
         /// <summary>When true, the fake PageSave step fails with a batch failure (phase <c>save</c>).</summary>
         public bool BatchFailAtSave { get; set; }
 
@@ -351,6 +354,8 @@ namespace CitechMcp.Tests.Fakes
                     {
                         mutation.AnimationNumber = placedAn;
                     }
+
+                    result.Bounds = BoundsToReturn;
                 }
 
                 results.Add(result);

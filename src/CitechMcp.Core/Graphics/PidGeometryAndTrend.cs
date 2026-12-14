@@ -129,6 +129,72 @@ namespace CitechMcp.Core.Graphics
             return width > MaxTrendSamples ? MaxTrendSamples : width;
         }
 
+        /// <summary>
+        /// Box-width auto-fit for <c>place_trend</c> (ticket #65, ADR-0023;
+        /// ADR-0022 Probe 3 proved <c>PropertiesTrendPutEx</c> resizes the
+        /// Trend Object to <c>samples * pixels_per_sample</c> anchored at the
+        /// fixed right edge). Derives the missing value(s) so the product
+        /// fills <paramref name="requestedWidth"/> (or is the closest at or
+        /// below it), always clamped to samples 1..32767 / pixels 1..32:
+        /// neither explicit picks the largest divisor in {4, 3, 2} (else
+        /// pixels=2, samples=max(1, width/2)); explicit pixels derives
+        /// samples by floor division; explicit samples derives rounded
+        /// pixels; both explicit are preserved (clamped).
+        /// </summary>
+        public static void ComputeAutoFitTrendSizing(
+            int requestedWidth, int? explicitSamples, int? explicitPps,
+            out int samples, out int pps)
+        {
+            int width = requestedWidth < 1 ? 1 : requestedWidth;
+
+            if (explicitSamples.HasValue && explicitPps.HasValue)
+            {
+                samples = ClampInt(explicitSamples.Value, 1, MaxTrendSamples);
+                pps = ClampInt(explicitPps.Value, 1, MaxPixelsPerSample);
+                return;
+            }
+
+            if (explicitPps.HasValue)
+            {
+                pps = ClampInt(explicitPps.Value, 1, MaxPixelsPerSample);
+                samples = ClampInt(width / pps, 1, MaxTrendSamples);
+                return;
+            }
+
+            if (explicitSamples.HasValue)
+            {
+                samples = ClampInt(explicitSamples.Value, 1, MaxTrendSamples);
+                pps = ClampInt((int)Math.Round((double)width / samples), 1, MaxPixelsPerSample);
+                return;
+            }
+
+            foreach (int candidate in new[] { 4, 3, 2 })
+            {
+                if (width % candidate == 0)
+                {
+                    pps = candidate;
+                    samples = ClampInt(width / candidate, 1, MaxTrendSamples);
+                    return;
+                }
+            }
+
+            if (width < 2)
+            {
+                pps = 1;
+                samples = 1;
+                return;
+            }
+
+            pps = 2;
+            samples = ClampInt(Math.Max(1, width / 2), 1, MaxTrendSamples);
+        }
+
+        private static int ClampInt(int value, int minimum, int maximum)
+        {
+            if (value < minimum) return minimum;
+            return value > maximum ? maximum : value;
+        }
+
         // ------------------------------------------------------------------
         // points[]
         // ------------------------------------------------------------------

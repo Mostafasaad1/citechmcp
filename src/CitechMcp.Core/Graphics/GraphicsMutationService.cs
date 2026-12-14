@@ -187,6 +187,8 @@ namespace CitechMcp.Core.Graphics
             public AccessSpec Access;
             public List<PidPoint> Points;
             public bool Closed;
+            public string Anchor;
+            public bool? FitWidth;
             public TrendProperties Trend;
             public string FilePath;
             public ArrangeObjectsSpec Arrange;
@@ -268,6 +270,8 @@ namespace CitechMcp.Core.Graphics
                         ? (IReadOnlyList<PidPoint>)new List<PidPoint>(Points)
                         : new List<PidPoint>(),
                     Closed = Closed,
+                    Anchor = Anchor,
+                    FitWidth = FitWidth,
                     Trend = Trend,
                     FilePath = FilePath,
                     Arrange = Arrange,
@@ -389,6 +393,22 @@ namespace CitechMcp.Core.Graphics
                 TrendPenContext trendContext = BuildTrendPenContext(
                     displayProject, ownDirectory, operations, tagNames, envelopeWarnings);
                 List<object> wiringWarnings = ComputeWiringWarnings(operations, tagNames, equipmentNames, trendContext);
+                // Ticket #65 (ADR-0023 Probe 2): non-blocking ADR-0004
+                // design warnings for static Pipe colours and dark-theme
+                // effect_3d, surfaced in data["warnings"] and the envelope.
+                List<object> designWarnings = ComputeDesignWarnings(operations);
+                wiringWarnings.AddRange(designWarnings);
+                var designSeen = new HashSet<string>(envelopeWarnings, StringComparer.Ordinal);
+                foreach (object designWarning in designWarnings)
+                {
+                    var row = designWarning as Dictionary<string, object>;
+                    object messageValue;
+                    if (row != null && row.TryGetValue("message", out messageValue) && messageValue is string
+                        && designSeen.Add((string)messageValue))
+                    {
+                        envelopeWarnings.Add((string)messageValue);
+                    }
+                }
 
                 // Pre-batch Snapshot Backup of the .ctg (pages contract).
                 string operationId = Guid.NewGuid().ToString("N");
@@ -470,6 +490,11 @@ namespace CitechMcp.Core.Graphics
                     if (parsed != null && parsed.Ref != null)
                     {
                         entry["ref"] = parsed.Ref;
+                    }
+
+                    if (result.Bounds != null)
+                    {
+                        entry["bounds"] = result.Bounds.ToDictionary();
                     }
 
                     applied.Add(entry);
@@ -703,6 +728,31 @@ namespace CitechMcp.Core.Graphics
             return true;
         }
 
+        /// <summary>
+        /// Optional symbol <c>anchor</c> (ticket #65, ADR-0023):
+        /// <c>"top_left"</c> (default) or <c>"bottom_left"</c>; any other
+        /// value fails validation before any Builder call. Omitted leaves
+        /// <see cref="ParsedOperation.Anchor"/> null (= default).
+        /// </summary>
+        private static void ParseAnchorField(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
+        {
+            object value;
+            if (!TryGetCaseInsensitiveValue(raw, "anchor", out value) || value == null) return;
+            string text = value as string;
+            string normalized = text != null
+                ? text.Trim().ToLowerInvariant().Replace("-", "_")
+                : null;
+            if (normalized == "top_left" || normalized == "bottom_left")
+            {
+                parsed.Anchor = normalized;
+                return;
+            }
+
+            issues.Add(OpIssue(parsed.Index, "anchor",
+                "operations[" + parsed.Index + "].anchor must be \"top_left\" (default) or \"bottom_left\"; got '"
+                + (value != null ? Convert.ToString(value, CultureInfo.InvariantCulture) : "(null)") + "'."));
+        }
+
         private static void ParseRefField(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
         {
             object value;
@@ -843,7 +893,9 @@ namespace CitechMcp.Core.Graphics
         {
             int i = parsed.Index;
             string itemField = isGenie ? "genie_name" : "symbol_name";
-            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "library_name", itemField, "x", "y", "width", "height", "substitutions", "library_project_name", "ref", "properties" });
+            RejectUnknownKeys(parsed, raw, issues, isGenie
+                ? new[] { "kind", "library_name", itemField, "x", "y", "width", "height", "substitutions", "library_project_name", "ref", "properties" }
+                : new[] { "kind", "library_name", itemField, "x", "y", "width", "height", "substitutions", "library_project_name", "ref", "properties", "anchor" });
             parsed.LibraryName = RequiredSingleSegmentString(parsed, raw, issues, "library_name");
             parsed.ItemName = RequiredSingleSegmentString(parsed, raw, issues, itemField);
             parsed.LibraryProjectName = null; // Genies: resolved from the probed schema; Symbols: bridge falls back to the target Project.
@@ -867,6 +919,10 @@ namespace CitechMcp.Core.Graphics
             parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
             parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
             RejectResizeFields(parsed, raw, issues);
+            if (!isGenie)
+            {
+                ParseAnchorField(parsed, raw, issues);
+            }
 
             if (isGenie)
             {
@@ -931,6 +987,11 @@ namespace CitechMcp.Core.Graphics
                     parsed.Substitutions.Cast<KeyValuePair<string, string>>().ToDictionary(p => (object)p.Key, p => (object)p.Value);
             }
 
+            if (parsed.Anchor != null)
+            {
+                parsed.Properties["anchor"] = parsed.Anchor;
+            }
+
             ParseRefField(parsed, raw, issues);
             ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
         }
@@ -944,9 +1005,10 @@ namespace CitechMcp.Core.Graphics
         /// </summary>
         private static void ParsePlaceSymbolSet(ParsedOperation parsed, Dictionary<string, object> raw, List<object> issues)
         {
-            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "x", "y", "mode", "expressions", "symbols", "ref", "properties" });
+            RejectUnknownKeys(parsed, raw, issues, new[] { "kind", "x", "y", "mode", "expressions", "symbols", "ref", "properties", "anchor" });
             parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
             parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
+            ParseAnchorField(parsed, raw, issues);
 
             var block = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             object value;
@@ -974,6 +1036,11 @@ namespace CitechMcp.Core.Graphics
             }
 
             MirrorCommonProperties(parsed);
+            if (parsed.Anchor != null)
+            {
+                parsed.Properties["anchor"] = parsed.Anchor;
+            }
+
             ParseRefField(parsed, raw, issues);
             ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: true);
         }
@@ -1097,16 +1164,39 @@ namespace CitechMcp.Core.Graphics
         {
             int i = parsed.Index;
             RejectUnknownKeys(parsed, raw, issues,
-                new[] { "kind", "x", "y", "width", "height", "samples", "pixels_per_sample", "pens", "ref", "properties" });
+                new[] { "kind", "x", "y", "width", "height", "samples", "pixels_per_sample", "fit_width", "pens", "ref", "properties" });
             parsed.X = RequiredCoordinate(parsed, raw, issues, "x");
             parsed.Y = RequiredCoordinate(parsed, raw, issues, "y");
+            object widthValue;
+            bool widthSupplied = TryGetCaseInsensitiveValue(raw, "width", out widthValue) && widthValue != null;
             parsed.Width = OptionalCoordinate(parsed, raw, issues, "width", 300, allowZero: false);
             parsed.Height = OptionalCoordinate(parsed, raw, issues, "height", 150, allowZero: false);
             ValidateExtent(parsed, raw, issues);
 
             var trend = new TrendProperties();
 
+            // Ticket #65 (ADR-0023): fit_width defaults to true only when
+            // the caller supplied an explicit width AND neither samples nor
+            // pixels_per_sample; an explicit fit_width always wins. Legacy
+            // defaults (samples = width, pixels = 1) apply otherwise,
+            // preserving every pre-#65 explicit-samples/pixels batch.
+            bool? fitWidth = null;
             object value;
+            if (TryGetCaseInsensitiveValue(raw, "fit_width", out value) && value != null)
+            {
+                bool parsedFit;
+                if (!TryToBoolValue(value, out parsedFit))
+                {
+                    issues.Add(OpIssue(i, "fit_width",
+                        "operations[" + i + "].fit_width must be a boolean (true = auto-size samples/pixels_per_sample to fill the requested width)."));
+                }
+                else
+                {
+                    fitWidth = parsedFit;
+                }
+            }
+
+            int? explicitSamples = null;
             if (TryGetCaseInsensitiveValue(raw, "samples", out value) && value != null)
             {
                 int samples;
@@ -1117,17 +1207,11 @@ namespace CitechMcp.Core.Graphics
                 }
                 else
                 {
-                    trend.Samples = samples;
+                    explicitSamples = samples;
                 }
             }
 
-            if (!trend.Samples.HasValue)
-            {
-                // ADR-0021 §6 fresh-trend default: samples = object width
-                // in px, clamped to the validated 1..32767 range.
-                trend.Samples = PidGeometryAndTrendParser.ResolveDefaultSamples(parsed.Width ?? 300);
-            }
-
+            int? explicitPps = null;
             if (TryGetCaseInsensitiveValue(raw, "pixels_per_sample", out value) && value != null)
             {
                 int px;
@@ -1138,13 +1222,28 @@ namespace CitechMcp.Core.Graphics
                 }
                 else
                 {
-                    trend.PixelsPerSample = px;
+                    explicitPps = px;
                 }
             }
 
-            if (!trend.PixelsPerSample.HasValue)
+            int requestedWidth = parsed.Width ?? 300;
+            bool effectiveFit = fitWidth ?? (widthSupplied && !explicitSamples.HasValue && !explicitPps.HasValue);
+            parsed.FitWidth = effectiveFit;
+            if (effectiveFit)
             {
-                trend.PixelsPerSample = 1;
+                int fittedSamples;
+                int fittedPps;
+                PidGeometryAndTrendParser.ComputeAutoFitTrendSizing(
+                    requestedWidth, explicitSamples, explicitPps, out fittedSamples, out fittedPps);
+                trend.Samples = fittedSamples;
+                trend.PixelsPerSample = fittedPps;
+            }
+            else
+            {
+                // ADR-0021 §6 fresh-trend defaults: samples = object width
+                // in px, clamped to the validated 1..32767 range; pixels = 1.
+                trend.Samples = explicitSamples ?? PidGeometryAndTrendParser.ResolveDefaultSamples(requestedWidth);
+                trend.PixelsPerSample = explicitPps ?? 1;
             }
 
             if (TryGetCaseInsensitiveValue(raw, "pens", out value) && value != null)
@@ -1163,6 +1262,7 @@ namespace CitechMcp.Core.Graphics
 
             parsed.Trend = trend;
             MirrorCommonProperties(parsed);
+            parsed.Properties["fit_width"] = parsed.FitWidth ?? false;
             parsed.Properties["trend"] = PidGeometryAndTrendWire.TrendToDictionary(trend);
             ParseRefField(parsed, raw, issues);
             ParseInlineProperties(parsed, raw, issues, rejectSymbolSet: false);
@@ -3233,6 +3333,72 @@ namespace CitechMcp.Core.Graphics
             int probe = i;
             while (probe < trimmed.Length && char.IsWhiteSpace(trimmed[probe])) probe++;
             return probe < trimmed.Length && trimmed[probe] == '(';
+        }
+
+        private static readonly HashSet<string> DarkThemeHexes =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "#0F172A", "#1E293B", "#263348", "#334155"
+            };
+
+        private static bool IsDarkThemeColor(GraphicsColorValue color)
+        {
+            return color != null && !color.IsPalette && color.Hex != null && DarkThemeHexes.Contains(color.Hex);
+        }
+
+        /// <summary>
+        /// Non-blocking ADR-0004 design warnings (ticket #65, ADR-0023
+        /// Probe 2): the Citect <c>Pipe</c> renderer ignores static colours
+        /// and draws (0,0,0) black in Builder &amp; Runtime, and
+        /// <c>effect_3d: raised/lowered</c> adds bright classic Win32
+        /// white/grey bevels outside the rect on dark themes.
+        /// </summary>
+        private static List<object> ComputeDesignWarnings(List<ParsedOperation> operations)
+        {
+            var warnings = new List<object>();
+            bool batchDarkBackground = operations.Any(o =>
+                o.PageProperties != null && o.PageProperties.HasBackgroundColor
+                && IsDarkThemeColor(o.PageProperties.BackgroundColor));
+
+            foreach (ParsedOperation parsed in operations)
+            {
+                bool isPipe = string.Equals(parsed.Kind, "place_pipe", StringComparison.Ordinal);
+                bool isRectangle = string.Equals(parsed.Kind, "place_primitive", StringComparison.Ordinal)
+                    && string.Equals(parsed.PrimitiveType, "rectangle", StringComparison.Ordinal);
+
+                if (isPipe
+                    && (parsed.FillColorValue != null || parsed.LineColorValue != null)
+                    && parsed.FillColorAnimation == null)
+                {
+                    warnings.Add(new Dictionary<string, object>
+                    {
+                        { "operation_index", parsed.Index },
+                        { "field", "fill_color" },
+                        { "kind", "pipe_static_color_ignored" },
+                        {
+                            "message",
+                            "Static Pipe colours are ignored by the Citect Pipe renderer: this place_pipe sets fill_color/line_color without fill_color_animation and renders (0,0,0) black in Builder & Runtime (ADR-0023 Probe 2). Use place_polygon with closed: false for static colored process runs, or attach fill_color_animation on the Pipe."
+                        }
+                    });
+                }
+
+                if (parsed.Effect3d != null
+                    && (isPipe || (isRectangle && (IsDarkThemeColor(parsed.FillColorValue) || batchDarkBackground))))
+                {
+                    warnings.Add(new Dictionary<string, object>
+                    {
+                        { "operation_index", parsed.Index },
+                        { "field", "effect_3d" },
+                        { "kind", "effect_3d_dark_theme" },
+                        {
+                            "message",
+                            "effect_3d (raised/lowered) adds bright classic Win32 white/grey bevels outside the rectangle and breaks dark themes (ADR-0023 Probe 2): use flat 1px #334155 borders instead of effect_3d on Pipe or dark-theme cards."
+                        }
+                    });
+                }
+            }
+
+            return warnings;
         }
 
         private static List<object> ComputeWiringWarnings(

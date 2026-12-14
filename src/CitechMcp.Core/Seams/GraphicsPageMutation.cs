@@ -206,6 +206,17 @@ namespace CitechMcp.Core.Seams
         /// null when the operation carries no trend block (an explicit
         /// <c>trend: null</c> clear rides on <see cref="ClearedProperties"/>).
         /// </summary>
+        /// <summary>Symbol placement anchor (ticket #65, ADR-0023): "top_left"
+        /// (default) or "bottom_left"; null means the default. Only
+        /// meaningful on place_symbol / place_symbol_set.</summary>
+        public string Anchor { get; set; }
+
+        /// <summary>place_trend box-width auto-fit (ticket #65): when true,
+        /// samples/pixels-per-sample are derived so the rendered Trend Object
+        /// fills the requested width. Null = legacy defaults unless the
+        /// service resolved the effective value during parsing.</summary>
+        public bool? FitWidth { get; set; }
+
         public TrendProperties Trend { get; set; }
 
         /// <summary>
@@ -511,6 +522,36 @@ namespace CitechMcp.Core.Seams
         /// service surfaces these in the tool result warnings.
         /// </summary>
         public IReadOnlyList<string> Warnings { get; set; }
+
+        /// <summary>
+        /// Actual rendered bounds read back from Graphics Builder after a
+        /// placement (ticket #65, ADR-0023); null when unreadable or for
+        /// non-placement operations.
+        /// </summary>
+        public GraphicsObjectBounds Bounds { get; set; }
+    }
+
+    /// <summary>Rendered on-page bounds of a placed object (ticket #65, ADR-0023).</summary>
+    public sealed class GraphicsObjectBounds
+    {
+        public int X { get; set; }
+
+        public int Y { get; set; }
+
+        public int Width { get; set; }
+
+        public int Height { get; set; }
+
+        public Dictionary<string, object> ToDictionary()
+        {
+            return new Dictionary<string, object>
+            {
+                { "x", X },
+                { "y", Y },
+                { "width", Width },
+                { "height", Height }
+            };
+        }
     }
 
     /// <summary>Result of a fully applied, saved, and verified mutation batch.</summary>
