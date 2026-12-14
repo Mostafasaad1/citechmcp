@@ -1,0 +1,1857 @@
+{
+  "tool": "mutate_graphics_page",
+  "arguments": {
+    "project_name": "OperatorHmiV34",
+    "page_name": "UnitOverview",
+    "operations": [
+      {
+        "kind": "set_page_properties",
+        "background_color": "#0F172A",
+        "width": 1920,
+        "height": 1080,
+        "title": "Area 02 - Condensate & Feedwater Unit",
+        "description": "V3.4 operator-grade HMI - Area 02 Condensate & Feedwater (L1 Overview)"
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "header_card",
+        "x": 24,
+        "y": 24,
+        "width": 1872,
+        "height": 72,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#1E293B",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "arrange_objects",
+        "an": "$header_card",
+        "z_order": "back"
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "page_title",
+        "x": 48,
+        "y": 40,
+        "width": 640,
+        "height": 32,
+        "text": "Area 02 - Condensate & Feedwater Unit",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 20,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "alarm_banner",
+        "x": 704,
+        "y": 40,
+        "width": 520,
+        "height": 40,
+        "properties": {
+          "corner_radius": 6,
+          "fill_color": "#1E293B",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true,
+          "fill_color_animation": {
+            "mode": "on_off",
+            "expressions": [
+              "V34_Alarm"
+            ],
+            "states": [
+              {
+                "index": 0,
+                "color": "#1E293B"
+              },
+              {
+                "index": 1,
+                "color": "#DC2626"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "alarm_banner_text",
+        "x": 720,
+        "y": 48,
+        "width": 488,
+        "height": 24,
+        "text": "NO ACTIVE ALARMS",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 13,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center",
+          "display_states": {
+            "mode": "on_off",
+            "expressions": [
+              "V34_Alarm"
+            ],
+            "states": [
+              {
+                "index": 0,
+                "text": "NO ACTIVE ALARMS"
+              },
+              {
+                "index": 1,
+                "text": "P1 [!] HIGH HEADER PRESSURE - ACK"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "scan_text",
+        "x": 1240,
+        "y": 48,
+        "width": 144,
+        "height": 24,
+        "text": "SCAN 250 ms",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "right"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "nav_overview_bg",
+        "x": 1400,
+        "y": 40,
+        "width": 136,
+        "height": 40,
+        "properties": {
+          "corner_radius": 6,
+          "fill_color": "#263348",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true,
+          "touch": {
+            "down": {
+              "expression": "PageDisplay(\"UnitOverview\")",
+              "log_message": "Go to UnitOverview"
+            }
+          },
+          "access": {
+            "name": "NavOverview",
+            "description": "Navigate to UnitOverview",
+            "tooltip": "Open UnitOverview page",
+            "privilege": "1"
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "nav_overview_lbl",
+        "x": 1400,
+        "y": 48,
+        "width": 136,
+        "height": 24,
+        "text": "OVERVIEW",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 12,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "nav_unit_bg",
+        "x": 1552,
+        "y": 40,
+        "width": 176,
+        "height": 40,
+        "properties": {
+          "corner_radius": 6,
+          "fill_color": "#334155",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true,
+          "touch": {
+            "down": {
+              "expression": "PageDisplay(\"UnitControl\")",
+              "log_message": "Go to UnitControl"
+            }
+          },
+          "access": {
+            "name": "NavUnit",
+            "description": "Navigate to UnitControl",
+            "tooltip": "Open UnitControl page",
+            "privilege": "1"
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "nav_unit_lbl",
+        "x": 1552,
+        "y": 48,
+        "width": 176,
+        "height": 24,
+        "text": "UNIT CONTROL",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 12,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "nav_trends_bg",
+        "x": 1744,
+        "y": 40,
+        "width": 128,
+        "height": 40,
+        "properties": {
+          "corner_radius": 6,
+          "fill_color": "#334155",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true,
+          "touch": {
+            "down": {
+              "expression": "PageDisplay(\"UnitControl\")",
+              "log_message": "Go to UnitControl"
+            }
+          },
+          "access": {
+            "name": "NavTrends",
+            "description": "Navigate to UnitControl",
+            "tooltip": "Open UnitControl page",
+            "privilege": "1"
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "nav_trends_lbl",
+        "x": 1744,
+        "y": 48,
+        "width": 128,
+        "height": 24,
+        "text": "TRENDS",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 12,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "footer_card",
+        "x": 24,
+        "y": 1000,
+        "width": 1872,
+        "height": 56,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#1E293B",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "arrange_objects",
+        "an": "$footer_card",
+        "z_order": "back"
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "comms_badge",
+        "x": 48,
+        "y": 1012,
+        "width": 192,
+        "height": 32,
+        "properties": {
+          "corner_radius": 6,
+          "fill_color": "#0F172A",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "comms_text",
+        "x": 48,
+        "y": 1018,
+        "width": 192,
+        "height": 20,
+        "text": "COMMS: GOOD",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "privilege_text",
+        "x": 264,
+        "y": 1018,
+        "width": 320,
+        "height": 20,
+        "text": "PRIVILEGE: L2 OPERATOR",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "equip_summary",
+        "x": 600,
+        "y": 1018,
+        "width": 640,
+        "height": 20,
+        "text": "AREA 02 - P-101 FEEDWATER - TK-101 CONDENSATE",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "nav_hint",
+        "x": 1400,
+        "y": 1018,
+        "width": 472,
+        "height": 20,
+        "text": "UNIT CONTROL > for faceplate",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "right"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "process_card",
+        "x": 24,
+        "y": 112,
+        "width": 928,
+        "height": 544,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#1E293B",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "arrange_objects",
+        "an": "$process_card",
+        "z_order": "back"
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "process_header",
+        "x": 48,
+        "y": 128,
+        "width": 560,
+        "height": 24,
+        "text": "CONDENSATE & FEEDWATER - PROCESS",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 14,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "pump_caption",
+        "x": 48,
+        "y": 160,
+        "width": 300,
+        "height": 20,
+        "text": "FEEDWATER PUMP P-101",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "tank_caption",
+        "x": 560,
+        "y": 160,
+        "width": 320,
+        "height": 20,
+        "text": "CONDENSATE TANK TK-101",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_polygon",
+        "ref": "pipe_pump_tank",
+        "closed": false,
+        "points": [
+          {
+            "x": 210,
+            "y": 280
+          },
+          {
+            "x": 400,
+            "y": 280
+          },
+          {
+            "x": 400,
+            "y": 380
+          },
+          {
+            "x": 560,
+            "y": 380
+          }
+        ],
+        "properties": {
+          "line_width": 4,
+          "line_color": "#0E7490",
+          "fill_color": "#0E7490",
+          "filled": false
+        }
+      },
+      {
+        "kind": "place_polygon",
+        "ref": "flow_arrow",
+        "closed": true,
+        "points": [
+          {
+            "x": 430,
+            "y": 268
+          },
+          {
+            "x": 470,
+            "y": 280
+          },
+          {
+            "x": 430,
+            "y": 292
+          }
+        ],
+        "properties": {
+          "fill_color": "#0E7490",
+          "line_color": "#0E7490",
+          "line_width": 1
+        }
+      },
+      {
+        "kind": "place_polygon",
+        "ref": "pipe_tank_outlet",
+        "closed": false,
+        "points": [
+          {
+            "x": 800,
+            "y": 448
+          },
+          {
+            "x": 880,
+            "y": 448
+          },
+          {
+            "x": 880,
+            "y": 560
+          },
+          {
+            "x": 912,
+            "y": 560
+          }
+        ],
+        "properties": {
+          "line_width": 4,
+          "line_color": "#0E7490",
+          "fill_color": "#0E7490",
+          "filled": false
+        }
+      },
+      {
+        "kind": "place_polygon",
+        "ref": "outlet_arrow",
+        "closed": true,
+        "points": [
+          {
+            "x": 896,
+            "y": 548
+          },
+          {
+            "x": 920,
+            "y": 560
+          },
+          {
+            "x": 896,
+            "y": 572
+          }
+        ],
+        "properties": {
+          "fill_color": "#0E7490",
+          "line_color": "#0E7490",
+          "line_width": 1
+        }
+      },
+      {
+        "kind": "place_symbol_set",
+        "ref": "pump_set",
+        "x": 96,
+        "y": 155,
+        "anchor": "top_left",
+        "mode": "on_off",
+        "expressions": [
+          "V34_PumpRun"
+        ],
+        "symbols": [
+          {
+            "state_index": 0,
+            "library_name": "pumps_base_large",
+            "symbol_name": "left_grey"
+          },
+          {
+            "state_index": 1,
+            "library_name": "pumps_base_large",
+            "symbol_name": "left_grey"
+          }
+        ],
+        "properties": {
+          "scale_x": 2.0,
+          "scale_y": 2.0,
+          "fill_color": "#1E293B",
+          "line_color": "#1E293B",
+          "line_width": 1
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "flow_lbl",
+        "x": 256,
+        "y": 256,
+        "width": 120,
+        "height": 20,
+        "text": "FEEDWATER",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "to_header_lbl",
+        "x": 832,
+        "y": 580,
+        "width": 120,
+        "height": 20,
+        "text": "TO HEADER",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "ellipse",
+        "ref": "run_lamp",
+        "x": 360,
+        "y": 208,
+        "width": 32,
+        "height": 32,
+        "properties": {
+          "fill_color": "#475569",
+          "line_color": "#E2E8F0",
+          "line_width": 2,
+          "filled": true,
+          "fill_color_animation": {
+            "mode": "on_off",
+            "expressions": [
+              "V34_PumpRun"
+            ],
+            "states": [
+              {
+                "index": 0,
+                "color": "#475569"
+              },
+              {
+                "index": 1,
+                "color": "#E2E8F0"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "run_lamp_lbl",
+        "x": 400,
+        "y": 212,
+        "width": 80,
+        "height": 24,
+        "text": "RUN",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "tank_vessel",
+        "x": 560,
+        "y": 192,
+        "width": 240,
+        "height": 288,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#0E7490",
+          "line_color": "#475569",
+          "line_width": 2,
+          "filled": true,
+          "fill_level": {
+            "expression": "V34_Level",
+            "range_enabled": true,
+            "range_min": 0.0,
+            "range_max": 100.0,
+            "offset_min": 0,
+            "offset_max": 100,
+            "direction": "up",
+            "background_color": "#1E293B"
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "tile_level",
+        "x": 48,
+        "y": 512,
+        "width": 264,
+        "height": 112,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#0F172A",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "tile_level_lbl",
+        "x": 64,
+        "y": 524,
+        "width": 232,
+        "height": 20,
+        "text": "TANK LEVEL",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "number_display",
+        "ref": "kpi_level",
+        "x": 64,
+        "y": 548,
+        "width": 168,
+        "height": 40,
+        "properties": {
+          "display_value": "V34_Level",
+          "display_format": "###.#",
+          "font": "Segoe UI",
+          "font_size": 20,
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center",
+          "text_color": "#F8FAFC"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "kpi_level_unit",
+        "x": 240,
+        "y": 554,
+        "width": 64,
+        "height": 28,
+        "text": "%",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "tile_pumpstate",
+        "x": 328,
+        "y": 512,
+        "width": 216,
+        "height": 112,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#0F172A",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "tile_pumpstate_lbl",
+        "x": 344,
+        "y": 524,
+        "width": 184,
+        "height": 20,
+        "text": "PUMP STATE",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "pump_state_text",
+        "x": 344,
+        "y": 548,
+        "width": 184,
+        "height": 28,
+        "text": "STOPPED",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 20,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center",
+          "display_states": {
+            "mode": "on_off",
+            "expressions": [
+              "V34_PumpRun"
+            ],
+            "states": [
+              {
+                "index": 0,
+                "text": "STOPPED"
+              },
+              {
+                "index": 1,
+                "text": "RUNNING"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "tile_pressure",
+        "x": 560,
+        "y": 512,
+        "width": 264,
+        "height": 112,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#0F172A",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "tile_pressure_lbl",
+        "x": 576,
+        "y": 524,
+        "width": 232,
+        "height": 20,
+        "text": "HEADER PRESSURE",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "number_display",
+        "ref": "kpi_pressure",
+        "x": 576,
+        "y": 548,
+        "width": 168,
+        "height": 40,
+        "properties": {
+          "display_value": "V34_Pressure",
+          "display_format": "###.#",
+          "font": "Segoe UI",
+          "font_size": 20,
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center",
+          "text_color": "#F8FAFC"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "kpi_pressure_unit",
+        "x": 752,
+        "y": 554,
+        "width": 64,
+        "height": 28,
+        "text": "bar",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "analog_card",
+        "x": 968,
+        "y": 112,
+        "width": 928,
+        "height": 256,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#1E293B",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "arrange_objects",
+        "an": "$analog_card",
+        "z_order": "back"
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "analog_header",
+        "x": 992,
+        "y": 128,
+        "width": 560,
+        "height": 24,
+        "text": "HEADER PRESSURE - ANALOG INDICATOR",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 14,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "analog_sub",
+        "x": 992,
+        "y": 156,
+        "width": 520,
+        "height": 20,
+        "text": "PV / SP / DEVIATION - RANGE 0-100 bar",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "analog_track",
+        "x": 992,
+        "y": 224,
+        "width": 560,
+        "height": 24,
+        "properties": {
+          "corner_radius": 4,
+          "fill_color": "#334155",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "analog_zone",
+        "x": 992,
+        "y": 224,
+        "width": 280,
+        "height": 24,
+        "properties": {
+          "corner_radius": 4,
+          "fill_color": "#475569",
+          "line_color": "#475569",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "sp_tick",
+        "x": 1266,
+        "y": 212,
+        "width": 12,
+        "height": 48,
+        "properties": {
+          "corner_radius": 2,
+          "fill_color": "#F59E0B",
+          "line_color": "#F59E0B",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "sp_lbl",
+        "x": 1242,
+        "y": 184,
+        "width": 60,
+        "height": 20,
+        "text": "SP",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#F59E0B",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "scale_min_lbl",
+        "x": 992,
+        "y": 284,
+        "width": 64,
+        "height": 20,
+        "text": "0",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "scale_max_lbl",
+        "x": 1488,
+        "y": 284,
+        "width": 64,
+        "height": 20,
+        "text": "100",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "right"
+        }
+      },
+      {
+        "kind": "place_polygon",
+        "ref": "analog_pointer",
+        "closed": true,
+        "points": [
+          {
+            "x": 992,
+            "y": 256
+          },
+          {
+            "x": 1016,
+            "y": 256
+          },
+          {
+            "x": 1004,
+            "y": 276
+          }
+        ],
+        "properties": {
+          "fill_color": "#F8FAFC",
+          "line_color": "#F8FAFC",
+          "line_width": 2,
+          "movement": {
+            "horizontal": {
+              "expression": "V34_Pressure",
+              "range_enabled": true,
+              "range_min": 0.0,
+              "range_max": 100.0,
+              "offset_min": 0,
+              "offset_max": 536
+            }
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "pv_lbl",
+        "x": 1584,
+        "y": 156,
+        "width": 288,
+        "height": 20,
+        "text": "PV - HEADER PRESSURE",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "number_display",
+        "ref": "pv_num",
+        "x": 1584,
+        "y": 180,
+        "width": 168,
+        "height": 40,
+        "properties": {
+          "display_value": "V34_Pressure",
+          "display_format": "###.#",
+          "font": "Segoe UI",
+          "font_size": 20,
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center",
+          "text_color": "#F8FAFC"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "pv_unit",
+        "x": 1760,
+        "y": 186,
+        "width": 64,
+        "height": 28,
+        "text": "bar",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "sp_num_lbl",
+        "x": 1584,
+        "y": 228,
+        "width": 288,
+        "height": 20,
+        "text": "SP - SETPOINT",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "number_display",
+        "ref": "sp_num",
+        "x": 1584,
+        "y": 252,
+        "width": 168,
+        "height": 40,
+        "properties": {
+          "display_value": "V34_Setpoint",
+          "display_format": "###.#",
+          "font": "Segoe UI",
+          "font_size": 20,
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center",
+          "text_color": "#F8FAFC"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "sp_unit",
+        "x": 1760,
+        "y": 258,
+        "width": 64,
+        "height": 28,
+        "text": "bar",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "dev_lbl",
+        "x": 1584,
+        "y": 300,
+        "width": 288,
+        "height": 20,
+        "text": "DEVIATION (PV-SP)",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "number_display",
+        "ref": "dev_num",
+        "x": 1584,
+        "y": 324,
+        "width": 168,
+        "height": 40,
+        "properties": {
+          "display_value": "V34_Pressure - V34_Setpoint",
+          "display_format": "###.#",
+          "font": "Segoe UI",
+          "font_size": 20,
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center",
+          "text_color": "#F8FAFC"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "dev_unit",
+        "x": 1760,
+        "y": 330,
+        "width": 64,
+        "height": 28,
+        "text": "bar",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "controls_card",
+        "x": 968,
+        "y": 384,
+        "width": 928,
+        "height": 272,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#1E293B",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "arrange_objects",
+        "an": "$controls_card",
+        "z_order": "back"
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "controls_header",
+        "x": 992,
+        "y": 400,
+        "width": 480,
+        "height": 24,
+        "text": "PUMP P-101 - OPERATOR CONTROL",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 14,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "permissive_bg",
+        "x": 1400,
+        "y": 400,
+        "width": 472,
+        "height": 40,
+        "properties": {
+          "corner_radius": 6,
+          "fill_color": "#0F172A",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "permissive_text",
+        "x": 1416,
+        "y": 408,
+        "width": 440,
+        "height": 24,
+        "text": "PERMISSIVE: READY",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 12,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center",
+          "display_states": {
+            "mode": "on_off",
+            "expressions": [
+              "V34_PumpRun"
+            ],
+            "states": [
+              {
+                "index": 0,
+                "text": "PERMISSIVE: READY"
+              },
+              {
+                "index": 1,
+                "text": "RUNNING - START INHIBITED"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "btn_start_bg",
+        "x": 992,
+        "y": 464,
+        "width": 344,
+        "height": 64,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#2563EB",
+          "line_color": "#2563EB",
+          "line_width": 1,
+          "filled": true,
+          "touch": {
+            "down": {
+              "expression": "V34PumpStart()",
+              "log_message": "PumpStart: START PUMP"
+            }
+          },
+          "access": {
+            "name": "PumpStart",
+            "description": "START PUMP P-101 (confirm + interlock checked in Cicode)",
+            "tooltip": "START PUMP P-101 (confirm + interlock checked in Cicode)",
+            "privilege": "2"
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "btn_start_lbl",
+        "x": 992,
+        "y": 484,
+        "width": 344,
+        "height": 24,
+        "text": "START PUMP",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "btn_stop_bg",
+        "x": 1352,
+        "y": 464,
+        "width": 344,
+        "height": 64,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#334155",
+          "line_color": "#475569",
+          "line_width": 1,
+          "filled": true,
+          "touch": {
+            "down": {
+              "expression": "V34PumpStop()",
+              "log_message": "PumpStop: STOP PUMP"
+            }
+          },
+          "access": {
+            "name": "PumpStop",
+            "description": "STOP PUMP P-101",
+            "tooltip": "STOP PUMP P-101",
+            "privilege": "2"
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "btn_stop_lbl",
+        "x": 1352,
+        "y": 484,
+        "width": 344,
+        "height": 24,
+        "text": "STOP PUMP",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "text_align": "center"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "cmd_lbl",
+        "x": 992,
+        "y": 544,
+        "width": 200,
+        "height": 20,
+        "text": "COMMANDED",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "cmd_text",
+        "x": 992,
+        "y": 568,
+        "width": 200,
+        "height": 28,
+        "text": "STOPPED",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "display_states": {
+            "mode": "on_off",
+            "expressions": [
+              "V34_PumpCmd"
+            ],
+            "states": [
+              {
+                "index": 0,
+                "text": "STOPPED"
+              },
+              {
+                "index": 1,
+                "text": "RUNNING"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "act_lbl",
+        "x": 1232,
+        "y": 544,
+        "width": 200,
+        "height": 20,
+        "text": "ACTUAL",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "act_text",
+        "x": 1232,
+        "y": 568,
+        "width": 200,
+        "height": 28,
+        "text": "STOPPED",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "display_states": {
+            "mode": "on_off",
+            "expressions": [
+              "V34_PumpRun"
+            ],
+            "states": [
+              {
+                "index": 0,
+                "text": "STOPPED"
+              },
+              {
+                "index": 1,
+                "text": "RUNNING"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "lock_lbl",
+        "x": 1472,
+        "y": 544,
+        "width": 400,
+        "height": 20,
+        "text": "INTERLOCK",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "lock_text",
+        "x": 1472,
+        "y": 568,
+        "width": 400,
+        "height": 28,
+        "text": "READY TO START",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 16,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ],
+          "display_states": {
+            "mode": "on_off",
+            "expressions": [
+              "V34_PumpRun"
+            ],
+            "states": [
+              {
+                "index": 0,
+                "text": "READY TO START"
+              },
+              {
+                "index": 1,
+                "text": "RUNNING - START INHIBITED"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "trend_card",
+        "x": 24,
+        "y": 672,
+        "width": 1872,
+        "height": 312,
+        "properties": {
+          "corner_radius": 8,
+          "fill_color": "#1E293B",
+          "line_color": "#334155",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "arrange_objects",
+        "an": "$trend_card",
+        "z_order": "back"
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "trend_header",
+        "x": 48,
+        "y": 688,
+        "width": 640,
+        "height": 24,
+        "text": "LIVE TRENDS - HEADER PRESSURE & TANK LEVEL",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 14,
+          "text_color": "#F8FAFC",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "trend_timespan",
+        "x": 48,
+        "y": 716,
+        "width": 400,
+        "height": 20,
+        "text": "Last 2 min - 1s sample",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "y100_lbl",
+        "x": 48,
+        "y": 744,
+        "width": 64,
+        "height": 20,
+        "text": "100",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "right"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "y50_lbl",
+        "x": 48,
+        "y": 840,
+        "width": 64,
+        "height": 20,
+        "text": "50",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "right"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "y0_lbl",
+        "x": 48,
+        "y": 940,
+        "width": 64,
+        "height": 20,
+        "text": "0",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_align": "right"
+        }
+      },
+      {
+        "kind": "place_trend",
+        "ref": "live_trend",
+        "x": 128,
+        "y": 744,
+        "width": 1328,
+        "height": 216,
+        "fit_width": true,
+        "samples": 120,
+        "pens": [
+          {
+            "expression": "Tr_V34_Level",
+            "color": "#38BDF8"
+          },
+          {
+            "expression": "Tr_V34_Pressure",
+            "color": "#C084FC"
+          }
+        ]
+      },
+      {
+        "kind": "set_properties",
+        "an": "$live_trend",
+        "properties": {
+          "fill_color": "#0F172A",
+          "line_color": "#334155",
+          "line_width": 1
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "xaxis_lbl",
+        "x": 128,
+        "y": 960,
+        "width": 320,
+        "height": 20,
+        "text": "Last 2 min - 1s sample",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "legend_header",
+        "x": 1504,
+        "y": 744,
+        "width": 320,
+        "height": 20,
+        "text": "PEN LEGEND",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8",
+          "text_style": [
+            "bold"
+          ]
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "legend_level_swatch",
+        "x": 1504,
+        "y": 776,
+        "width": 40,
+        "height": 16,
+        "properties": {
+          "fill_color": "#38BDF8",
+          "line_color": "#38BDF8",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "legend_level_lbl",
+        "x": 1552,
+        "y": 772,
+        "width": 320,
+        "height": 20,
+        "text": "Tr_V34_Level - Tank Level %",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "rectangle",
+        "ref": "legend_pressure_swatch",
+        "x": 1504,
+        "y": 808,
+        "width": 40,
+        "height": 16,
+        "properties": {
+          "fill_color": "#C084FC",
+          "line_color": "#C084FC",
+          "line_width": 1,
+          "filled": true
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "legend_pressure_lbl",
+        "x": 1552,
+        "y": 804,
+        "width": 320,
+        "height": 20,
+        "text": "Tr_V34_Pressure - Header Pressure",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "trend_note",
+        "x": 1504,
+        "y": 848,
+        "width": 368,
+        "height": 20,
+        "text": "Sample 1s - Trend Server",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8"
+        }
+      },
+      {
+        "kind": "place_primitive",
+        "primitive_type": "text",
+        "ref": "trend_scale_note",
+        "x": 1504,
+        "y": 876,
+        "width": 368,
+        "height": 20,
+        "text": "Scale 0-100 for both pens",
+        "properties": {
+          "font": "Segoe UI",
+          "font_size": 11,
+          "text_color": "#94A3B8"
+        }
+      }
+    ]
+  }
+}

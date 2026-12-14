@@ -7137,6 +7137,1564 @@ namespace CitechMcp.Tests
             _output.WriteLine("V33 gate complete: initialize/tools/resources/prompts, set_as_startup create, guided 1920x1080 batch, layout_diagnostics clean, uncropped preview, 0-error compile, configure, live oscillating Runtime trend curves — all proved.");
         }
 
+        // --------------------------------------------------------------
+        // Ticket #67: V3.4 operator-grade HMI done gate (OperatorDemoV34).
+        // Mirrors Live_V33 harness (isolated temp --user-root + temp
+        // citect.ini, ephemeral Modbus sim) and the gold-standard
+        // examples/operator-hmi-v34 driver layout op-for-op: clean
+        // standard.blank 1920x1080 canvas, isa101_dark tokens only,
+        // 72px header / 56px footer, PolyLineV2 runs, MovementHorizontal
+        // pointer, fit_width trend on TREND.DBF pens, safe START/STOP
+        // with privilege "2" + Cicode interlock, UnitOverview <->
+        // UnitControl. Proves LayoutDiagnostics v2 fully clean, compile
+        // 0 errors, and a live two-state Runtime proof (quiet -> run +
+        // P1 alarm) with pointer/trend/banner/tank pixel proofs.
+        // --------------------------------------------------------------
+
+        private const string V34Project = "OperatorDemoV34";
+        private const string V34Page = "UnitOverview";
+        private const string V34Page2 = "UnitControl";
+        private const string V34Cluster = "Cluster1";
+        private const string V34Computer = "OperatorServer";
+        private const string V34Board = "OperatorBoard";
+        private const string V34PortName = "OperatorPort";
+        private const string V34IoDevice = "OperatorPLC";
+        private const string V34Equipment = "Plant.Area02";
+        private const string V34PumpTag = "V34_PumpRun";
+        private const string V34AlarmTag = "V34_Alarm";
+        private const string V34CmdTag = "V34_PumpCmd";
+        private const string V34LevelTag = "V34_Level";
+        private const string V34PressureTag = "V34_Pressure";
+        private const string V34SetpointTag = "V34_Setpoint";
+        private const string V34LevelTrend = "Tr_V34_Level";
+        private const string V34PressureTrend = "Tr_V34_Pressure";
+        private const string V34Title = "Area 02 - Condensate & Feedwater Unit";
+        private const string V34Title2 = "Unit Control - Pump P-101 Faceplate";
+        private const int V34BarX = 992;
+        private const int V34BarTravel = 536;
+
+        private JObject V34Call(LiveStdioClient client, string tool, Dictionary<string, object> args, string step)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool(tool, args, out image);
+            _output.WriteLine(
+                "V34 " + step + " (" + tool + "): ok=" + V31IsOk(envelope)
+                + (V31IsOk(envelope) ? string.Empty : " verbatim=" + V31ErrText(envelope))
+                + (image != null ? ", image_bytes=" + image.Length : string.Empty) + ".");
+            return envelope;
+        }
+
+        private JObject V34RequireData(JObject envelope, string step)
+        {
+            Assert.True(V31IsOk(envelope), "V34 step '" + step + "' FAILED verbatim: " + V31ErrText(envelope) + ".");
+            JObject data = envelope["data"] as JObject;
+            Assert.NotNull(data);
+            return data;
+        }
+
+        private Dictionary<string, string> V34TryReadTags(LiveStdioClient client)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool("runtime_read_tags", Args(
+                "project_name", V34Project,
+                "tag_names", new List<object> { V34PumpTag, V34AlarmTag, V34CmdTag, V34LevelTag, V34PressureTag, V34SetpointTag }), out image);
+            if (!V31IsOk(envelope)) return null;
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            JArray tags = V31Arr(V31Obj(envelope, "data"), "tags");
+            if (tags == null) return values;
+            foreach (JToken token in tags)
+            {
+                var entry = token as JObject;
+                if (entry == null || !V31Bool(entry, "ok")) continue;
+                string name = V31Str(entry, "name");
+                JToken valueToken = entry["value"];
+                string value = valueToken == null || valueToken.Type == JTokenType.Null
+                    ? null
+                    : valueToken.Type == JTokenType.String ? (string)valueToken : valueToken.ToString(Formatting.None);
+                if (name != null) values[name] = value;
+            }
+
+            return values;
+        }
+
+        private static string V34TagDesc(Dictionary<string, string> values)
+        {
+            if (values == null) return "(read_tags not ok yet)";
+            Func<string, string> get = tag => values.ContainsKey(tag) ? values[tag] : "(absent)";
+            return V34PumpTag + "=" + get(V34PumpTag) + " " + V34AlarmTag + "=" + get(V34AlarmTag)
+                + " " + V34CmdTag + "=" + get(V34CmdTag) + " " + V34LevelTag + "=" + get(V34LevelTag)
+                + " " + V34PressureTag + "=" + get(V34PressureTag) + " " + V34SetpointTag + "=" + get(V34SetpointTag);
+        }
+
+        private static bool V34TagNear(Dictionary<string, string> values, string tag, double expected, double tolerance)
+        {
+            if (values == null || !values.ContainsKey(tag) || values[tag] == null) return false;
+            double actual;
+            return double.TryParse(values[tag].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out actual)
+                && Math.Abs(actual - expected) <= tolerance;
+        }
+
+        private byte[] V34CaptureScreenshot(LiveStdioClient client, string label)
+        {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+            string lastError = "(none)";
+            while (DateTime.UtcNow < deadline)
+            {
+                byte[] image;
+                JObject shot = client.CallTool("runtime_capture_screenshot", Args(
+                    "project_name", V34Project), out image);
+                string lane = "project_name-filtered";
+                if (!V31IsOk(shot) || image == null)
+                {
+                    lastError = V31ErrText(shot);
+                    shot = client.CallTool("runtime_capture_screenshot", Args(), out image);
+                    lane = "no-filter";
+                    lastError = V31ErrText(shot);
+                }
+
+                if (V31IsOk(shot) && image != null && image.Length > 24 && image[0] == (byte)0x89)
+                {
+                    int w, h;
+                    V31PngDims(image, out w, out h);
+                    _output.WriteLine(
+                        "V34 screenshot [" + label + "] (" + lane + " lane): dims=" + w + "x" + h
+                        + ", bytes=" + image.Length + ".");
+                    if (w > 200 && h > 110) return image;
+                    lastError = "modal-sized capture " + w + "x" + h + "; retrying";
+                }
+
+                Thread.Sleep(3000);
+            }
+
+            Assert.Fail("V34 screenshot [" + label + "] never succeeded within 60s. Last verbatim: " + lastError);
+            return null;
+        }
+
+        /// <summary>Centroid-x + count of near-#F8FAFC pixels in a rect
+        /// (MovementHorizontal pointer proof, driver-proven lane).</summary>
+        private static int V34NearWhiteCentroidX(byte[] png, int x0, int y0, int x1, int y1, out double centroidX)
+        {
+            int count = 0;
+            long sumX = 0;
+            centroidX = -1;
+            using (var ms = new MemoryStream(png))
+            using (var bmp = new Bitmap(ms))
+            {
+                int left = Math.Max(0, Math.Min(x0, bmp.Width - 1));
+                int top = Math.Max(0, Math.Min(y0, bmp.Height - 1));
+                int right = Math.Max(left + 1, Math.Min(x1, bmp.Width));
+                int bottom = Math.Max(top + 1, Math.Min(y1, bmp.Height));
+                var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    int strideAbs = Math.Abs(data.Stride);
+                    var pixels = new byte[strideAbs * bmp.Height];
+                    Marshal.Copy(data.Scan0, pixels, 0, pixels.Length);
+                    for (int y = top; y < bottom; y++)
+                    {
+                        int rowBase = data.Stride >= 0 ? y * strideAbs : (bmp.Height - 1 - y) * strideAbs;
+                        for (int x = left; x < right; x++)
+                        {
+                            int o = rowBase + x * 4; // BGRA; #F8FAFC = R248 G250 B252
+                            if (Math.Abs(pixels[o + 2] - 248) <= 14
+                                && Math.Abs(pixels[o + 1] - 250) <= 14
+                                && Math.Abs(pixels[o] - 252) <= 14)
+                            {
+                                count++;
+                                sumX += x;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    bmp.UnlockBits(data);
+                }
+            }
+
+            if (count > 0) centroidX = (double)sumX / count;
+            return count;
+        }
+
+        // ---- V34 page-op builders (mirror examples/operator-hmi-v34) ----
+
+        private static Dictionary<string, object> V34CardOp(string refName, int x, int y, int w, int h)
+        {
+            return Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", refName,
+                "x", x, "y", y, "width", w, "height", h,
+                "properties", Args("corner_radius", 8, "fill_color", "#1E293B",
+                    "line_color", "#334155", "line_width", 1, "filled", true));
+        }
+
+        private static Dictionary<string, object> V34TextOp(
+            string refName, int x, int y, int w, int h, string text, int size, string color,
+            bool bold = false, string align = null, Dictionary<string, object> extra = null)
+        {
+            var props = Args("font", "Segoe UI", "font_size", size, "text_color", color);
+            if (bold) props["text_style"] = new List<object> { "bold" };
+            if (align != null) props["text_align"] = align;
+            if (extra != null)
+            {
+                foreach (KeyValuePair<string, object> kv in extra) props[kv.Key] = kv.Value;
+            }
+
+            return Op("kind", "place_primitive", "primitive_type", "text", "ref", refName,
+                "x", x, "y", y, "width", w, "height", h, "text", text, "properties", props);
+        }
+
+        private static Dictionary<string, object> V34StatesExtra(string expr, string off, string on)
+        {
+            return Args("display_states", Args(
+                "mode", "on_off", "expressions", new List<object> { expr },
+                "states", new List<object>
+                {
+                    Args("index", 0, "text", off),
+                    Args("index", 1, "text", on)
+                }));
+        }
+
+        private static void V34NumOps(List<object> ops, string refName, int x, int y, int w, int h,
+            string expr, int size, string unitRef, string unitText, int unitX)
+        {
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "number_display", "ref", refName,
+                "x", x, "y", y, "width", w, "height", h,
+                "properties", Args(
+                    "display_value", expr, "display_format", "###.#",
+                    "font", "Segoe UI", "font_size", size,
+                    "text_style", new List<object> { "bold" },
+                    "text_align", "center", "text_color", "#F8FAFC")));
+            if (unitRef != null)
+            {
+                ops.Add(V34TextOp(unitRef, unitX, y + 6, 64, 28, unitText, 16, "#94A3B8", bold: true));
+            }
+        }
+
+        private static void V34FlatButton(List<object> ops, string prefix, int x, int y, int w, int h,
+            string label, string fill, string line, string touchExpr, string accessName, string tooltip)
+        {
+            // NO access.disable block: live Runtime proof (showcase driver
+            // run 5) renders the grayed disable style as hatched light-grey
+            // Win32 boxes on the dark canvas. Privilege "2" metadata stays;
+            // gating lives in the Cicode interlock + feedback readouts.
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", prefix + "_bg",
+                "x", x, "y", y, "width", w, "height", h,
+                "properties", Args(
+                    "corner_radius", 8, "fill_color", fill, "line_color", line,
+                    "line_width", 1, "filled", true,
+                    "touch", Args("down", Args("expression", touchExpr, "log_message", accessName + ": " + label)),
+                    "access", Args("name", accessName, "description", tooltip, "tooltip", tooltip, "privilege", "2"))));
+            int labelSize = h >= 56 ? 16 : 12;
+            ops.Add(V34TextOp(prefix + "_lbl", x, y + (h - 24) / 2, w, 24, label, labelSize, "#F8FAFC", bold: true, align: "center"));
+        }
+
+        private static void V34HeaderFooterOps(List<object> ops, string title, string activeTab)
+        {
+            ops.Add(V34CardOp("header_card", 24, 24, 1872, 72));
+            ops.Add(Op("kind", "arrange_objects", "an", "$header_card", "z_order", "back"));
+            ops.Add(V34TextOp("page_title", 48, 40, 640, 32, title, 20, "#F8FAFC", bold: true));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "alarm_banner",
+                "x", 704, "y", 40, "width", 520, "height", 40,
+                "properties", Args(
+                    "corner_radius", 6, "fill_color", "#1E293B", "line_color", "#334155",
+                    "line_width", 1, "filled", true,
+                    "fill_color_animation", Args(
+                        "mode", "on_off", "expressions", new List<object> { V34AlarmTag },
+                        "states", new List<object>
+                        {
+                            Args("index", 0, "color", "#1E293B"),
+                            Args("index", 1, "color", "#DC2626")
+                        }))));
+            ops.Add(V34TextOp("alarm_banner_text", 720, 48, 488, 24, "NO ACTIVE ALARMS", 13, "#F8FAFC",
+                bold: true, align: "center",
+                extra: V34StatesExtra(V34AlarmTag, "NO ACTIVE ALARMS", "P1 [!] HIGH HEADER PRESSURE - ACK")));
+            ops.Add(V34TextOp("scan_text", 1240, 48, 144, 24, "SCAN 250 ms", 11, "#94A3B8", align: "right"));
+            var tabs = new[]
+            {
+                new[] { "overview", "OVERVIEW", "1400", "136", V34Page },
+                new[] { "unit", "UNIT CONTROL", "1552", "176", V34Page2 },
+                new[] { "trends", "TRENDS", "1744", "128", V34Page2 }
+            };
+            foreach (string[] tab in tabs)
+            {
+                string key = tab[0];
+                int tx = int.Parse(tab[2], CultureInfo.InvariantCulture);
+                int tw = int.Parse(tab[3], CultureInfo.InvariantCulture);
+                string fill = string.Equals(activeTab, key, StringComparison.Ordinal) ? "#263348" : "#334155";
+                ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "nav_" + key + "_bg",
+                    "x", tx, "y", 40, "width", tw, "height", 40,
+                    "properties", Args(
+                        "corner_radius", 6, "fill_color", fill, "line_color", "#334155",
+                        "line_width", 1, "filled", true,
+                        "touch", Args("down", Args("expression", "PageDisplay(\"" + tab[4] + "\")",
+                            "log_message", "Go to " + tab[4])),
+                        "access", Args("name", "Nav" + key.Substring(0, 1).ToUpperInvariant() + key.Substring(1),
+                            "description", "Navigate to " + tab[4], "tooltip", "Open " + tab[4] + " page", "privilege", "1"))));
+                ops.Add(V34TextOp("nav_" + key + "_lbl", tx, 48, tw, 24, tab[1], 12, "#F8FAFC", bold: true, align: "center"));
+            }
+
+            ops.Add(V34CardOp("footer_card", 24, 1000, 1872, 56));
+            ops.Add(Op("kind", "arrange_objects", "an", "$footer_card", "z_order", "back"));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "comms_badge",
+                "x", 48, "y", 1012, "width", 192, "height", 32,
+                "properties", Args("corner_radius", 6, "fill_color", "#0F172A",
+                    "line_color", "#334155", "line_width", 1, "filled", true)));
+            ops.Add(V34TextOp("comms_text", 48, 1018, 192, 20, "COMMS: GOOD", 11, "#94A3B8", bold: true, align: "center"));
+            ops.Add(V34TextOp("privilege_text", 264, 1018, 320, 20, "PRIVILEGE: L2 OPERATOR", 11, "#94A3B8"));
+            ops.Add(V34TextOp("equip_summary", 600, 1018, 640, 20,
+                "AREA 02 - P-101 FEEDWATER - TK-101 CONDENSATE", 11, "#94A3B8", align: "center"));
+            ops.Add(V34TextOp("nav_hint", 1400, 1018, 472, 20, "UNIT CONTROL > for faceplate", 11, "#94A3B8", align: "right"));
+        }
+
+        private static List<object> V34OverviewOps(string pumpLibrary, string pumpSymbol)
+        {
+            var ops = new List<object>
+            {
+                Op("kind", "set_page_properties",
+                    "background_color", "#0F172A", "width", 1920, "height", 1080,
+                    "title", V34Title,
+                    "description", "V3.4 operator-grade HMI - Area 02 Condensate & Feedwater (L1 Overview)")
+            };
+            V34HeaderFooterOps(ops, V34Title, "overview");
+
+            // Process card.
+            ops.Add(V34CardOp("process_card", 24, 112, 928, 544));
+            ops.Add(Op("kind", "arrange_objects", "an", "$process_card", "z_order", "back"));
+            ops.Add(V34TextOp("process_header", 48, 128, 560, 24,
+                "CONDENSATE & FEEDWATER - PROCESS", 14, "#F8FAFC", bold: true));
+            ops.Add(V34TextOp("pump_caption", 48, 160, 300, 20,
+                "FEEDWATER PUMP P-101", 11, "#94A3B8", bold: true));
+            ops.Add(V34TextOp("tank_caption", 560, 160, 320, 20,
+                "CONDENSATE TANK TK-101", 11, "#94A3B8", bold: true, align: "center"));
+            ops.Add(Op("kind", "place_polygon", "ref", "pipe_pump_tank", "closed", false,
+                "points", V32Points(210, 280, 400, 280, 400, 380, 560, 380),
+                "properties", Args("line_width", 4, "line_color", "#0E7490", "fill_color", "#0E7490", "filled", false)));
+            ops.Add(Op("kind", "place_polygon", "ref", "flow_arrow", "closed", true,
+                "points", V32Points(430, 268, 470, 280, 430, 292),
+                "properties", Args("fill_color", "#0E7490", "line_color", "#0E7490", "line_width", 1)));
+            ops.Add(Op("kind", "place_polygon", "ref", "pipe_tank_outlet", "closed", false,
+                "points", V32Points(800, 448, 880, 448, 880, 560, 912, 560),
+                "properties", Args("line_width", 4, "line_color", "#0E7490", "fill_color", "#0E7490", "filled", false)));
+            ops.Add(Op("kind", "place_polygon", "ref", "outlet_arrow", "closed", true,
+                "points", V32Points(896, 548, 920, 560, 896, 572),
+                "properties", Args("fill_color", "#0E7490", "line_color", "#0E7490", "line_width", 1)));
+            // Live read-back: anchor top_left lands the Set bbox top 61px
+            // below the requested y (native frame offset), so y=155 lands
+            // the pump top at ~216 with mid-height on the y=280 run.
+            ops.Add(Op("kind", "place_symbol_set", "ref", "pump_set",
+                "x", 96, "y", 155, "anchor", "top_left",
+                "mode", "on_off", "expressions", new List<object> { V34PumpTag },
+                "symbols", new List<object>
+                {
+                    Args("state_index", 0, "library_name", pumpLibrary, "symbol_name", pumpSymbol),
+                    Args("state_index", 1, "library_name", pumpLibrary, "symbol_name", pumpSymbol)
+                },
+                "properties", Args("scale_x", 2.0, "scale_y", 2.0,
+                    "fill_color", "#1E293B", "line_color", "#1E293B", "line_width", 1)));
+            ops.Add(V34TextOp("flow_lbl", 256, 256, 120, 20, "FEEDWATER", 11, "#94A3B8", align: "center"));
+            ops.Add(V34TextOp("to_header_lbl", 832, 580, 120, 20, "TO HEADER", 11, "#94A3B8", align: "center"));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "ellipse", "ref", "run_lamp",
+                "x", 360, "y", 208, "width", 32, "height", 32,
+                "properties", Args(
+                    "fill_color", "#475569", "line_color", "#E2E8F0", "line_width", 2, "filled", true,
+                    "fill_color_animation", Args(
+                        "mode", "on_off", "expressions", new List<object> { V34PumpTag },
+                        "states", new List<object>
+                        {
+                            Args("index", 0, "color", "#475569"),
+                            Args("index", 1, "color", "#E2E8F0")
+                        }))));
+            ops.Add(V34TextOp("run_lamp_lbl", 400, 212, 80, 24, "RUN", 11, "#94A3B8", bold: true));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "tank_vessel",
+                "x", 560, "y", 192, "width", 240, "height", 288,
+                "properties", Args(
+                    "corner_radius", 8, "fill_color", "#0E7490",
+                    "line_color", "#475569", "line_width", 2, "filled", true,
+                    "fill_level", Args(
+                        "expression", V34LevelTag, "range_enabled", true,
+                        "range_min", 0.0, "range_max", 100.0,
+                        "offset_min", 0, "offset_max", 100,
+                        "direction", "up", "background_color", "#1E293B"))));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "tile_level",
+                "x", 48, "y", 512, "width", 264, "height", 112,
+                "properties", Args("corner_radius", 8, "fill_color", "#0F172A",
+                    "line_color", "#334155", "line_width", 1, "filled", true)));
+            ops.Add(V34TextOp("tile_level_lbl", 64, 524, 232, 20, "TANK LEVEL", 11, "#94A3B8", align: "center"));
+            V34NumOps(ops, "kpi_level", 64, 548, 168, 40, V34LevelTag, 20, "kpi_level_unit", "%", 240);
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "tile_pumpstate",
+                "x", 328, "y", 512, "width", 216, "height", 112,
+                "properties", Args("corner_radius", 8, "fill_color", "#0F172A",
+                    "line_color", "#334155", "line_width", 1, "filled", true)));
+            ops.Add(V34TextOp("tile_pumpstate_lbl", 344, 524, 184, 20, "PUMP STATE", 11, "#94A3B8", align: "center"));
+            ops.Add(V34TextOp("pump_state_text", 344, 548, 184, 28, "STOPPED", 20, "#F8FAFC",
+                bold: true, align: "center", extra: V34StatesExtra(V34PumpTag, "STOPPED", "RUNNING")));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "tile_pressure",
+                "x", 560, "y", 512, "width", 264, "height", 112,
+                "properties", Args("corner_radius", 8, "fill_color", "#0F172A",
+                    "line_color", "#334155", "line_width", 1, "filled", true)));
+            ops.Add(V34TextOp("tile_pressure_lbl", 576, 524, 232, 20, "HEADER PRESSURE", 11, "#94A3B8", align: "center"));
+            V34NumOps(ops, "kpi_pressure", 576, 548, 168, 40, V34PressureTag, 20, "kpi_pressure_unit", "bar", 752);
+
+            // Analog indicator card.
+            ops.Add(V34CardOp("analog_card", 968, 112, 928, 256));
+            ops.Add(Op("kind", "arrange_objects", "an", "$analog_card", "z_order", "back"));
+            ops.Add(V34TextOp("analog_header", 992, 128, 560, 24,
+                "HEADER PRESSURE - ANALOG INDICATOR", 14, "#F8FAFC", bold: true));
+            ops.Add(V34TextOp("analog_sub", 992, 156, 520, 20,
+                "PV / SP / DEVIATION - RANGE 0-100 bar", 11, "#94A3B8"));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "analog_track",
+                "x", V34BarX, "y", 224, "width", 560, "height", 24,
+                "properties", Args("corner_radius", 4, "fill_color", "#334155",
+                    "line_color", "#334155", "line_width", 1, "filled", true)));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "analog_zone",
+                "x", V34BarX, "y", 224, "width", 280, "height", 24,
+                "properties", Args("corner_radius", 4, "fill_color", "#475569",
+                    "line_color", "#475569", "line_width", 1, "filled", true)));
+            int spTickX = V34BarX + 280 - 6;
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "sp_tick",
+                "x", spTickX, "y", 212, "width", 12, "height", 48,
+                "properties", Args("corner_radius", 2, "fill_color", "#F59E0B",
+                    "line_color", "#F59E0B", "line_width", 1, "filled", true)));
+            ops.Add(V34TextOp("sp_lbl", spTickX - 24, 184, 60, 20, "SP", 11, "#F59E0B", bold: true, align: "center"));
+            ops.Add(V34TextOp("scale_min_lbl", V34BarX, 284, 64, 20, "0", 11, "#94A3B8"));
+            ops.Add(V34TextOp("scale_max_lbl", 1488, 284, 64, 20, "100", 11, "#94A3B8", align: "right"));
+            ops.Add(Op("kind", "place_polygon", "ref", "analog_pointer", "closed", true,
+                "points", V32Points(V34BarX, 256, V34BarX + 24, 256, V34BarX + 12, 276),
+                "properties", Args(
+                    "fill_color", "#F8FAFC", "line_color", "#F8FAFC", "line_width", 2,
+                    "movement", Args("horizontal", Args(
+                        "expression", V34PressureTag, "range_enabled", true,
+                        "range_min", 0.0, "range_max", 100.0,
+                        "offset_min", 0, "offset_max", V34BarTravel)))));
+            ops.Add(V34TextOp("pv_lbl", 1584, 156, 288, 20, "PV - HEADER PRESSURE", 11, "#94A3B8", bold: true));
+            V34NumOps(ops, "pv_num", 1584, 180, 168, 40, V34PressureTag, 20, "pv_unit", "bar", 1760);
+            ops.Add(V34TextOp("sp_num_lbl", 1584, 228, 288, 20, "SP - SETPOINT", 11, "#94A3B8", bold: true));
+            V34NumOps(ops, "sp_num", 1584, 252, 168, 40, V34SetpointTag, 20, "sp_unit", "bar", 1760);
+            ops.Add(V34TextOp("dev_lbl", 1584, 300, 288, 20, "DEVIATION (PV-SP)", 11, "#94A3B8", bold: true));
+            V34NumOps(ops, "dev_num", 1584, 324, 168, 40, V34PressureTag + " - " + V34SetpointTag, 20, "dev_unit", "bar", 1760);
+
+            // Safe controls card.
+            ops.Add(V34CardOp("controls_card", 968, 384, 928, 272));
+            ops.Add(Op("kind", "arrange_objects", "an", "$controls_card", "z_order", "back"));
+            ops.Add(V34TextOp("controls_header", 992, 400, 480, 24,
+                "PUMP P-101 - OPERATOR CONTROL", 14, "#F8FAFC", bold: true));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "permissive_bg",
+                "x", 1400, "y", 400, "width", 472, "height", 40,
+                "properties", Args("corner_radius", 6, "fill_color", "#0F172A",
+                    "line_color", "#334155", "line_width", 1, "filled", true)));
+            ops.Add(V34TextOp("permissive_text", 1416, 408, 440, 24, "PERMISSIVE: READY", 12, "#94A3B8",
+                bold: true, align: "center",
+                extra: V34StatesExtra(V34PumpTag, "PERMISSIVE: READY", "RUNNING - START INHIBITED")));
+            V34FlatButton(ops, "btn_start", 992, 464, 344, 64, "START PUMP",
+                "#2563EB", "#2563EB", "V34PumpStart()", "PumpStart",
+                "START PUMP P-101 (confirm + interlock checked in Cicode)");
+            V34FlatButton(ops, "btn_stop", 1352, 464, 344, 64, "STOP PUMP",
+                "#334155", "#475569", "V34PumpStop()", "PumpStop", "STOP PUMP P-101");
+            ops.Add(V34TextOp("cmd_lbl", 992, 544, 200, 20, "COMMANDED", 11, "#94A3B8", bold: true));
+            ops.Add(V34TextOp("cmd_text", 992, 568, 200, 28, "STOPPED", 16, "#F8FAFC",
+                bold: true, extra: V34StatesExtra(V34CmdTag, "STOPPED", "RUNNING")));
+            ops.Add(V34TextOp("act_lbl", 1232, 544, 200, 20, "ACTUAL", 11, "#94A3B8", bold: true));
+            ops.Add(V34TextOp("act_text", 1232, 568, 200, 28, "STOPPED", 16, "#F8FAFC",
+                bold: true, extra: V34StatesExtra(V34PumpTag, "STOPPED", "RUNNING")));
+            ops.Add(V34TextOp("lock_lbl", 1472, 544, 400, 20, "INTERLOCK", 11, "#94A3B8", bold: true));
+            ops.Add(V34TextOp("lock_text", 1472, 568, 400, 28, "READY TO START", 16, "#F8FAFC",
+                bold: true, extra: V34StatesExtra(V34PumpTag, "READY TO START", "RUNNING - START INHIBITED")));
+
+            // Full-width trend card.
+            ops.Add(V34CardOp("trend_card", 24, 672, 1872, 312));
+            ops.Add(Op("kind", "arrange_objects", "an", "$trend_card", "z_order", "back"));
+            ops.Add(V34TextOp("trend_header", 48, 688, 640, 24,
+                "LIVE TRENDS - HEADER PRESSURE & TANK LEVEL", 14, "#F8FAFC", bold: true));
+            ops.Add(V34TextOp("trend_timespan", 48, 716, 400, 20, "Last 2 min - 1s sample", 11, "#94A3B8"));
+            ops.Add(V34TextOp("y100_lbl", 48, 744, 64, 20, "100", 11, "#94A3B8", align: "right"));
+            ops.Add(V34TextOp("y50_lbl", 48, 840, 64, 20, "50", 11, "#94A3B8", align: "right"));
+            ops.Add(V34TextOp("y0_lbl", 48, 940, 64, 20, "0", 11, "#94A3B8", align: "right"));
+            ops.Add(Op("kind", "place_trend", "ref", "live_trend",
+                "x", 128, "y", 744, "width", 1328, "height", 216,
+                "fit_width", true, "samples", 120,
+                "pens", new List<object>
+                {
+                    Args("expression", V34LevelTrend, "color", "#38BDF8"),
+                    Args("expression", V34PressureTrend, "color", "#C084FC")
+                }));
+            ops.Add(Op("kind", "set_properties", "an", "$live_trend",
+                "properties", Args("fill_color", "#0F172A", "line_color", "#334155", "line_width", 1)));
+            ops.Add(V34TextOp("xaxis_lbl", 128, 960, 320, 20, "Last 2 min - 1s sample", 11, "#94A3B8"));
+            ops.Add(V34TextOp("legend_header", 1504, 744, 320, 20, "PEN LEGEND", 11, "#94A3B8", bold: true));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "legend_level_swatch",
+                "x", 1504, "y", 776, "width", 40, "height", 16,
+                "properties", Args("fill_color", "#38BDF8", "line_color", "#38BDF8", "line_width", 1, "filled", true)));
+            ops.Add(V34TextOp("legend_level_lbl", 1552, 772, 320, 20, "Tr_V34_Level - Tank Level %", 11, "#94A3B8"));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "legend_pressure_swatch",
+                "x", 1504, "y", 808, "width", 40, "height", 16,
+                "properties", Args("fill_color", "#C084FC", "line_color", "#C084FC", "line_width", 1, "filled", true)));
+            ops.Add(V34TextOp("legend_pressure_lbl", 1552, 804, 320, 20, "Tr_V34_Pressure - Header Pressure", 11, "#94A3B8"));
+            ops.Add(V34TextOp("trend_note", 1504, 848, 368, 20, "Sample 1s - Trend Server", 11, "#94A3B8"));
+            ops.Add(V34TextOp("trend_scale_note", 1504, 876, 368, 20, "Scale 0-100 for both pens", 11, "#94A3B8"));
+            return ops;
+        }
+
+        private static List<object> V34UnitOps(string pumpLibrary, string pumpSymbol)
+        {
+            var ops = new List<object>
+            {
+                Op("kind", "set_page_properties",
+                    "background_color", "#0F172A", "width", 1920, "height", 1080,
+                    "title", V34Title2,
+                    "description", "V3.4 operator-grade HMI - Pump P-101 faceplate (L2/L3 Unit Control)")
+            };
+            V34HeaderFooterOps(ops, V34Title2, "unit");
+            ops.Add(V34CardOp("faceplate_card", 512, 192, 896, 712));
+            ops.Add(Op("kind", "arrange_objects", "an", "$faceplate_card", "z_order", "back"));
+            ops.Add(V34TextOp("fp_title", 544, 216, 600, 28, "PUMP P-101 FACEPLATE", 16, "#F8FAFC", bold: true));
+            ops.Add(V34TextOp("fp_cmd_lbl", 544, 256, 300, 20, "FEEDWATER PUMP P-101", 11, "#94A3B8", bold: true));
+            ops.Add(Op("kind", "place_symbol_set", "ref", "fp_pump_set",
+                "x", 544, "y", 235, "anchor", "top_left",
+                "mode", "on_off", "expressions", new List<object> { V34PumpTag },
+                "symbols", new List<object>
+                {
+                    Args("state_index", 0, "library_name", pumpLibrary, "symbol_name", pumpSymbol),
+                    Args("state_index", 1, "library_name", pumpLibrary, "symbol_name", pumpSymbol)
+                },
+                "properties", Args("scale_x", 1.5, "scale_y", 1.5,
+                    "fill_color", "#1E293B", "line_color", "#1E293B", "line_width", 1)));
+            ops.Add(Op("kind", "place_primitive", "primitive_type", "ellipse", "ref", "fp_run_lamp",
+                "x", 760, "y", 288, "width", 32, "height", 32,
+                "properties", Args(
+                    "fill_color", "#475569", "line_color", "#E2E8F0", "line_width", 2, "filled", true,
+                    "fill_color_animation", Args(
+                        "mode", "on_off", "expressions", new List<object> { V34PumpTag },
+                        "states", new List<object>
+                        {
+                            Args("index", 0, "color", "#475569"),
+                            Args("index", 1, "color", "#E2E8F0")
+                        }))));
+            ops.Add(V34TextOp("fp_run_lbl", 800, 292, 120, 24, "RUN", 11, "#94A3B8", bold: true));
+            ops.Add(V34TextOp("fp_state_text", 544, 408, 300, 28, "STOPPED", 16, "#F8FAFC",
+                bold: true, extra: V34StatesExtra(V34PumpTag, "STOPPED", "RUNNING")));
+            var tiles = new[]
+            {
+                new[] { "pv", "544", V34PressureTag, "PV - HEADER bar" },
+                new[] { "sp", "824", V34SetpointTag, "SP - SETPOINT bar" },
+                new[] { "dev", "1104", V34PressureTag + " - " + V34SetpointTag, "DEV (PV-SP) bar" }
+            };
+            foreach (string[] tile in tiles)
+            {
+                int tx = int.Parse(tile[1], CultureInfo.InvariantCulture);
+                ops.Add(Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "fp_tile_" + tile[0],
+                    "x", tx, "y", 448, "width", 264, "height", 104,
+                    "properties", Args("corner_radius", 8, "fill_color", "#0F172A",
+                        "line_color", "#334155", "line_width", 1, "filled", true)));
+                ops.Add(V34TextOp("fp_" + tile[0] + "_lbl", tx + 16, 460, 232, 20, tile[3], 11, "#94A3B8", align: "center"));
+                V34NumOps(ops, "fp_" + tile[0] + "_num", tx + 16, 484, 168, 40, tile[2], 20,
+                    "fp_" + tile[0] + "_unit", "bar", tx + 192);
+            }
+
+            V34FlatButton(ops, "fp_btn_start", 536, 584, 416, 72, "START PUMP",
+                "#2563EB", "#2563EB", "V34PumpStart()", "FpPumpStart",
+                "START PUMP P-101 (confirm + interlock checked in Cicode)");
+            V34FlatButton(ops, "fp_btn_stop", 968, 584, 416, 72, "STOP PUMP",
+                "#334155", "#475569", "V34PumpStop()", "FpPumpStop", "STOP PUMP P-101");
+            ops.Add(V34TextOp("fp_permissive_text", 544, 680, 832, 24, "PERMISSIVE: READY", 13, "#94A3B8",
+                bold: true, align: "center",
+                extra: V34StatesExtra(V34PumpTag, "PERMISSIVE: READY", "RUNNING - START INHIBITED")));
+            ops.Add(V34TextOp("fp_cmd_lbl2", 544, 720, 200, 20, "COMMANDED", 11, "#94A3B8", bold: true));
+            ops.Add(V34TextOp("fp_cmd_text", 544, 744, 200, 28, "STOPPED", 16, "#F8FAFC",
+                bold: true, extra: V34StatesExtra(V34CmdTag, "STOPPED", "RUNNING")));
+            ops.Add(V34TextOp("fp_act_lbl", 952, 720, 200, 20, "ACTUAL", 11, "#94A3B8", bold: true));
+            ops.Add(V34TextOp("fp_act_text", 952, 744, 200, 28, "STOPPED", 16, "#F8FAFC",
+                bold: true, extra: V34StatesExtra(V34PumpTag, "STOPPED", "RUNNING")));
+            V34FlatButton(ops, "fp_btn_back", 544, 800, 832, 56, "BACK TO OVERVIEW",
+                "#334155", "#475569", "PageDisplay(\"" + V34Page + "\")", "FpBackOverview",
+                "Back to Area 02 overview");
+            return ops;
+        }
+
+        /// <summary>inspect with the fresh-session Ex-colour artifact retry
+        /// (showcase driver runs 4-5: in-session reads can return every Ex
+        /// colour as #000000; a recycled session reads the saved page
+        /// correctly). Genuine few-object entries are NOT retried.</summary>
+        private JObject V34InspectOnce(LiveStdioClient client, string pageName, string step)
+        {
+            // Stale-RCW 0x800706BA is the documented post-relaunch lane
+            // (V33 preview/compile retry pattern): the bridge resets by
+            // design; retrying rebinds to the relaunched Builder.
+            JObject envelope = null;
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                envelope = V34Call(client, "inspect_graphics_page", Args(
+                    "project_name", V34Project, "page_name", pageName),
+                    step + " attempt " + attempt);
+                if (V31IsOk(envelope)) break;
+                if (V31ErrText(envelope).IndexOf("800706BA", StringComparison.OrdinalIgnoreCase) >= 0 && attempt < 3)
+                {
+                    Thread.Sleep(3000);
+                    continue;
+                }
+
+                break;
+            }
+
+            return V34RequireData(envelope, step);
+        }
+
+        private JObject V34InspectPage(LiveStdioClient client, string pageName, string step)
+        {
+            JObject inspData = V34InspectOnce(client, pageName, step);
+            JObject diag = V31Obj(inspData, "layout_diagnostics");
+            JArray off = diag == null ? null : V31Arr(diag, "off_palette_colors");
+            bool artifact = off != null && off.Count == 1
+                && string.Equals(V31Str(off[0] as JObject, "hex"), "#000000", StringComparison.OrdinalIgnoreCase)
+                && V31Arr(off[0] as JObject, "animation_numbers") != null
+                && V31Arr(off[0] as JObject, "animation_numbers").Count > 20;
+            if (artifact)
+            {
+                _output.WriteLine(
+                    "V34 " + step + ": in-session Ex-colour artifact (#000000 on >20 ANs); "
+                    + "recycling standalone Builder session and re-inspecting saved page.");
+                _fixture.CloseLaunchedSessionForPack();
+                Assert.True(_fixture.LaunchStandaloneBuilderOnlyAndPoll(),
+                    "Standalone Builder relaunch for fresh inspect failed. Diagnostic: " + _fixture.PairedDiagnostic);
+                inspData = V34InspectOnce(client, pageName, step + "(fresh)");
+            }
+
+            return inspData;
+        }
+
+        private static void V34AssertDiagnosticsClean(JObject inspData, string pageLabel, ITestOutputHelper output)
+        {
+            JObject diag = V31Obj(inspData, "layout_diagnostics");
+            Assert.True(diag != null, pageLabel + " inspect must emit layout_diagnostics.");
+            output.WriteLine("V34 layout_diagnostics[" + pageLabel + "]=" + diag.ToString(Formatting.None) + ".");
+            Assert.Equal(1920, V31Int(diag, "canvas_width"));
+            Assert.Equal(1080, V31Int(diag, "canvas_height"));
+            Assert.Equal("isa101_dark", V31Str(diag, "active_theme"));
+            foreach (string key in new[]
+            {
+                "object_overlaps", "text_overlaps", "out_of_bounds", "clipped_objects",
+                "pipe_endpoints_unattached", "off_palette_colors", "contrast_issues"
+            })
+            {
+                JArray arr = V31Arr(diag, key);
+                Assert.True(arr != null && arr.Count == 0,
+                    "layout_diagnostics." + key + " must be empty on " + pageLabel + ". Diagnostics: " + diag.ToString(Formatting.None));
+            }
+
+            Assert.Equal(0, V31Int(diag, "object_overlap_count"));
+            Assert.Equal(0, V31Int(diag, "text_overlap_count"));
+            double occupancy = V31Num(diag, "occupancy_coverage_pct");
+            Assert.True(occupancy >= 15.0,
+                "occupancy_coverage_pct must be >= 15 on " + pageLabel + " (got "
+                + occupancy.ToString("0.0", CultureInfo.InvariantCulture) + ").");
+        }
+
+        private static Dictionary<string, int> V34ResolveRefs(JObject designData, List<object> ops, string pageLabel)
+        {
+            JObject refs = designData["refs"] as JObject;
+            Assert.True(refs != null, pageLabel + " mutate response must carry a 'refs' map.");
+            var refAns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (object opObj in ops)
+            {
+                var op = opObj as Dictionary<string, object>;
+                object refValue;
+                if (op == null || !op.TryGetValue("ref", out refValue) || refValue == null) continue;
+                string refName = Convert.ToString(refValue);
+                JToken refToken = refs[refName];
+                int refAn = refToken != null ? Convert.ToInt32(refToken, CultureInfo.InvariantCulture) : -1;
+                refAns[refName] = refAn;
+                Assert.True(refAn > 0,
+                    pageLabel + " refs map must resolve '$" + refName + "'. Refs: " + refs.ToString(Formatting.None) + ".");
+            }
+
+            return refAns;
+        }
+
+        [LiveFact]
+        public void Live_V34_OperatorGradeHmiDoneGate()
+        {
+            LiveGuard.EnsureLive();
+
+            var hostProbe = new CitectHostEnvironment();
+            string realUserRoot = hostProbe.ResolveUserRootPath().Path;
+            string realDataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            string realMasterPath = Path.Combine(realUserRoot, "MASTER.DBF");
+            string realIniPath = Path.Combine(realDataRoot, "Config", "citect.ini");
+            string masterHashBefore = FileSha256(realMasterPath);
+            string iniHashBefore = FileSha256(realIniPath);
+            _output.WriteLine("V34 real MASTER.DBF sha256(before)=" + masterHashBefore + " (" + realMasterPath + ").");
+            _output.WriteLine("V34 real citect.ini sha256(before)=" + iniHashBefore + " (" + realIniPath + ").");
+
+            List<string> citectBefore = V32SnapshotCitectPids();
+            _output.WriteLine("V34 Citect processes before: [" + string.Join(", ", citectBefore.ToArray()) + "].");
+            int pumpSimPid = 9904;
+            string pumpSimNameBefore = null;
+            DateTime pumpSimStartBefore = DateTime.MinValue;
+            try
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    pumpSimNameBefore = pumpSim.ProcessName;
+                    pumpSimStartBefore = pumpSim.StartTime;
+                }
+
+                _output.WriteLine(
+                    "V34 pump simulator before: pid=9904 name=" + pumpSimNameBefore
+                    + " start=" + pumpSimStartBefore.ToString("o") + " (must remain untouched).");
+            }
+            catch (Exception ex)
+            {
+                _output.WriteLine("V34 pump simulator pid 9904 not present before: " + ex.GetType().Name + ": " + ex.Message);
+            }
+
+            using (var sim = new V31ModbusSimulator(false, 38, 42))
+            {
+                sim.SetV34State(false, false, false, 38, 42, 50);
+                _output.WriteLine("V34 Modbus simulator listening 127.0.0.1:" + sim.Port + " (ephemeral).");
+                Assert.True(sim.Port != 1504, "Ephemeral simulator port must never be the user's :1504 simulator.");
+                Assert.False(sim.Port >= 55123 && sim.Port <= 55222,
+                    "Ephemeral simulator port " + sim.Port + " falls in the Hyper-V excluded range 55123-55222 (ADR-0022 spike).");
+                _fixture = new LiveFixture(_output, RegistryVariant.DesignDemoV32, V34Project);
+                _fixture.V3StarterStyle = "situational_awareness";
+
+                using (var client = LiveStdioClient.StartIsolated(_fixture.UserRootPath))
+                {
+                    client.CallTimeoutMs = 600000;
+                    _output.WriteLine(
+                        "V34 stdio server started isolated: --user-root " + _fixture.UserRootPath
+                        + " (initialize handshake OK in StartIsolated).");
+
+                    // ---------- Protocol, guides & prompts gate ----------
+                    Assert.NotNull(client.InitializeResult);
+                    JObject capabilities = client.InitializeResult["result"] != null
+                        ? client.InitializeResult["result"]["capabilities"] as JObject : null;
+                    Assert.True(capabilities != null && capabilities["tools"] != null
+                        && capabilities["resources"] != null && capabilities["prompts"] != null,
+                        "initialize capabilities must advertise tools/resources/prompts. Got: "
+                        + (capabilities == null ? "(null)" : capabilities.ToString(Formatting.None)));
+
+                    JArray tools = client.ListTools();
+                    _output.WriteLine("V34 tools/list count=" + tools.Count + " (expected exactly 55).");
+                    Assert.Equal(55, tools.Count);
+
+                    JArray resources = client.ListResources();
+                    var resourceUris = new List<string>();
+                    foreach (JToken token in resources)
+                    {
+                        var r = token as JObject;
+                        if (r != null && r["uri"] != null) resourceUris.Add((string)r["uri"]);
+                    }
+
+                    _output.WriteLine("V34 resources/list uris=[" + string.Join(", ", resourceUris.ToArray()) + "].");
+                    Assert.Equal(7, resourceUris.Count);
+                    string[] guideUris =
+                    {
+                        "citech://guides/hmi-design", "citech://guides/scada-bootstrap",
+                        "citech://guides/hmi-layout-theme", "citech://guides/pid-graphics",
+                        "citech://guides/instrumentation-trends-alarms", "citech://guides/visual-qa",
+                        "citech://guides/theme.json"
+                    };
+                    foreach (string uri in guideUris)
+                    {
+                        Assert.Contains(uri, resourceUris);
+                        string text = client.ReadResource(uri);
+                        Assert.False(string.IsNullOrWhiteSpace(text), "resources/read '" + uri + "' must be non-empty.");
+                        _output.WriteLine("V34 resources/read " + uri + ": chars=" + text.Length + ".");
+                        if (uri.EndsWith("theme.json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Assert.Contains("isa101_dark", text);
+                            Assert.Contains("#0F172A", text);
+                            Assert.Contains("#DC2626", text);
+                        }
+                    }
+
+                    JArray prompts = client.ListPrompts();
+                    var promptNames = new List<string>();
+                    foreach (JToken token in prompts)
+                    {
+                        var p = token as JObject;
+                        if (p != null && p["name"] != null) promptNames.Add((string)p["name"]);
+                    }
+
+                    _output.WriteLine("V34 prompts/list names=[" + string.Join(", ", promptNames.ToArray()) + "] (expected 5).");
+                    Assert.Equal(5, promptNames.Count);
+                    foreach (string expected in new[] { "bootstrap_scada_project", "design_hmi_page", "layout_grid", "wire_pid_and_animations", "qa_graphics_page" })
+                    {
+                        Assert.Contains(expected, promptNames);
+                    }
+
+                    JObject layoutPrompt = client.GetPromptResult("layout_grid",
+                        new Dictionary<string, string> { { "archetype", "overview" } });
+                    string layoutText = (string)layoutPrompt["messages"][0]["content"]["text"];
+                    Assert.False(string.IsNullOrWhiteSpace(layoutText), "prompts/get layout_grid must return message text.");
+                    Assert.Contains("header_bar", layoutText);
+                    Assert.Contains("footer_bar", layoutText);
+                    Assert.Contains("1240", layoutText);
+                    _output.WriteLine("V34 prompts/get layout_grid(overview): chars=" + layoutText.Length + " (header/footer/rects present).");
+
+                    JObject facePrompt = client.GetPromptResult("layout_grid",
+                        new Dictionary<string, string> { { "archetype", "faceplate" } });
+                    string faceText = (string)facePrompt["messages"][0]["content"]["text"];
+                    Assert.Contains("faceplate_card", faceText);
+                    Assert.Contains("896", faceText);
+                    _output.WriteLine("V34 prompts/get layout_grid(faceplate): chars=" + faceText.Length + " (faceplate_card 896x712 present).");
+
+                    JObject qaPrompt = client.GetPromptResult("qa_graphics_page",
+                        new Dictionary<string, string> { { "project_name", V34Project }, { "page_name", V34Page } });
+                    string qaText = (string)qaPrompt["messages"][0]["content"]["text"];
+                    Assert.Contains("layout_diagnostics", qaText);
+                    Assert.Contains("20-point", qaText);
+                    Assert.Contains(">= 16/20", qaText);
+                    _output.WriteLine("V34 prompts/get qa_graphics_page: chars=" + qaText.Length + " (20-point rubric >=16/20 present).");
+
+                    // ---------- Starter + project + topology + PLC + tags ----------
+                    JObject stylesData = V34RequireData(V34Call(client, "list_starter_styles", Args(), "list_starter_styles"), "list_starter_styles");
+                    JArray styleRows = V31Arr(stylesData, "styles");
+                    Assert.True(styleRows != null && styleRows.Any(t =>
+                        string.Equals(V31Str(t as JObject, "style"), "situational_awareness", StringComparison.OrdinalIgnoreCase)),
+                        "situational_awareness starter style must be listed.");
+
+                    JObject createData = V34RequireData(V34Call(client, "create_project", Args(
+                        "project_name", V34Project, "starter_style", "situational_awareness"), "create_project(SA)"), "create_project(SA)");
+                    Assert.Equal(_fixture.ProjectDirectoryPath, V31Str(createData, "directory"));
+
+                    V34RequireData(V34Call(client, "provision_standalone_topology", Args(
+                        "project_name", V34Project, "cluster_name", V34Cluster,
+                        "computer_name", V34Computer, "dns_name", "localhost"), "provision_standalone_topology"),
+                        "provision_standalone_topology");
+
+                    V34RequireData(V34Call(client, "provision_io_device", Args(
+                        "project_name", V34Project, "preset", "modbus_tcp",
+                        "io_device_name", V34IoDevice, "computer_name", V34Computer,
+                        "board_name", V34Board, "port_name", V34PortName,
+                        "port_overrides", Args("OPTIONS", "-I127.0.0.1 -P" + sim.Port + " -T"),
+                        "unit_overrides", Args("ADDR", "1")), "provision_io_device(modbus_tcp)"),
+                        "provision_io_device(modbus_tcp)");
+                    _output.WriteLine("V34 provision_io_device: MODNET/TCPIP -> 127.0.0.1:" + sim.Port + " unit 1 OK.");
+
+                    V34RequireData(V34Call(client, "bulk_upsert_equipment", Args(
+                        "project_name", V34Project,
+                        "equipment", new List<object>
+                        {
+                            Args("name", "Plant", "cluster", V34Cluster),
+                            Args("name", V34Equipment, "cluster", V34Cluster)
+                        }), "bulk_upsert_equipment"), "bulk_upsert_equipment");
+
+                    V34RequireData(V34Call(client, "bulk_upsert_variable_tags", Args(
+                        "project_name", V34Project,
+                        "tags", new List<object>
+                        {
+                            Args("name", V34PumpTag, "type", "DIGITAL", "io_device", V34IoDevice,
+                                "address", "00001", "cluster", V34Cluster, "equipment", V34Equipment,
+                                "item", "PumpRun", "comment", "V34 gate pump actual coil 00001"),
+                            Args("name", V34AlarmTag, "type", "DIGITAL", "io_device", V34IoDevice,
+                                "address", "00002", "cluster", V34Cluster, "equipment", V34Equipment,
+                                "item", "HighHeaderAlarm", "comment", "V34 gate high header alarm coil 00002"),
+                            Args("name", V34CmdTag, "type", "DIGITAL", "io_device", V34IoDevice,
+                                "address", "00003", "cluster", V34Cluster, "equipment", V34Equipment,
+                                "item", "PumpCmd", "comment", "V34 gate pump commanded coil 00003"),
+                            Args("name", V34LevelTag, "type", "INT", "io_device", V34IoDevice,
+                                "address", "40001", "cluster", V34Cluster, "equipment", V34Equipment,
+                                "item", "TankLevel", "eng_units", "%",
+                                "raw_zero", "0", "raw_full", "100", "eng_zero", "0", "eng_full", "100",
+                                "comment", "V34 gate tank level register 40001"),
+                            Args("name", V34PressureTag, "type", "INT", "io_device", V34IoDevice,
+                                "address", "40002", "cluster", V34Cluster, "equipment", V34Equipment,
+                                "item", "HeaderPressure", "eng_units", "bar",
+                                "raw_zero", "0", "raw_full", "100", "eng_zero", "0", "eng_full", "100",
+                                "comment", "V34 gate header pressure register 40002"),
+                            Args("name", V34SetpointTag, "type", "INT", "io_device", V34IoDevice,
+                                "address", "40003", "cluster", V34Cluster, "equipment", V34Equipment,
+                                "item", "PressureSetpoint", "eng_units", "bar",
+                                "raw_zero", "0", "raw_full", "100", "eng_zero", "0", "eng_full", "100",
+                                "comment", "V34 gate pressure setpoint register 40003")
+                        }), "bulk_upsert_variable_tags"), "bulk_upsert_variable_tags");
+                    _output.WriteLine("V34 tags: pump/alarm/cmd DIGITAL 00001-3, level/pressure/setpoint INT 40001-3 OK.");
+
+                    V34RequireData(V34Call(client, "upsert_alarm_categories", Args(
+                        "project_name", V34Project,
+                        "categories", new List<object> { Args("name", "75", "comment", "V34 gate process alarms") }),
+                        "upsert_alarm_categories"), "upsert_alarm_categories");
+                    V34RequireData(V34Call(client, "bulk_upsert_alarms", Args(
+                        "project_name", V34Project,
+                        "alarms", new List<object>
+                        {
+                            Args("name", "Alm_HighHeaderPressure", "type", "digital",
+                                "display_name", "High Header Pressure", "cluster", V34Cluster, "category", "75",
+                                "equipment", V34Equipment, "description", "High header pressure (V34_Alarm on)",
+                                "var_a", V34AlarmTag, "comment", "V34 gate P1 alarm")
+                        }), "bulk_upsert_alarms"), "bulk_upsert_alarms");
+
+                    V34RequireData(V34Call(client, "bulk_upsert_trends", Args(
+                        "project_name", V34Project,
+                        "trends", new List<object>
+                        {
+                            Args("name", V34LevelTrend, "expr", V34LevelTag, "trig", "",
+                                "sample_period", "00:00:01", "period", "24:00:00",
+                                "format", "###.#", "eng_units", "%", "filename", "[data]:v34level",
+                                "type", "TRN_PERIODIC", "cluster", V34Cluster,
+                                "equipment", V34Equipment, "item", "TankLevel",
+                                "comment", "V34 gate level trend tag", "eng_zero", 0, "eng_full", 100, "deadband", "0.1"),
+                            Args("name", V34PressureTrend, "expr", V34PressureTag, "trig", "",
+                                "sample_period", "00:00:01", "period", "24:00:00",
+                                "format", "###.#", "eng_units", "bar", "filename", "[data]:v34pressure",
+                                "type", "TRN_PERIODIC", "cluster", V34Cluster,
+                                "equipment", V34Equipment, "item", "HeaderPressure",
+                                "comment", "V34 gate pressure trend tag", "eng_zero", 0, "eng_full", 100, "deadband", "0.1")
+                        }), "bulk_upsert_trends"), "bulk_upsert_trends");
+                    _output.WriteLine("V34 trend tags: Tr_V34_Level / Tr_V34_Pressure (SAMPLEPER 1s) OK.");
+
+                    string cicode =
+                        "INT FUNCTION V34PumpStart()\r\n" +
+                        "\tINT nResult;\r\n" +
+                        "\tnResult = 0;\r\n" +
+                        "\tIF " + V34LevelTag + " < 90 THEN\r\n" +
+                        "\t\tIF " + V34PumpTag + " = 0 THEN\r\n" +
+                        "\t\t\t" + V34CmdTag + " = 1;\r\n" +
+                        "\t\t\t" + V34PumpTag + " = 1;\r\n" +
+                        "\t\t\tnResult = 1;\r\n" +
+                        "\t\tEND\r\n" +
+                        "\tEND\r\n" +
+                        "\tRETURN nResult;\r\n" +
+                        "END\r\n" +
+                        "\r\n" +
+                        "INT FUNCTION V34PumpStop()\r\n" +
+                        "\t" + V34CmdTag + " = 0;\r\n" +
+                        "\t" + V34PumpTag + " = 0;\r\n" +
+                        "\tRETURN 1;\r\n" +
+                        "END\r\n";
+                    V34RequireData(V34Call(client, "write_cicode_file", Args(
+                        "project_name", V34Project, "filename", "OperatorPump.ci", "content", cicode), "write_cicode_file(OperatorPump.ci)"),
+                        "write_cicode_file(OperatorPump.ci)");
+                    _output.WriteLine("V34 write_cicode_file: OperatorPump.ci (interlocked V34PumpStart/V34PumpStop) OK.");
+
+                    // ---------- Library discovery (standard.blank + grey pump) ----------
+                    JObject templateData = V34RequireData(V34Call(client, "search_graphics_library", Args(
+                        "project_name", V34Project, "query", "standard", "kind", "template", "limit", 500),
+                        "search(kind=template,query=standard)"), "search(kind=template,query=standard)");
+                    JArray templateEntries = V31Arr(templateData, "entries");
+                    Assert.True(templateEntries != null && templateEntries.Any(e =>
+                        string.Equals(V31Str(e as JObject, "library"), "STANDARD", StringComparison.OrdinalIgnoreCase)),
+                        "STANDARD template library must be present in the catalog (standard.blank locked lane).");
+                    string templateRef = "standard.blank";
+                    _output.WriteLine(
+                        "V34 template lane: STANDARD library present (total=" + V31Int(templateData, "total_count")
+                        + "); using locked template_name 'standard.blank' (PageNew Include/Standard/blank).");
+
+                    JObject pumpSearchData = V34RequireData(V34Call(client, "search_graphics_library", Args(
+                        "project_name", V34Project, "query", "pump", "kind", "symbol", "limit", 500),
+                        "search(query=pump,symbol)"), "search(query=pump)");
+                    JArray pumpEntries = V31Arr(pumpSearchData, "entries");
+                    string pumpLibrary = null;
+                    string pumpSymbol = null;
+                    if (pumpEntries != null)
+                    {
+                        foreach (JToken token in pumpEntries)
+                        {
+                            var e = token as JObject;
+                            if (e != null
+                                && string.Equals(V31Str(e, "name"), "left_grey", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(V31Str(e, "library"), "pumps_base_large", StringComparison.OrdinalIgnoreCase))
+                            {
+                                pumpLibrary = V31Str(e, "library");
+                                pumpSymbol = V31Str(e, "name");
+                            }
+                        }
+                    }
+
+                    Assert.True(pumpLibrary != null && pumpSymbol != null,
+                        "Grey pump symbol left_grey@pumps_base_large must exist in the catalog.");
+                    _output.WriteLine("V34 pump symbol: '" + pumpSymbol + "@" + pumpLibrary + "' (both states; running via lamp/text).");
+
+                    // ---------- Studio-first session, then standalone Builder ----------
+                    bool accepted = _fixture.AttemptStudioVariant();
+                    _output.WriteLine("V34 session attempt: accepted=" + accepted + " verified=" + _fixture.LastAttemptVerified + ".");
+                    Assert.True(accepted && _fixture.LastAttemptVerified,
+                        "Studio-first session did not verify ProjectSelected == '" + V34Project + "'. Outcome: " + _fixture.VariantOutcomeSummary);
+                    Assert.True(_fixture.LaunchPairedBuilderAndPoll(),
+                        "Paired Builder launch did not verify ProjectSelected == '" + V34Project + "'. Paired: " + _fixture.PairedDiagnostic);
+                    _fixture.CloseLaunchedSessionForPack();
+                    Assert.True(_fixture.LaunchStandaloneBuilderOnlyAndPoll(),
+                        "Standalone temp-ini Builder launch did not verify ProjectSelected == '" + V34Project + "'. Diagnostic: " + _fixture.PairedDiagnostic);
+                    int builderAfterClose = Process.GetProcessesByName("CtDraw32").Length;
+                    int runtimeBeforeCreate = Process.GetProcessesByName("Citect32").Length;
+                    _output.WriteLine(
+                        "V34 standalone Builder lane: CtDraw32=" + builderAfterClose
+                        + " Citect32=" + runtimeBeforeCreate + ".");
+                    Assert.True(builderAfterClose >= 1, "Temp-ini Graphics Builder must be running standalone.");
+                    Assert.Equal(0, runtimeBeforeCreate);
+
+                    // ---------- create pages from standard.blank ----------
+                    JObject createPageData = V34RequireData(V34Call(client, "create_graphics_page", Args(
+                        "project_name", V34Project, "page_name", V34Page, "template_name", templateRef,
+                        "set_as_startup", true), "create_graphics_page(UnitOverview,set_as_startup:true)"),
+                        "create_graphics_page(UnitOverview,set_as_startup)");
+                    JArray startupWritten = V31Arr(createPageData, "startup_parameters_written");
+                    Assert.True(startupWritten != null && startupWritten.Count == 2,
+                        "startup_parameters_written must carry BOTH keys. Data: " + createPageData.ToString(Formatting.None));
+                    bool wrotePageStartup = startupWritten.Any(t =>
+                    {
+                        var w = t as JObject;
+                        return w != null
+                            && string.Equals(V31Str(w, "section"), "Page", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(w, "name"), "Startup", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(w, "value"), V34Page, StringComparison.OrdinalIgnoreCase);
+                    });
+                    bool wroteMmStartup = startupWritten.Any(t =>
+                    {
+                        var w = t as JObject;
+                        return w != null
+                            && string.Equals(V31Str(w, "section"), "MultiMonitors", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(w, "name"), "StartupPageScreen1", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(w, "value"), V34Page, StringComparison.OrdinalIgnoreCase);
+                    });
+                    Assert.True(wrotePageStartup && wroteMmStartup,
+                        "Both startup keys must be written. Got: " + startupWritten.ToString(Formatting.None));
+                    _output.WriteLine("V34 create_graphics_page(UnitOverview, standard.blank, set_as_startup): both keys written.");
+
+                    V34RequireData(V34Call(client, "create_graphics_page", Args(
+                        "project_name", V34Project, "page_name", V34Page2, "template_name", templateRef),
+                        "create_graphics_page(UnitControl)"), "create_graphics_page(UnitControl)");
+                    _output.WriteLine("V34 create_graphics_page(UnitControl, standard.blank) OK.");
+
+                    // ---------- ONE atomic overview batch ----------
+                    List<object> ops = V34OverviewOps(pumpLibrary, pumpSymbol);
+                    JObject designEnv = V34Call(client, "mutate_graphics_page", Args(
+                        "project_name", V34Project, "page_name", V34Page, "operations", ops),
+                        "mutate_graphics_page(UnitOverview batch)");
+                    JObject designData = V34RequireData(designEnv, "mutate_graphics_page(UnitOverview batch)");
+                    string designEnvText = designEnv.ToString(Formatting.None);
+                    Assert.True(designEnvText.IndexOf("Trend pen", StringComparison.Ordinal) < 0
+                        && designEnvText.IndexOf("trend.pens", StringComparison.Ordinal) < 0,
+                        "Overview batch must carry ZERO trend pen warnings. Envelope: "
+                        + (designEnvText.Length > 2000 ? designEnvText.Substring(0, 2000) : designEnvText));
+                    JArray applied = V31Arr(designData, "applied");
+                    Assert.True(applied != null && applied.Count == ops.Count,
+                        "Overview batch must report " + ops.Count + " applied rows (got "
+                        + (applied == null ? 0 : applied.Count) + ").");
+                    Dictionary<string, int> refAns = V34ResolveRefs(designData, ops, "UnitOverview");
+                    foreach (string required in new[]
+                    {
+                        "header_card", "alarm_banner", "process_card", "pipe_pump_tank", "pump_set",
+                        "tank_vessel", "analog_pointer", "btn_start_bg", "btn_stop_bg", "live_trend", "footer_card"
+                    })
+                    {
+                        Assert.True(refAns.ContainsKey(required), "UnitOverview refs must include '" + required + "'.");
+                    }
+
+                    _output.WriteLine("V34 overview batch: applied=" + applied.Count + " ops, refs=" + refAns.Count + " resolved, trend-pen warnings ZERO.");
+
+                    // ---------- Inspect + diagnostics (overview) ----------
+                    JObject inspData = V34InspectPage(client, V34Page, "inspect_graphics_page(UnitOverview)");
+                    JArray pageObjects = V31Arr(inspData, "objects");
+                    Assert.True(pageObjects != null && pageObjects.Count > 0, "UnitOverview inspect must return objects.");
+                    JObject appearance = V31Obj(inspData, "page_appearance");
+                    Assert.True(appearance != null, "inspect must return page_appearance.");
+                    Assert.True(string.Equals(V31Str(appearance, "background_color"), "#0F172A", StringComparison.OrdinalIgnoreCase),
+                        "page_appearance.background_color must be #0F172A. Full: " + appearance.ToString(Formatting.None) + ".");
+                    Assert.Equal(1920, V31Int(appearance, "width"));
+                    Assert.Equal(1080, V31Int(appearance, "height"));
+                    Assert.Equal(V34Title, V31Str(appearance, "title"));
+                    Assert.Equal("blank", V31Str(appearance, "template"));
+                    _output.WriteLine("V34 inspect UnitOverview appearance: 1920x1080 #0F172A template=blank (standard.blank lane).");
+                    V34AssertDiagnosticsClean(inspData, V34Page, _output);
+
+                    JObject trendObj = V31ByAn(pageObjects, refAns["live_trend"]);
+                    Assert.True(trendObj != null, "live_trend AN missing from inspect.");
+                    int trendPageX = V31Int(trendObj, "x");
+                    int trendPageY = V31Int(trendObj, "y");
+                    int trendPageW = V31Int(trendObj, "width");
+                    int trendPageH = V31Int(trendObj, "height");
+                    JObject trendBlock = V31Obj(trendObj, "trend");
+                    Assert.True(trendBlock != null, "Trend object must carry trend block.");
+                    Assert.Equal(120, V31Int(trendBlock, "samples"));
+                    JArray pens = V31Arr(trendBlock, "pens");
+                    Assert.True(pens != null && pens.Count >= 2, "Trend must round-trip at least 2 pens.");
+                    JObject pen0 = pens[0] as JObject;
+                    JObject pen1 = pens[1] as JObject;
+                    Assert.True(pen0 != null && string.Equals(V31Str(pen0, "expression"), V34LevelTrend, StringComparison.OrdinalIgnoreCase),
+                        "Trend pen0 must be Tr_V34_Level; got " + (pen0 == null ? "(null)" : pen0.ToString(Formatting.None)) + ".");
+                    V31AssertColor(pen0["color"], "#38BDF8", "trend pen0.color");
+                    Assert.True(pen1 != null && string.Equals(V31Str(pen1, "expression"), V34PressureTrend, StringComparison.OrdinalIgnoreCase),
+                        "Trend pen1 must be Tr_V34_Pressure; got " + (pen1 == null ? "(null)" : pen1.ToString(Formatting.None)) + ".");
+                    V31AssertColor(pen1["color"], "#C084FC", "trend pen1.color");
+                    Assert.True(trendPageW >= 1123,
+                        "Trend width must be >= 60% of its 1872px card (fit_width). Got " + trendPageW + ".");
+                    _output.WriteLine(
+                        "V34 inspect live_trend: rect=(" + trendPageX + "," + trendPageY + "," + trendPageW + "x" + trendPageH
+                        + ") samples=120 pens [Tr_V34_Level #38BDF8, Tr_V34_Pressure #C084FC] OK.");
+
+                    JObject pointerObj = V31ByAn(pageObjects, refAns["analog_pointer"]);
+                    Assert.True(pointerObj != null, "analog_pointer AN missing from inspect.");
+                    JObject movementH = V31Obj(V31Obj(pointerObj, "movement"), "horizontal");
+                    Assert.True(movementH != null, "analog_pointer must carry movement.horizontal; got " + pointerObj.ToString(Formatting.None));
+                    Assert.Equal(V34PressureTag, V31Str(movementH, "expression"));
+                    Assert.True(V31Bool(movementH, "range_enabled"), "movement.range_enabled must round-trip true.");
+                    Assert.Equal(0.0, V31Num(movementH, "range_min"));
+                    Assert.Equal(100.0, V31Num(movementH, "range_max"));
+                    Assert.Equal(0, V31Int(movementH, "offset_min"));
+                    Assert.Equal(V34BarTravel, V31Int(movementH, "offset_max"));
+                    _output.WriteLine("V34 inspect analog_pointer: movement.horizontal V34_Pressure 0..100 -> 0.." + V34BarTravel + "px OK.");
+
+                    JObject bannerObj = V31ByAn(pageObjects, refAns["alarm_banner"]);
+                    Assert.True(bannerObj != null, "alarm_banner AN missing from inspect.");
+                    JObject bannerAnim = V31Obj(bannerObj, "fill_color_animation");
+                    Assert.True(bannerAnim != null, "alarm_banner must carry fill_color_animation.");
+                    JObject bannerState1 = V31StateByIndex(V31Arr(bannerAnim, "states"), 1);
+                    Assert.True(bannerState1 != null, "alarm_banner state1 must round-trip.");
+                    V31AssertColor(bannerState1["color"], "#DC2626", "alarm_banner state1.color");
+                    _output.WriteLine("V34 inspect alarm_banner: on_off V34_Alarm state1 #DC2626 OK.");
+
+                    JObject startBtnObj = V31ByAn(pageObjects, refAns["btn_start_bg"]);
+                    Assert.True(startBtnObj != null, "btn_start_bg AN missing from inspect.");
+                    string privilege = null;
+                    JObject accessBlock = V31Obj(startBtnObj, "access");
+                    if (accessBlock != null && accessBlock["privilege"] != null)
+                    {
+                        privilege = accessBlock["privilege"].Type == JTokenType.String
+                            ? (string)accessBlock["privilege"]
+                            : accessBlock["privilege"].ToString(Formatting.None);
+                    }
+
+                    if (privilege == null)
+                    {
+                        JObject accessGeneral = V31Obj(startBtnObj, "access_general");
+                        if (accessGeneral != null && accessGeneral["privilege"] != null)
+                        {
+                            privilege = accessGeneral["privilege"].ToString(Formatting.None);
+                        }
+                    }
+
+                    Assert.Equal("2", privilege);
+                    _output.WriteLine("V34 inspect btn_start_bg: access privilege='2' OK (safe START control).");
+
+                    JObject tankObj = V31ByAn(pageObjects, refAns["tank_vessel"]);
+                    Assert.True(tankObj != null, "tank_vessel AN missing from inspect.");
+                    JObject fillLevel = V31Obj(tankObj, "fill_level");
+                    Assert.True(fillLevel != null, "tank_vessel must carry fill_level block.");
+                    Assert.Equal(V34LevelTag, V31Str(fillLevel, "expression"));
+                    Assert.True(string.Equals(V31Str(tankObj, "fill_color_hex"), "#0E7490", StringComparison.OrdinalIgnoreCase),
+                        "tank fill_color_hex must be #0E7490, got '" + (V31Str(tankObj, "fill_color_hex") ?? "(absent)") + "'.");
+                    _output.WriteLine("V34 inspect tank_vessel: fill_level V34_Level + fill #0E7490 OK.");
+
+                    JObject pumpSetObj = V31ByAn(pageObjects, refAns["pump_set"]);
+                    Assert.True(pumpSetObj != null, "pump_set AN missing from inspect.");
+                    JObject ssBlock = V31Obj(pumpSetObj, "symbol_set");
+                    Assert.True(ssBlock != null, "pump_set must carry symbol_set block.");
+                    Assert.Equal("on_off", V31Str(ssBlock, "mode"));
+                    JObject frame0 = V31StateByIndex(V31Arr(ssBlock, "symbols"), 0);
+                    Assert.True(frame0 != null
+                        && string.Equals(V31Str(frame0, "symbol_name"), pumpSymbol, StringComparison.OrdinalIgnoreCase),
+                        "pump_set frame0 must be " + pumpSymbol + ".");
+                    _output.WriteLine(
+                        "V34 inspect pump_set: on_off " + pumpSymbol + " bounds=(" + V31Int(pumpSetObj, "x") + ","
+                        + V31Int(pumpSetObj, "y") + "," + V31Int(pumpSetObj, "width") + "x" + V31Int(pumpSetObj, "height") + ") OK.");
+
+                    // ---------- UnitControl faceplate batch + inspect ----------
+                    List<object> ops2 = V34UnitOps(pumpLibrary, pumpSymbol);
+                    JObject design2Data = V34RequireData(V34Call(client, "mutate_graphics_page", Args(
+                        "project_name", V34Project, "page_name", V34Page2, "operations", ops2),
+                        "mutate_graphics_page(UnitControl batch)"), "mutate_graphics_page(UnitControl batch)");
+                    JArray applied2 = V31Arr(design2Data, "applied");
+                    Assert.True(applied2 != null && applied2.Count == ops2.Count,
+                        "UnitControl batch must report " + ops2.Count + " applied rows (got "
+                        + (applied2 == null ? 0 : applied2.Count) + ").");
+                    Dictionary<string, int> refAns2 = V34ResolveRefs(design2Data, ops2, "UnitControl");
+                    _output.WriteLine("V34 UnitControl batch: applied=" + applied2.Count + " ops, refs=" + refAns2.Count + " resolved.");
+
+                    JObject insp2Data = V34InspectPage(client, V34Page2, "inspect_graphics_page(UnitControl)");
+                    V34AssertDiagnosticsClean(insp2Data, V34Page2, _output);
+                    JArray page2Objects = V31Arr(insp2Data, "objects");
+                    JObject backBtnObj = V31ByAn(page2Objects, refAns2["fp_btn_back_bg"]);
+                    Assert.True(backBtnObj != null, "fp_btn_back_bg AN missing from UnitControl inspect.");
+                    JObject backTouch = V31Obj(backBtnObj, "touch");
+                    JObject backDown = backTouch == null ? null : V31Obj(backTouch, "down");
+                    string backExpr = backDown == null ? null : V31Str(backDown, "expression");
+                    Assert.Equal("PageDisplay(\"" + V34Page + "\")", backExpr);
+                    _output.WriteLine("V34 inspect UnitControl: faceplate back nav PageDisplay(\"" + V34Page + "\") OK.");
+
+                    // ---------- Pack + preview + compile ----------
+                    _fixture.CloseLaunchedSessionForPack();
+                    JObject packData = V34RequireData(V34Call(client, "pack_project", Args(
+                        "project_name", V34Project), "pack_project"), "pack_project");
+                    _output.WriteLine("V34 pack_project: removed_records=" + V31Int(packData, "removed_records") + ".");
+
+                    _fixture.RelaunchStudioFirstSession();
+
+                    byte[] previewImage = null;
+                    JObject previewEnv = null;
+                    for (int previewAttempt = 1; previewAttempt <= 3; previewAttempt++)
+                    {
+                        previewEnv = client.CallTool("preview_graphics_page", Args(
+                            "project_name", V34Project, "page_name", V34Page, "mode", "full"), out previewImage);
+                        _output.WriteLine(
+                            "V34 preview_graphics_page(mode=full) attempt " + previewAttempt + ": ok=" + V31IsOk(previewEnv)
+                            + (V31IsOk(previewEnv) ? string.Empty : " verbatim=" + V31ErrText(previewEnv))
+                            + (previewImage != null ? ", image_bytes=" + previewImage.Length : ", image_bytes=(null)") + ".");
+                        if (V31IsOk(previewEnv)) break;
+                        if (V31ErrText(previewEnv).IndexOf("800706BA", StringComparison.OrdinalIgnoreCase) >= 0 && previewAttempt < 3)
+                        {
+                            Thread.Sleep(3000);
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    foreach (string stderrLine in client.StderrTail().Split('\n'))
+                    {
+                        if (stderrLine.IndexOf("clipboard_full lane failed", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            _output.WriteLine("V34 server stderr: " + stderrLine.Trim());
+                        }
+                    }
+
+                    JObject previewData = V34RequireData(previewEnv, "preview_graphics_page(mode=full)");
+                    string captureSource = V31Str(previewData, "capture_source");
+                    _output.WriteLine("V34 preview data=" + previewData.ToString(Formatting.None) + ".");
+                    Assert.NotNull(previewImage);
+                    Assert.True(previewImage.Length > 24 && previewImage[0] == (byte)0x89, "Preview image must be PNG bytes.");
+                    if (string.Equals(captureSource, "clipboard_full", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Assert.Equal(1920, V31Int(previewData, "capture_width"));
+                        Assert.Equal(1080, V31Int(previewData, "capture_height"));
+                        Assert.True(previewData["cropped"] != null && previewData["cropped"].Type == JTokenType.Boolean
+                            && !(bool)previewData["cropped"], "cropped must be false for clipboard_full.");
+                        int previewW, previewH;
+                        V31PngDims(previewImage, out previewW, out previewH);
+                        Assert.Equal(1920, previewW);
+                        Assert.Equal(1080, previewH);
+                        int bottomRightNonBg = V33CountNonBackground(previewImage, 1600, 900, 1920, 1080);
+                        Assert.True(bottomRightNonBg > 1000,
+                            "Bottom/right preview region must contain rendered cards (non-background px=" + bottomRightNonBg + ").");
+                        _output.WriteLine("V34 preview PROVED clipboard_full 1920x1080 uncropped (bottom-right non-bg px=" + bottomRightNonBg + ").");
+                    }
+                    else
+                    {
+                        // Non-interactive session: clipboard lane unavailable.
+                        // Full 1920x1080 layout is asserted via inspect
+                        // appearance (above) and the Runtime screenshots.
+                        _output.WriteLine(
+                            "V34 preview NOTE: capture_source='" + captureSource + "' (clipboard_full unavailable "
+                            + "in this non-interactive session); 1920x1080 layout asserted via inspect + Runtime.");
+                    }
+
+                    V31SavePng(previewImage, "v34-live-builder-preview.png");
+
+                    JObject compileEnv = null;
+                    for (int compileAttempt = 1; compileAttempt <= 3; compileAttempt++)
+                    {
+                        compileEnv = V34Call(client, "compile_project", Args(
+                            "project_name", V34Project, "pack_first", false),
+                            "compile_project(clean) attempt " + compileAttempt);
+                        if (V31IsOk(compileEnv)) break;
+                        if (V31ErrText(compileEnv).IndexOf("800706BA", StringComparison.OrdinalIgnoreCase) >= 0 && compileAttempt < 3)
+                        {
+                            Thread.Sleep(3000);
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    JObject compileData = V34RequireData(compileEnv, "compile_project(clean)");
+                    JArray diagnostics = V31Arr(compileData, "diagnostics");
+                    string diagText = diagnostics == null ? "(none)" : diagnostics.ToString(Formatting.None);
+                    _output.WriteLine(
+                        "V34 compile: success=" + V31Bool(compileData, "success")
+                        + ", diagnostics=" + (diagnostics == null ? 0 : diagnostics.Count)
+                        + ", verbatim=" + (diagText.Length > 1200 ? diagText.Substring(0, 1200) + "...(truncated)" : diagText) + ".");
+                    Assert.True(V31Bool(compileData, "success"), "compile_project must succeed. Diagnostics: " + diagText);
+                    if (diagnostics != null)
+                    {
+                        foreach (JToken token in diagnostics)
+                        {
+                            var d = token as JObject;
+                            string severity = d == null ? null : V31Str(d, "severity");
+                            Assert.False(
+                                string.Equals(severity, "ERROR", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(severity, "FATAL", StringComparison.OrdinalIgnoreCase),
+                                "Compile diagnostic must not be ERROR/FATAL: " + (d == null ? token.ToString(Formatting.None) : d.ToString(Formatting.None)));
+                        }
+                    }
+
+                    _output.WriteLine("V34 compile verdict: success=true, 0 ERROR/FATAL (asserted).");
+
+                    // ---------- configure_computer_setup (temp ini) ----------
+                    _fixture.CloseLaunchedSessionForPack();
+                    string iniPath = _fixture.TempIniPathValue;
+                    Assert.True(!string.IsNullOrEmpty(iniPath) && File.Exists(iniPath),
+                        "Temp sibling Config\\citect.ini must exist for configure_computer_setup.");
+                    string iniHashDryBefore = FileSha256(iniPath);
+                    JObject dryData = V34RequireData(V34Call(client, "configure_computer_setup", Args(
+                        "project_name", V34Project, "dry_run", true), "configure_computer_setup(dry_run)"),
+                        "configure_computer_setup(dry_run)");
+                    Assert.Equal(V34Page, V31Str(dryData, "startup_page_from_param"));
+                    Assert.Equal(iniHashDryBefore, FileSha256(iniPath));
+                    _output.WriteLine("V34 configure dry_run left temp ini bytes UNCHANGED (sha256 identical).");
+                    JObject liveCfg = V34RequireData(V34Call(client, "configure_computer_setup", Args(
+                        "project_name", V34Project, "dry_run", false), "configure_computer_setup(live)"),
+                        "configure_computer_setup(live)");
+                    Assert.False(string.IsNullOrWhiteSpace(V31Str(liveCfg, "operation_id")));
+
+                    Assert.Equal(masterHashBefore, FileSha256(realMasterPath));
+                    Assert.Equal(iniHashBefore, FileSha256(realIniPath));
+                    _output.WriteLine("V34 real-file hygiene mid-gate: MASTER.DBF + citect.ini byte-identical so far.");
+
+                    // ---------- Live Runtime two-state proof ----------
+                    sim.StartOscillation();
+                    _output.WriteLine("V34 simulator oscillation STARTED (warming Trend Server samples).");
+                    List<int> runtimeBefore = _fixture.SnapshotRuntimePids();
+                    _output.WriteLine("V34 runtime pids before: [" + string.Join(", ", runtimeBefore.Select(p => p.ToString()).ToArray()) + "].");
+                    JObject startEnv = V34Call(client, "runtime_start", Args("project_name", V34Project), "runtime_start");
+                    _output.WriteLine(
+                        "V34 runtime_start: ok=" + V31IsOk(startEnv)
+                        + (V31IsOk(startEnv)
+                            ? ", data=" + (startEnv["data"] == null ? "(null)" : startEnv["data"].ToString(Formatting.None))
+                            : ", verbatim=" + V31ErrText(startEnv) + "."));
+
+                    bool modalDone = false;
+                    byte[] shot1 = null;
+                    byte[] shot2 = null;
+                    double pointerCentroid1 = -1;
+                    double pointerCentroid2 = -1;
+                    var distinctLevels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    try
+                    {
+                        string lastDesc = "(none yet)";
+                        DateTime? firstGoodUtc = null;
+                        bool phase1 = false;
+                        DateTime deadline1 = DateTime.UtcNow.AddSeconds(240);
+                        while (DateTime.UtcNow < deadline1 && !phase1)
+                        {
+                            List<int> ownedNow = _fixture.SnapshotRuntimePids()
+                                .Where(p => !runtimeBefore.Contains(p)).ToList();
+                            if (ownedNow.Count > 0 && !modalDone)
+                            {
+                                modalDone = _fixture.DismissRuntimeDemoModeModal(ownedNow);
+                                if (modalDone) _output.WriteLine("V34 demo-mode modal dismissed on OWNED Runtime pid(s).");
+                            }
+
+                            Dictionary<string, string> values = V34TryReadTags(client);
+                            string desc = V34TagDesc(values);
+                            if (!string.Equals(desc, lastDesc, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V34 Runtime poll: " + desc + ".");
+                                lastDesc = desc;
+                            }
+
+                            if (values != null && values.ContainsKey(V34PumpTag)
+                                && values.ContainsKey(V34LevelTag) && values.ContainsKey(V34PressureTag))
+                            {
+                                if (firstGoodUtc == null) firstGoodUtc = DateTime.UtcNow;
+                                string lv = values[V34LevelTag];
+                                if (!string.IsNullOrWhiteSpace(lv)) distinctLevels.Add(lv.Trim());
+                                double elapsed = DateTime.UtcNow.Subtract(firstGoodUtc.Value).TotalSeconds;
+                                if (elapsed >= 18.0 && distinctLevels.Count >= 5) phase1 = true;
+                            }
+
+                            if (!phase1) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(phase1,
+                            "Runtime never served live oscillating tags for >=18s with >=5 distinct Level values within 240s. Last: "
+                            + lastDesc + ". DistinctLevels=" + distinctLevels.Count
+                            + ". Simulator requests=" + sim.RequestCount + ". Server stderr tail: " + client.StderrTail());
+                        _output.WriteLine("V34 State1 wave SERVED (distinct Level values=" + distinctLevels.Count + ").");
+
+                        // Freeze exact State 1 (Quiet Normal) + settle trend.
+                        sim.SetV34State(false, false, false, 38, 42, 50);
+                        bool frozen1 = false;
+                        DateTime deadlineF1 = DateTime.UtcNow.AddSeconds(120);
+                        string lastDescF = "(none yet)";
+                        while (DateTime.UtcNow < deadlineF1 && !frozen1)
+                        {
+                            Dictionary<string, string> values = V34TryReadTags(client);
+                            string desc = V34TagDesc(values);
+                            if (!string.Equals(desc, lastDescF, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V34 Runtime freeze1 poll: " + desc + ".");
+                                lastDescF = desc;
+                            }
+
+                            frozen1 = V34TagNear(values, V34PumpTag, 0, 0.5)
+                                && V34TagNear(values, V34AlarmTag, 0, 0.5)
+                                && V34TagNear(values, V34CmdTag, 0, 0.5)
+                                && V34TagNear(values, V34LevelTag, 38, 0.75)
+                                && V34TagNear(values, V34PressureTag, 42, 0.75)
+                                && V34TagNear(values, V34SetpointTag, 50, 0.75);
+                            if (!frozen1) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(frozen1, "Runtime never served frozen State1 (38/42/50, pump/alarm/cmd 0). Last: " + lastDescF + ".");
+                        Thread.Sleep(10000);
+                        shot1 = V34CaptureScreenshot(client, "State1");
+                        int w1, h1;
+                        V31PngDims(shot1, out w1, out h1);
+                        Assert.True(w1 > 200 && h1 > 110, "Screenshot1 dims must exceed modal size (got " + w1 + "x" + h1 + ").");
+                        V31SavePng(shot1, "v34-live-runtime-state1.png");
+
+                        int tx0 = (int)Math.Round(trendPageX * w1 / 1920.0);
+                        int ty0 = (int)Math.Round(trendPageY * h1 / 1080.0);
+                        int tx1 = (int)Math.Round((trendPageX + trendPageW) * w1 / 1920.0);
+                        int ty1 = (int)Math.Round((trendPageY + trendPageH) * h1 / 1080.0);
+                        int penLevel1 = V33CountExactColor(shot1, tx0, ty0, tx1, ty1, 0x38, 0xBD, 0xF8);
+                        int penPress1 = V33CountExactColor(shot1, tx0, ty0, tx1, ty1, 0xC0, 0x84, 0xFC);
+                        _output.WriteLine(
+                            "V34 State1 trend pixels (rect " + tx0 + ".." + tx1 + "x" + ty0 + ".." + ty1
+                            + " of " + w1 + "x" + h1 + "): pen1 #38BDF8=" + penLevel1 + " pen2 #C084FC=" + penPress1 + ".");
+                        Assert.True(penLevel1 > 20 && penPress1 > 20,
+                            "State1 must show plotted trend pens (pen1=" + penLevel1 + " pen2=" + penPress1 + ").");
+
+                        int bx0 = (int)Math.Round((V34BarX - 8) * w1 / 1920.0);
+                        int by0 = (int)Math.Round(252 * h1 / 1080.0);
+                        int bx1 = (int)Math.Round((V34BarX + 560 + 32) * w1 / 1920.0);
+                        int by1 = (int)Math.Round(280 * h1 / 1080.0);
+                        int pointerCount1 = V34NearWhiteCentroidX(shot1, bx0, by0, bx1, by1, out pointerCentroid1);
+                        double expected1 = (V34BarX + 42.0 / 100.0 * V34BarTravel + 12) * w1 / 1920.0;
+                        _output.WriteLine(
+                            "V34 State1 pointer: near-white px=" + pointerCount1 + " centroidX="
+                            + pointerCentroid1.ToString("0.0", CultureInfo.InvariantCulture)
+                            + " expected=" + expected1.ToString("0.0", CultureInfo.InvariantCulture) + " (PV=42).");
+                        Assert.True(pointerCount1 >= 30, "State1 pointer marker pixels must be >= 30 (got " + pointerCount1 + ").");
+                        Assert.True(Math.Abs(pointerCentroid1 - expected1) <= 18,
+                            "State1 pointer centroid must match PV=42 within 18px (got "
+                            + pointerCentroid1.ToString("0.0", CultureInfo.InvariantCulture) + " vs "
+                            + expected1.ToString("0.0", CultureInfo.InvariantCulture) + ").");
+
+                        int bannerRed1 = V33CountExactColor(shot1,
+                            (int)Math.Round(704 * w1 / 1920.0), (int)Math.Round(40 * h1 / 1080.0),
+                            (int)Math.Round(1224 * w1 / 1920.0), (int)Math.Round(80 * h1 / 1080.0), 0xDC, 0x26, 0x26);
+                        int tankTeal1 = V33CountExactColor(shot1,
+                            (int)Math.Round(560 * w1 / 1920.0), (int)Math.Round(192 * h1 / 1080.0),
+                            (int)Math.Round(800 * w1 / 1920.0), (int)Math.Round(480 * h1 / 1080.0), 0x0E, 0x74, 0x90);
+                        _output.WriteLine("V34 State1 banner #DC2626 px=" + bannerRed1 + " tank #0E7490 px=" + tankTeal1 + ".");
+                        Assert.True(bannerRed1 <= 300, "State1 alarm banner must be quiet (red px=" + bannerRed1 + " > 300).");
+                        Assert.True(tankTeal1 >= 3000, "State1 tank fill must be visible (teal px=" + tankTeal1 + ").");
+
+                        // State 2: Active Run + High Alarm.
+                        sim.SetV34State(true, true, true, 76, 86, 50);
+                        bool frozen2 = false;
+                        DateTime deadlineF2 = DateTime.UtcNow.AddSeconds(180);
+                        string lastDescF2 = "(none yet)";
+                        while (DateTime.UtcNow < deadlineF2 && !frozen2)
+                        {
+                            Dictionary<string, string> values = V34TryReadTags(client);
+                            string desc = V34TagDesc(values);
+                            if (!string.Equals(desc, lastDescF2, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V34 Runtime freeze2 poll: " + desc + ".");
+                                lastDescF2 = desc;
+                            }
+
+                            frozen2 = V34TagNear(values, V34PumpTag, 1, 0.5)
+                                && V34TagNear(values, V34AlarmTag, 1, 0.5)
+                                && V34TagNear(values, V34CmdTag, 1, 0.5)
+                                && V34TagNear(values, V34LevelTag, 76, 0.75)
+                                && V34TagNear(values, V34PressureTag, 86, 0.75)
+                                && V34TagNear(values, V34SetpointTag, 50, 0.75);
+                            if (!frozen2) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(frozen2, "Runtime never served frozen State2 (76/86/50, pump/alarm/cmd 1). Last: " + lastDescF2 + ".");
+                        Thread.Sleep(10000);
+                        shot2 = V34CaptureScreenshot(client, "State2");
+                        int w2, h2;
+                        V31PngDims(shot2, out w2, out h2);
+                        Assert.True(w2 > 200 && h2 > 110, "Screenshot2 dims must exceed modal size (got " + w2 + "x" + h2 + ").");
+                        V31SavePng(shot2, "v34-live-runtime-state2.png");
+
+                        int penLevel2 = V33CountExactColor(shot2, tx0, ty0, tx1, ty1, 0x38, 0xBD, 0xF8);
+                        int penPress2 = V33CountExactColor(shot2, tx0, ty0, tx1, ty1, 0xC0, 0x84, 0xFC);
+                        _output.WriteLine("V34 State2 trend pixels: pen1=" + penLevel2 + " pen2=" + penPress2 + ".");
+                        Assert.True(penLevel2 > 20 && penPress2 > 20,
+                            "State2 must show plotted trend pens (pen1=" + penLevel2 + " pen2=" + penPress2 + ").");
+
+                        int pointerCount2 = V34NearWhiteCentroidX(shot2, bx0, by0, bx1, by1, out pointerCentroid2);
+                        double expected2 = (V34BarX + 86.0 / 100.0 * V34BarTravel + 12) * w2 / 1920.0;
+                        _output.WriteLine(
+                            "V34 State2 pointer: near-white px=" + pointerCount2 + " centroidX="
+                            + pointerCentroid2.ToString("0.0", CultureInfo.InvariantCulture)
+                            + " expected=" + expected2.ToString("0.0", CultureInfo.InvariantCulture) + " (PV=86).");
+                        Assert.True(pointerCount2 >= 30, "State2 pointer marker pixels must be >= 30 (got " + pointerCount2 + ").");
+                        Assert.True(Math.Abs(pointerCentroid2 - expected2) <= 18,
+                            "State2 pointer centroid must match PV=86 within 18px.");
+                        double moved = pointerCentroid2 - pointerCentroid1;
+                        Assert.True(moved >= 80,
+                            "Pointer must move >= 80px between states (moved "
+                            + moved.ToString("0.0", CultureInfo.InvariantCulture) + ").");
+
+                        int bannerRed2 = V33CountExactColor(shot2,
+                            (int)Math.Round(704 * w2 / 1920.0), (int)Math.Round(40 * h2 / 1080.0),
+                            (int)Math.Round(1224 * w2 / 1920.0), (int)Math.Round(80 * h2 / 1080.0), 0xDC, 0x26, 0x26);
+                        int tankTeal2 = V33CountExactColor(shot2,
+                            (int)Math.Round(560 * w2 / 1920.0), (int)Math.Round(192 * h2 / 1080.0),
+                            (int)Math.Round(800 * w2 / 1920.0), (int)Math.Round(480 * h2 / 1080.0), 0x0E, 0x74, 0x90);
+                        _output.WriteLine("V34 State2 banner #DC2626 px=" + bannerRed2 + " tank #0E7490 px=" + tankTeal2 + ".");
+                        Assert.True(bannerRed2 >= 1000, "State2 alarm banner must be active red (red px=" + bannerRed2 + " < 1000).");
+                        Assert.True(tankTeal2 > tankTeal1,
+                            "State2 tank fill must grow (teal " + tankTeal2 + " <= " + tankTeal1 + ").");
+
+                        int changedPixels, totalPixels;
+                        V31PixelDiff(shot1, shot2, "V34 State1 vs State2", out changedPixels, out totalPixels);
+                        Assert.True(changedPixels > 1000,
+                            "Runtime screenshots must differ (pointer/banner/tank/trend). Changed=" + changedPixels + ".");
+                        _output.WriteLine(
+                            "V34 RUNTIME_TWO_STATE_PROVED: pointer moved " + moved.ToString("0.0", CultureInfo.InvariantCulture)
+                            + "px; banner red " + bannerRed1 + " -> " + bannerRed2
+                            + "; tank teal " + tankTeal1 + " -> " + tankTeal2
+                            + "; trend pens S1 [" + penLevel1 + "," + penPress1 + "] S2 [" + penLevel2 + "," + penPress2
+                            + "]; pixel diff=" + changedPixels + "px.");
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            JObject stopEnv = V34Call(client, "runtime_stop", Args("project_name", V34Project), "runtime_stop");
+                            _output.WriteLine("V34 runtime_stop verdict: ok=" + V31IsOk(stopEnv)
+                                + (V31IsOk(stopEnv) ? string.Empty : " verbatim=" + V31ErrText(stopEnv)) + ".");
+                        }
+                        catch (Exception ex)
+                        {
+                            _output.WriteLine("V34 runtime_stop threw (teardown backstop follows): " + ex.GetType().Name + ": " + ex.Message);
+                        }
+
+                        _fixture.TeardownRuntimeProcesses(runtimeBefore);
+                        List<int> runtimeAfter = _fixture.SnapshotRuntimePids();
+                        _output.WriteLine(
+                            "V34 runtime pids after teardown: [" + string.Join(", ", runtimeAfter.Select(p => p.ToString()).ToArray()) + "].");
+                        Assert.True(new HashSet<int>(runtimeAfter).SetEquals(runtimeBefore),
+                            "Runtime teardown must leave exactly the before-set.");
+                    }
+                }
+
+                _output.WriteLine("V34 simulator total Modbus requests served: " + sim.RequestCount + ".");
+            }
+
+            string masterHashAfter = FileSha256(realMasterPath);
+            string iniHashAfter = FileSha256(realIniPath);
+            _output.WriteLine("V34 real MASTER.DBF sha256(after)=" + masterHashAfter + " (unchanged=" + (masterHashAfter == masterHashBefore) + ").");
+            _output.WriteLine("V34 real citect.ini sha256(after)=" + iniHashAfter + " (unchanged=" + (iniHashAfter == iniHashBefore) + ").");
+            Assert.Equal(masterHashBefore, masterHashAfter);
+            Assert.Equal(iniHashBefore, iniHashAfter);
+
+            List<string> citectAfter = V32SnapshotCitectPids();
+            _output.WriteLine("V34 Citect processes after: [" + string.Join(", ", citectAfter.ToArray()) + "] (before: [" + string.Join(", ", citectBefore.ToArray()) + "]).");
+            Assert.True(new HashSet<string>(citectAfter, StringComparer.OrdinalIgnoreCase).SetEquals(citectBefore),
+                "Citect process after-set must equal the before-set.");
+
+            if (pumpSimNameBefore != null)
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    Assert.Equal(pumpSimNameBefore, pumpSim.ProcessName);
+                    Assert.Equal(pumpSimStartBefore, pumpSim.StartTime);
+                }
+
+                _output.WriteLine("V34 pump simulator pid 9904 untouched (same process name + start time).");
+            }
+
+            _output.WriteLine("V34 gate complete: 55 tools + 7 resources + 5 prompts, standard.blank pages, zero-defect LayoutDiagnostics v2, 0-error compile, live two-state Runtime pointer/trend/banner/tank proof — all proved.");
+        }
+
         private static bool V31NameContains(string name, params string[] tokens)
         {
             string lowered = (name ?? string.Empty).ToLowerInvariant();
@@ -7250,6 +8808,11 @@ namespace CitechMcp.Tests
             // Pressure = 50 + 35*cos(2*pi*t/12s) (phase-shifted twin curve).
             private bool _oscillate;
             private DateTime _oscStartUtc;
+            // Ticket #67 (V3.4 gate): frozen scripted state for the
+            // two-state Runtime proof (alarm/cmd coils + setpoint reg).
+            private bool _alarmOn;
+            private bool _cmdOn;
+            private int _setpoint;
 
             public V31ModbusSimulator(bool pumpOn, int tankLevel)
                 : this(pumpOn, tankLevel, 0)
@@ -7311,6 +8874,24 @@ namespace CitechMcp.Tests
             public void SetPumpOn(bool on)
             {
                 lock (_stateGate) _pumpOn = on;
+            }
+
+            /// <summary>Ticket #67: freeze the simulator at exact scripted
+            /// V3.4 values (oscillation off): pump coil 0, alarm coil 1,
+            /// cmd coil 2, Level reg 40001, Pressure reg 40002 (the
+            /// reactor-temp slot), Setpoint reg 40003.</summary>
+            public void SetV34State(bool pump, bool cmd, bool alarm, int level, int pressure, int setpoint)
+            {
+                lock (_stateGate)
+                {
+                    _oscillate = false;
+                    _pumpOn = pump;
+                    _cmdOn = cmd;
+                    _alarmOn = alarm;
+                    _tankLevel = level;
+                    _reactorTemp = pressure;
+                    _setpoint = setpoint;
+                }
             }
 
             private int OscillatedValue(bool sinePhase)
@@ -7442,9 +9023,20 @@ namespace CitechMcp.Tests
                             if (qty == 0 || qty > 2000) return ExceptionFrame(txn, unit, function, 0x03);
                             var packed = new byte[(qty + 7) / 8];
                             bool pump = PumpOnNow();
+                            bool alarm;
+                            bool cmd;
+                            lock (_stateGate)
+                            {
+                                alarm = _alarmOn;
+                                cmd = _cmdOn;
+                            }
+
                             for (int i = 0; i < qty; i++)
                             {
-                                bool on = start + i == 0 && pump;
+                                // #67 coils: 0=pump (legacy), 1=alarm, 2=cmd.
+                                bool on = start + i == 0 && pump
+                                    || start + i == 1 && alarm
+                                    || start + i == 2 && cmd;
                                 if (on) packed[i / 8] |= (byte)(1 << (i % 8));
                             }
 
@@ -7464,13 +9056,18 @@ namespace CitechMcp.Tests
                             if (qty == 0 || qty > 125) return ExceptionFrame(txn, unit, function, 0x03);
                             int level = TankLevelNow();
                             int reactor = ReactorTempNow();
+                            int setpoint;
+                            lock (_stateGate) setpoint = _setpoint;
                             var reply = new byte[2 + qty * 2];
                             reply[0] = function;
                             reply[1] = (byte)(qty * 2);
                             for (int i = 0; i < qty; i++)
                             {
-                                // Wire offset 0 = 40001 Tank_Level; offset 1 = 40002 Reactor_Temp (#55).
-                                int value = start + i == 0 ? level & 0xFFFF : start + i == 1 ? reactor & 0xFFFF : 0;
+                                // Wire offset 0 = 40001 Tank_Level; offset 1 = 40002 Reactor_Temp (#55);
+                                // offset 2 = 40003 Setpoint (#67 V3.4 gate frozen state).
+                                int value = start + i == 0 ? level & 0xFFFF
+                                    : start + i == 1 ? reactor & 0xFFFF
+                                    : start + i == 2 ? setpoint & 0xFFFF : 0;
                                 WriteBe16(reply, 2 + i * 2, value);
                             }
 
@@ -7484,6 +9081,8 @@ namespace CitechMcp.Tests
                             int value = ReadBe16(body, 2);
                             if (value != 0x0000 && value != 0xFF00) return ExceptionFrame(txn, unit, function, 0x03);
                             if (addr == 0) SetPump(value == 0xFF00, null);
+                            else if (addr == 1) { lock (_stateGate) _alarmOn = value == 0xFF00; }
+                            else if (addr == 2) { lock (_stateGate) _cmdOn = value == 0xFF00; }
                             var reply = new byte[5];
                             reply[0] = function;
                             Array.Copy(body, 0, reply, 1, 4);
