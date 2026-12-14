@@ -323,10 +323,10 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void ToolCountStays55()
+        public void ToolCountStays56()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(55, registry.Definitions.Count);
+            Assert.Equal(56, registry.Definitions.Count);
         }
     }
 

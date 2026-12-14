@@ -518,10 +518,10 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void ToolCountStays55AndMutateDescriptionDocumentsBatchErgonomics()
+        public void ToolCountStays56AndMutateDescriptionDocumentsBatchErgonomics()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(55, registry.Definitions.Count);
+            Assert.Equal(56, registry.Definitions.Count);
             ToolDefinition mutate = null;
             foreach (ToolDefinition definition in registry.Definitions)
             {

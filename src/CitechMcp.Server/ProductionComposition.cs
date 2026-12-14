@@ -48,6 +48,9 @@ namespace CitechMcp.Server
     /// <c>configure_computer_setup</c> (54 → 55), the automated
     /// standalone Computer Setup tool over the shared Core
     /// <c>ICitectIniStore</c> seam.
+    /// Issue #71 (V4.0, ADR-0024) adds <c>import_io_list</c> (55 → 56),
+    /// the Canonical PLC I/O Map bulk import over the standard guarded
+    /// DBF pipeline with a single multi-table Snapshot Backup.
     /// </summary>
     internal static class ProductionComposition
     {
@@ -109,6 +112,7 @@ namespace CitechMcp.Server
             registry.Register(RuntimeStartTool.CreateDefinition());
             registry.Register(RuntimeStopTool.CreateDefinition());
             registry.Register(ConfigureComputerSetupTool.CreateDefinition());
+            registry.Register(ImportIoListTool.CreateDefinition());
             return registry;
         }
 
