@@ -123,6 +123,18 @@ namespace CitechMcp.Tests
     {
         public const string OptInEnvironmentVariable = "CITECHMCP_LIVECITECT";
 
+        /// <summary>Ticket #61: the V3.3 done gate is documented with
+        /// <c>CITECHMCP_RUN_LIVE_TESTS=1</c>; accept it as an alias of the
+        /// historical <see cref="OptInEnvironmentVariable"/> opt-in (either
+        /// variable set to "1" opts the whole live suite in).</summary>
+        public const string AlternateOptInEnvironmentVariable = "CITECHMCP_RUN_LIVE_TESTS";
+
+        public static bool IsOptedIn()
+        {
+            return string.Equals(Environment.GetEnvironmentVariable(OptInEnvironmentVariable), "1", StringComparison.Ordinal)
+                || string.Equals(Environment.GetEnvironmentVariable(AlternateOptInEnvironmentVariable), "1", StringComparison.Ordinal);
+        }
+
         public static void EnsureLive()
         {
             string reason;
@@ -141,10 +153,9 @@ namespace CitechMcp.Tests
         /// </summary>
         public static bool TryGetSkipReason(out string reason)
         {
-            string optIn = Environment.GetEnvironmentVariable(OptInEnvironmentVariable);
-            if (!string.Equals(optIn, "1", StringComparison.Ordinal))
+            if (!IsOptedIn())
             {
-                reason = "LiveCitect skipped: set " + OptInEnvironmentVariable + "=1 to run the live Citect suite.";
+                reason = "LiveCitect skipped: set " + OptInEnvironmentVariable + "=1 (or " + AlternateOptInEnvironmentVariable + "=1) to run the live Citect suite.";
                 return true;
             }
 
@@ -175,10 +186,9 @@ namespace CitechMcp.Tests
         /// </summary>
         public static bool TryGetRuntimeLaneSkipReason(out string reason)
         {
-            string optIn = Environment.GetEnvironmentVariable(OptInEnvironmentVariable);
-            if (!string.Equals(optIn, "1", StringComparison.Ordinal))
+            if (!IsOptedIn())
             {
-                reason = "LiveCitect skipped: set " + OptInEnvironmentVariable + "=1 to run the live Citect suite.";
+                reason = "LiveCitect skipped: set " + OptInEnvironmentVariable + "=1 (or " + AlternateOptInEnvironmentVariable + "=1) to run the live Citect suite.";
                 return true;
             }
 
@@ -466,8 +476,7 @@ namespace CitechMcp.Tests
         [Fact]
         public void LiveGuardWithoutOptInThrowsSkipWithReason()
         {
-            if (string.Equals(
-                Environment.GetEnvironmentVariable(LiveGuard.OptInEnvironmentVariable), "1", StringComparison.Ordinal))
+            if (LiveGuard.IsOptedIn())
             {
                 return; // opt-in run: the guard's behaviour is covered by the LiveCitect tests themselves
             }
@@ -5548,6 +5557,1586 @@ namespace CitechMcp.Tests
             _output.WriteLine("V32 gate complete: stdio 55 tools + HMI guide resource, one-batch dark-theme design, inspect round-trip, 0-error compile, configure, State1/State2 CtAPI reads, two-screenshot pixel-diff — all proved.");
         }
 
+        // --------------------------------------------------------------
+        // Ticket #61: V3.3 live hardening & done gate (GuidedDemoV33).
+        // Drives the REAL CitechMcp.Server.exe over stdio JSON-RPC with
+        // ONLY a disposable temp --user-root and temp Config\citect.ini
+        // ([CTEDIT] Config=/USER=/DATA=/RUN=/Logs= redirected to temp via
+        // the DesignDemoV32 fixture lane, reused here under the
+        // GuidedDemoV33 project name), an in-process Modbus TCP simulator
+        // on an OS-ephemeral loopback port (never the user's :1504 pump
+        // simulator, never the Hyper-V excluded range), and real Citect
+        // SCADA 2018 R2. Proves: initialize capabilities + 55 tools + 6
+        // guide resources + 4 prompts; create_graphics_page
+        // (set_as_startup:true) with Studio/Runtime closed; ONE atomic
+        // guided 1920x1080 dark-theme batch (flat SquareV3 buttons,
+        // TREND.DBF pens, arc gauge 270..20/20..60/60..90, pipe+polygon,
+        // Symbol Set, tank fill_level, ###.# KPIs) spanning the true
+        // canvas; layout_diagnostics clean + >=80% coverage; uncropped
+        // preview (clipboard_full 1920x1080, cropped:false); pack +
+        // 0-error compile; configure; live Runtime with an oscillating
+        // simulator so the Trend Server plots VISIBLE pen curves
+        // (exact-colour pixel proof inside the scaled Trend rect).
+        // Real MASTER.DBF / citect.ini SHA-256 asserted byte-identical.
+        // --------------------------------------------------------------
+
+        private const string V33Project = "GuidedDemoV33";
+        private const string V33Page = "GuidedMain";
+        private const string V33Cluster = "Cluster1";
+        private const string V33Computer = "GuidedServer";
+        private const string V33Board = "GuidedBoard";
+        private const string V33PortName = "GuidedPort";
+        private const string V33IoDevice = "GuidedPLC";
+        private const string V33Equipment = "Plant.Guided01";
+        private const string V33PumpTag = "V33_PumpRun";
+        private const string V33LevelTag = "V33_Level";
+        private const string V33PressureTag = "V33_Pressure";
+        private const string V33LevelTrend = "Tr_V33_Level";
+        private const string V33PressureTrend = "Tr_V33_Pressure";
+
+        private JObject V33Call(LiveStdioClient client, string tool, Dictionary<string, object> args, string step)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool(tool, args, out image);
+            _output.WriteLine(
+                "V33 " + step + " (" + tool + "): ok=" + V31IsOk(envelope)
+                + (V31IsOk(envelope) ? string.Empty : " verbatim=" + V31ErrText(envelope))
+                + (image != null ? ", image_bytes=" + image.Length : string.Empty) + ".");
+            return envelope;
+        }
+
+        private JObject V33RequireData(JObject envelope, string step)
+        {
+            Assert.True(V31IsOk(envelope), "V33 step '" + step + "' FAILED verbatim: " + V31ErrText(envelope) + ".");
+            JObject data = envelope["data"] as JObject;
+            Assert.NotNull(data);
+            return data;
+        }
+
+        private static Dictionary<string, object> V33CardProps()
+        {
+            return Args(
+                "corner_radius", 12,
+                "fill_color", "#1E293B",
+                "gradient", Args("mode", "top_to_bottom", "color", "#0F172A"),
+                "line_width", 2,
+                "line_color", "#334155",
+                "filled", true,
+                "effect_3d", Args("style", "raised", "depth", 2));
+        }
+
+        /// <summary>Live tag values via runtime_read_tags, or null when the
+        /// call is not ok (Runtime/CtAPI not ready yet during the poll).</summary>
+        private Dictionary<string, string> V33TryReadTags(LiveStdioClient client)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool("runtime_read_tags", Args(
+                "project_name", V33Project,
+                "tag_names", new List<object> { V33PumpTag, V33LevelTag, V33PressureTag }), out image);
+            if (!V31IsOk(envelope)) return null;
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            JArray tags = V31Arr(V31Obj(envelope, "data"), "tags");
+            if (tags == null) return values;
+            foreach (JToken token in tags)
+            {
+                var entry = token as JObject;
+                if (entry == null || !V31Bool(entry, "ok")) continue;
+                string name = V31Str(entry, "name");
+                JToken valueToken = entry["value"];
+                string value = valueToken == null || valueToken.Type == JTokenType.Null
+                    ? null
+                    : valueToken.Type == JTokenType.String ? (string)valueToken : valueToken.ToString(Formatting.None);
+                if (name != null) values[name] = value;
+            }
+
+            return values;
+        }
+
+        private static string V33TagDesc(Dictionary<string, string> values)
+        {
+            if (values == null) return "(read_tags not ok yet)";
+            return V33PumpTag + "=" + (values.ContainsKey(V33PumpTag) ? values[V33PumpTag] : "(absent)")
+                + " " + V33LevelTag + "=" + (values.ContainsKey(V33LevelTag) ? values[V33LevelTag] : "(absent)")
+                + " " + V33PressureTag + "=" + (values.ContainsKey(V33PressureTag) ? values[V33PressureTag] : "(absent)");
+        }
+
+        private byte[] V33CaptureScreenshot(LiveStdioClient client, string label)
+        {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+            string lastError = "(none)";
+            while (DateTime.UtcNow < deadline)
+            {
+                byte[] image;
+                JObject shot = client.CallTool("runtime_capture_screenshot", Args(
+                    "project_name", V33Project), out image);
+                string lane = "project_name-filtered";
+                if (!V31IsOk(shot) || image == null)
+                {
+                    lastError = V31ErrText(shot);
+                    shot = client.CallTool("runtime_capture_screenshot", Args(), out image);
+                    lane = "no-filter";
+                    lastError = V31ErrText(shot);
+                }
+
+                if (V31IsOk(shot) && image != null && image.Length > 24 && image[0] == (byte)0x89)
+                {
+                    int w, h;
+                    V31PngDims(image, out w, out h);
+                    _output.WriteLine(
+                        "V33 screenshot [" + label + "] (" + lane + " lane): dims=" + w + "x" + h
+                        + ", bytes=" + image.Length + ".");
+                    if (w > 200 && h > 110) return image;
+                    lastError = "modal-sized capture " + w + "x" + h + "; retrying";
+                }
+
+                Thread.Sleep(3000);
+            }
+
+            Assert.Fail("V33 screenshot [" + label + "] never succeeded within 60s. Last verbatim: " + lastError);
+            return null;
+        }
+
+        /// <summary>Count pixels exactly matching an RGB colour inside a
+        /// rectangle of a PNG (ticket #61 Trend pen-colour proof).</summary>
+        private static int V33CountExactColor(byte[] png, int x0, int y0, int x1, int y1, int r, int g, int b)
+        {
+            int count = 0;
+            using (var ms = new MemoryStream(png))
+            using (var bmp = new Bitmap(ms))
+            {
+                int left = Math.Max(0, Math.Min(x0, bmp.Width - 1));
+                int top = Math.Max(0, Math.Min(y0, bmp.Height - 1));
+                int right = Math.Max(left + 1, Math.Min(x1, bmp.Width));
+                int bottom = Math.Max(top + 1, Math.Min(y1, bmp.Height));
+                var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    int strideAbs = Math.Abs(data.Stride);
+                    var pixels = new byte[strideAbs * bmp.Height];
+                    Marshal.Copy(data.Scan0, pixels, 0, pixels.Length);
+                    for (int y = top; y < bottom; y++)
+                    {
+                        int rowBase = data.Stride >= 0 ? y * strideAbs : (bmp.Height - 1 - y) * strideAbs;
+                        for (int x = left; x < right; x++)
+                        {
+                            int o = rowBase + x * 4; // BGRA byte order
+                            if (pixels[o] == (byte)b && pixels[o + 1] == (byte)g && pixels[o + 2] == (byte)r) count++;
+                        }
+                    }
+                }
+                finally
+                {
+                    bmp.UnlockBits(data);
+                }
+            }
+
+            return count;
+        }
+
+        /// <summary>Count pixels visibly different from the dark canvas
+        /// #0F172A inside a rectangle (ticket #61 uncropped-preview
+        /// bottom/right card presence proof).</summary>
+        private static int V33CountNonBackground(byte[] png, int x0, int y0, int x1, int y1)
+        {
+            int count = 0;
+            using (var ms = new MemoryStream(png))
+            using (var bmp = new Bitmap(ms))
+            {
+                int left = Math.Max(0, Math.Min(x0, bmp.Width - 1));
+                int top = Math.Max(0, Math.Min(y0, bmp.Height - 1));
+                int right = Math.Max(left + 1, Math.Min(x1, bmp.Width));
+                int bottom = Math.Max(top + 1, Math.Min(y1, bmp.Height));
+                var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    int strideAbs = Math.Abs(data.Stride);
+                    var pixels = new byte[strideAbs * bmp.Height];
+                    Marshal.Copy(data.Scan0, pixels, 0, pixels.Length);
+                    for (int y = top; y < bottom; y++)
+                    {
+                        int rowBase = data.Stride >= 0 ? y * strideAbs : (bmp.Height - 1 - y) * strideAbs;
+                        for (int x = left; x < right; x++)
+                        {
+                            int o = rowBase + x * 4; // BGRA; canvas #0F172A = R15 G23 B42
+                            int diff = Math.Abs(pixels[o] - 42) + Math.Abs(pixels[o + 1] - 23) + Math.Abs(pixels[o + 2] - 15);
+                            if (diff > 30) count++;
+                        }
+                    }
+                }
+                finally
+                {
+                    bmp.UnlockBits(data);
+                }
+            }
+
+            return count;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern uint GetClipboardSequenceNumber();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool CloseClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool EmptyClipboard();
+
+        /// <summary>Ticket #61 diagnostic (run 9-12 evidence): direct STA
+        /// PageThumbnailToClipboard probe mirroring the ADR-0022 spike
+        /// invocation, trying the production short form, an int form, and
+        /// the 512 thumbnail size, with EXCEPINFO description surfaced.</summary>
+        private string StaV33ThumbnailProbe(object sizeArgument, string label)
+        {
+            string result = null;
+            var thread = new Thread(delegate ()
+            {
+                object application = null;
+                try
+                {
+                    var invoker = new RawComDispatchInvoker();
+                    application = invoker.BindActiveApplication();
+                    string selected = Convert.ToString(invoker.Invoke(application, "ProjectSelected", null).ReturnValue);
+                    string pageOpenOutcome;
+                    try
+                    {
+                        invoker.Invoke(application, "PageOpen", new object[] { V33Project, V33Page });
+                        pageOpenOutcome = "PageOpen ok";
+                    }
+                    catch (ComInvocationException ex)
+                    {
+                        pageOpenOutcome = "PageOpen THREW hr=0x" + ex.HResultCode.ToString("X8") + " desc='" + (ex.Description ?? "(null)") + "'";
+                    }
+
+                    string page;
+                    try
+                    {
+                        page = Convert.ToString(invoker.Invoke(application, "PageName", null).ReturnValue);
+                    }
+                    catch (ComInvocationException ex)
+                    {
+                        page = "(threw hr=0x" + ex.HResultCode.ToString("X8") + " desc='" + (ex.Description ?? "(null)") + "')";
+                    }
+
+                    string prefix = label + ": selected='" + selected + "' " + pageOpenOutcome + " page='" + page + "'";
+                    uint clipSeqBefore = GetClipboardSequenceNumber();
+                    bool clipOpened = OpenClipboard(IntPtr.Zero);
+                    string clipState = "clipSeq=" + clipSeqBefore + " open=" + clipOpened;
+                    if (clipOpened)
+                    {
+                        bool emptied = EmptyClipboard();
+                        clipState += " empty=" + emptied;
+                        CloseClipboard();
+                    }
+
+                    prefix += " [" + clipState + "]";
+                    if (label.StartsWith("dirty", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            invoker.Invoke(application, "DrawRectangle", new object[] { (short)20, (short)20, (short)120, (short)100 });
+                            prefix += " DrawRectangle ok (page now dirty in editor)";
+                        }
+                        catch (ComInvocationException ex)
+                        {
+                            prefix += " DrawRectangle THREW hr=0x" + ex.HResultCode.ToString("X8") + " desc='" + (ex.Description ?? "(null)") + "'";
+                        }
+                    }
+                    try
+                    {
+                        ComInvocationResult invokeResult = invoker.Invoke(application, "PageThumbnailToClipboard", new object[] { sizeArgument });
+                        object rv = invokeResult.ReturnValue;
+                        result = prefix + " thumbnail OK return="
+                            + (rv == null ? "(null/VT_EMPTY)" : rv.ToString()) + " (" + (rv == null ? "null" : rv.GetType().Name) + ")";
+                    }
+                    catch (ComInvocationException ex)
+                    {
+                        result = prefix + " thumbnail THREW hr=0x" + ex.HResultCode.ToString("X8")
+                            + " desc='" + (ex.Description ?? "(null)") + "' argErr=" + (ex.ArgErr.HasValue ? ex.ArgErr.Value.ToString() : "(null)");
+                    }
+                }
+                catch (ComInvocationException ex)
+                {
+                    result = label + ": THREW member=" + ex.Member + " hr=0x" + ex.HResultCode.ToString("X8")
+                        + " desc='" + (ex.Description ?? "(null)") + "' argErr=" + (ex.ArgErr.HasValue ? ex.ArgErr.Value.ToString() : "(null)")
+                        + " message='" + ex.Message + "'";
+                }
+                catch (Exception ex)
+                {
+                    result = label + ": THREW " + ex.GetType().Name + ": " + ex.Message;
+                }
+                finally
+                {
+                    if (application != null)
+                    {
+                        try { Marshal.ReleaseComObject(application); } catch { }
+                    }
+                }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.IsBackground = true;
+            thread.Start();
+            if (!thread.Join(TimeSpan.FromSeconds(90)))
+            {
+                return label + ": TIMEOUT (STA probe did not finish within 90s)";
+            }
+
+            return result ?? (label + ": (no result)");
+        }
+
+        [LiveFact]
+        public void Live_V33_GuidedFullCanvasAndLiveTrendDoneGate()
+        {
+            LiveGuard.EnsureLive();
+
+            var hostProbe = new CitectHostEnvironment();
+            string realUserRoot = hostProbe.ResolveUserRootPath().Path;
+            string realDataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            string realMasterPath = Path.Combine(realUserRoot, "MASTER.DBF");
+            string realIniPath = Path.Combine(realDataRoot, "Config", "citect.ini");
+            string masterHashBefore = FileSha256(realMasterPath);
+            string iniHashBefore = FileSha256(realIniPath);
+            _output.WriteLine("V33 real MASTER.DBF sha256(before)=" + masterHashBefore + " (" + realMasterPath + ").");
+            _output.WriteLine("V33 real citect.ini sha256(before)=" + iniHashBefore + " (" + realIniPath + ").");
+
+            List<string> citectBefore = V32SnapshotCitectPids();
+            _output.WriteLine("V33 Citect processes before: [" + string.Join(", ", citectBefore.ToArray()) + "].");
+            int pumpSimPid = 9904;
+            string pumpSimNameBefore = null;
+            DateTime pumpSimStartBefore = DateTime.MinValue;
+            try
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    pumpSimNameBefore = pumpSim.ProcessName;
+                    pumpSimStartBefore = pumpSim.StartTime;
+                }
+
+                _output.WriteLine(
+                    "V33 pump simulator before: pid=9904 name=" + pumpSimNameBefore
+                    + " start=" + pumpSimStartBefore.ToString("o") + " (must remain untouched).");
+            }
+            catch (Exception ex)
+            {
+                _output.WriteLine("V33 pump simulator pid 9904 not present before: " + ex.GetType().Name + ": " + ex.Message);
+            }
+
+            // In-process Modbus TCP PLC simulator on an OS-ephemeral port
+            // (TcpListener port 0 => OS pick outside Hyper-V 55123-55222).
+            using (var sim = new V31ModbusSimulator(false, 50, 50))
+            {
+                _output.WriteLine("V33 Modbus simulator listening 127.0.0.1:" + sim.Port + " (ephemeral).");
+                Assert.True(sim.Port != 1504, "Ephemeral simulator port must never be the user's :1504 simulator.");
+                Assert.False(sim.Port >= 55123 && sim.Port <= 55222,
+                    "Ephemeral simulator port " + sim.Port + " falls in the Hyper-V excluded range 55123-55222 (ADR-0022 spike).");
+                _fixture = new LiveFixture(_output, RegistryVariant.DesignDemoV32, V33Project);
+                _fixture.V3StarterStyle = "situational_awareness";
+
+                using (var client = LiveStdioClient.StartIsolated(_fixture.UserRootPath))
+                {
+                    client.CallTimeoutMs = 600000;
+                    _output.WriteLine(
+                        "V33 stdio server started isolated: --user-root " + _fixture.UserRootPath
+                        + " (initialize handshake OK in StartIsolated).");
+
+                    // ---------- Protocol, guides & prompts gate ----------
+                    Assert.NotNull(client.InitializeResult);
+                    JObject capabilities = client.InitializeResult["result"] != null
+                        ? client.InitializeResult["result"]["capabilities"] as JObject : null;
+                    Assert.True(capabilities != null, "initialize must return capabilities. Frame: " + client.InitializeResult.ToString(Formatting.None));
+                    Assert.True(capabilities["tools"] != null, "initialize capabilities must advertise tools. Got: " + capabilities.ToString(Formatting.None));
+                    Assert.True(capabilities["resources"] != null, "initialize capabilities must advertise resources. Got: " + capabilities.ToString(Formatting.None));
+                    Assert.True(capabilities["prompts"] != null, "initialize capabilities must advertise prompts (ticket #58). Got: " + capabilities.ToString(Formatting.None));
+                    _output.WriteLine("V33 initialize capabilities=" + capabilities.ToString(Formatting.None) + ".");
+
+                    JArray tools = client.ListTools();
+                    _output.WriteLine("V33 tools/list count=" + tools.Count + " (expected exactly 55).");
+                    Assert.Equal(55, tools.Count);
+
+                    JArray resources = client.ListResources();
+                    var resourceUris = new List<string>();
+                    foreach (JToken token in resources)
+                    {
+                        var r = token as JObject;
+                        if (r != null && r["uri"] != null) resourceUris.Add((string)r["uri"]);
+                    }
+
+                    _output.WriteLine("V33 resources/list uris=[" + string.Join(", ", resourceUris.ToArray()) + "].");
+                    string[] guideUris =
+                    {
+                        "citech://guides/hmi-design", "citech://guides/scada-bootstrap",
+                        "citech://guides/hmi-layout-theme", "citech://guides/pid-graphics",
+                        "citech://guides/instrumentation-trends-alarms", "citech://guides/visual-qa"
+                    };
+                    foreach (string uri in guideUris)
+                    {
+                        Assert.Contains(uri, resourceUris);
+                    }
+
+                    foreach (string uri in guideUris)
+                    {
+                        string text = client.ReadResource(uri);
+                        Assert.False(string.IsNullOrWhiteSpace(text), "resources/read '" + uri + "' must be non-empty.");
+                        _output.WriteLine("V33 resources/read " + uri + ": chars=" + text.Length + ".");
+                    }
+
+                    JArray prompts = client.ListPrompts();
+                    var promptNames = new List<string>();
+                    foreach (JToken token in prompts)
+                    {
+                        var p = token as JObject;
+                        if (p != null && p["name"] != null) promptNames.Add((string)p["name"]);
+                    }
+
+                    _output.WriteLine("V33 prompts/list names=[" + string.Join(", ", promptNames.ToArray()) + "] (expected 4).");
+                    Assert.Equal(4, promptNames.Count);
+                    foreach (string expected in new[] { "bootstrap_scada_project", "design_hmi_page", "wire_pid_and_animations", "qa_graphics_page" })
+                    {
+                        Assert.Contains(expected, promptNames);
+                    }
+
+                    JObject designPrompt = client.GetPromptResult("design_hmi_page",
+                        new Dictionary<string, string> { { "project_name", V33Project }, { "page_name", V33Page }, { "theme", "dark" } });
+                    string designPromptText = (string)designPrompt["messages"][0]["content"]["text"];
+                    Assert.False(string.IsNullOrWhiteSpace(designPromptText), "prompts/get design_hmi_page must return message text.");
+                    Assert.Contains("1920x1080", designPromptText);
+                    Assert.Contains("citech://guides/hmi-layout-theme", designPromptText);
+                    _output.WriteLine("V33 prompts/get design_hmi_page: chars=" + designPromptText.Length + " (1920x1080 + layout guide present).");
+
+                    JObject qaPrompt = client.GetPromptResult("qa_graphics_page",
+                        new Dictionary<string, string> { { "project_name", V33Project }, { "page_name", V33Page } });
+                    string qaPromptText = (string)qaPrompt["messages"][0]["content"]["text"];
+                    Assert.False(string.IsNullOrWhiteSpace(qaPromptText), "prompts/get qa_graphics_page must return message text.");
+                    Assert.Contains("layout_diagnostics", qaPromptText);
+                    Assert.Contains("citech://guides/visual-qa", qaPromptText);
+                    _output.WriteLine("V33 prompts/get qa_graphics_page: chars=" + qaPromptText.Length + " (layout_diagnostics + visual-qa guide present).");
+
+                    // ---------- Starter + project + topology + PLC + tags ----------
+                    JObject stylesData = V33RequireData(V33Call(client, "list_starter_styles", Args(), "list_starter_styles"), "list_starter_styles");
+                    JArray styleRows = V31Arr(stylesData, "styles");
+                    Assert.True(styleRows != null && styleRows.Any(t =>
+                        string.Equals(V31Str(t as JObject, "style"), "situational_awareness", StringComparison.OrdinalIgnoreCase)),
+                        "situational_awareness starter style must be listed.");
+                    _output.WriteLine("V33 list_starter_styles: total_starters=" + V31Int(stylesData, "total_starters")
+                        + ", styles=[" + string.Join(", ", styleRows.Select(t => V31Str(t as JObject, "style")).ToArray()) + "].");
+
+                    JObject createData = V33RequireData(V33Call(client, "create_project", Args(
+                        "project_name", V33Project, "starter_style", "situational_awareness"), "create_project(SA)"), "create_project(SA)");
+                    _output.WriteLine(
+                        "V33 create_project: starter_name='" + V31Str(createData, "starter_name")
+                        + "', starter_style='" + V31Str(createData, "starter_style") + "', directory='"
+                        + V31Str(createData, "directory") + "'.");
+                    Assert.Equal(_fixture.ProjectDirectoryPath, V31Str(createData, "directory"));
+
+                    V33RequireData(V33Call(client, "provision_standalone_topology", Args(
+                        "project_name", V33Project, "cluster_name", V33Cluster,
+                        "computer_name", V33Computer, "dns_name", "localhost"), "provision_standalone_topology"),
+                        "provision_standalone_topology");
+                    _output.WriteLine("V33 provision_standalone_topology OK (Cluster1/" + V33Computer + ").");
+
+                    V33RequireData(V33Call(client, "provision_io_device", Args(
+                        "project_name", V33Project, "preset", "modbus_tcp",
+                        "io_device_name", V33IoDevice, "computer_name", V33Computer,
+                        "board_name", V33Board, "port_name", V33PortName,
+                        "port_overrides", Args("OPTIONS", "-I127.0.0.1 -P" + sim.Port + " -T"),
+                        "unit_overrides", Args("ADDR", "1")), "provision_io_device(modbus_tcp)"),
+                        "provision_io_device(modbus_tcp)");
+                    _output.WriteLine(
+                        "V33 provision_io_device: preset=modbus_tcp MODNET/TCPIP -> 127.0.0.1:"
+                        + sim.Port + " unit 1 (board " + V33Board + ", port " + V33PortName + ").");
+
+                    V33RequireData(V33Call(client, "bulk_upsert_equipment", Args(
+                        "project_name", V33Project,
+                        "equipment", new List<object>
+                        {
+                            Args("name", "Plant", "cluster", V33Cluster),
+                            Args("name", V33Equipment, "cluster", V33Cluster)
+                        }), "bulk_upsert_equipment"), "bulk_upsert_equipment");
+
+                    V33RequireData(V33Call(client, "bulk_upsert_variable_tags", Args(
+                        "project_name", V33Project,
+                        "tags", new List<object>
+                        {
+                            Args("name", V33PumpTag, "type", "DIGITAL", "io_device", V33IoDevice,
+                                "address", "00001", "cluster", V33Cluster, "equipment", V33Equipment,
+                                "item", "PumpRun", "comment", "V33 gate pump run coil 00001"),
+                            Args("name", V33LevelTag, "type", "INT", "io_device", V33IoDevice,
+                                "address", "40001", "cluster", V33Cluster, "equipment", V33Equipment,
+                                "item", "Level", "comment", "V33 gate level register 40001"),
+                            Args("name", V33PressureTag, "type", "INT", "io_device", V33IoDevice,
+                                "address", "40002", "cluster", V33Cluster, "equipment", V33Equipment,
+                                "item", "Pressure", "comment", "V33 gate pressure register 40002")
+                        }), "bulk_upsert_variable_tags"), "bulk_upsert_variable_tags");
+                    _output.WriteLine("V33 tags: V33_PumpRun DIGITAL 00001, V33_Level INT 40001, V33_Pressure INT 40002 on " + V33IoDevice + " OK.");
+
+                    V33RequireData(V33Call(client, "bulk_upsert_trends", Args(
+                        "project_name", V33Project,
+                        "trends", new List<object>
+                        {
+                            Args("name", V33LevelTrend, "expr", V33LevelTag, "trig", "",
+                                "sample_period", "00:00:01", "period", "24:00:00",
+                                "format", "###.#", "eng_units", "%", "filename", "[data]:v33level",
+                                "type", "TRN_PERIODIC", "cluster", V33Cluster,
+                                "equipment", V33Equipment, "item", "Level",
+                                "comment", "V33 gate level trend tag", "eng_zero", 0, "eng_full", 100, "deadband", "0.1"),
+                            Args("name", V33PressureTrend, "expr", V33PressureTag, "trig", "",
+                                "sample_period", "00:00:01", "period", "24:00:00",
+                                "format", "###.#", "eng_units", "bar", "filename", "[data]:v33pressure",
+                                "type", "TRN_PERIODIC", "cluster", V33Cluster,
+                                "equipment", V33Equipment, "item", "Pressure",
+                                "comment", "V33 gate pressure trend tag", "eng_zero", 0, "eng_full", 100, "deadband", "0.1")
+                        }), "bulk_upsert_trends"), "bulk_upsert_trends");
+                    _output.WriteLine("V33 trend tags: Tr_V33_Level (EXPR=V33_Level, SAMPLEPER 1s), Tr_V33_Pressure (EXPR=V33_Pressure, SAMPLEPER 1s) OK.");
+
+                    // Cicode toggle functions called by the flat buttons.
+                    string cicode =
+                        "INT FUNCTION V33PumpSet()\r\n" +
+                        "\t" + V33PumpTag + " = 1;\r\n" +
+                        "\tRETURN " + V33PumpTag + ";\r\n" +
+                        "END\r\n" +
+                        "\r\n" +
+                        "INT FUNCTION V33PumpStop()\r\n" +
+                        "\t" + V33PumpTag + " = 0;\r\n" +
+                        "\tRETURN " + V33PumpTag + ";\r\n" +
+                        "END\r\n";
+                    JObject ciData = V33RequireData(V33Call(client, "write_cicode_file", Args(
+                        "project_name", V33Project, "filename", "GuidedPump.ci", "content", cicode), "write_cicode_file(GuidedPump.ci)"),
+                        "write_cicode_file(GuidedPump.ci)");
+                    _output.WriteLine(
+                        "V33 write_cicode_file: file='" + V31Str(ciData, "filename")
+                        + "', bytes_written=" + V31Int(ciData, "bytes_written") + " (V33PumpSet/V33PumpStop).");
+
+                    // ---------- Library discovery (template + pump pair) ----------
+                    JObject templateData = V33RequireData(V33Call(client, "search_graphics_library", Args(
+                        "project_name", V33Project, "kind", "template", "limit", 50), "search(kind=template)"), "search(kind=template)");
+                    JArray templateEntries = V31Arr(templateData, "entries");
+                    Assert.True(templateEntries != null && templateEntries.Count > 0, "Template search must return real Templates.");
+                    JObject chosenTemplate = null;
+                    foreach (JToken token in templateEntries)
+                    {
+                        var e = token as JObject;
+                        if (e != null
+                            && string.Equals(V31Str(e, "name"), "blank@-HD1080", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(e, "library"), "situational_awareness", StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosenTemplate = e;
+                            break;
+                        }
+                    }
+
+                    if (chosenTemplate == null)
+                    {
+                        foreach (JToken token in templateEntries)
+                        {
+                            var e = token as JObject;
+                            if (e != null && (V31Str(e, "name") ?? string.Empty).StartsWith("blank@", StringComparison.OrdinalIgnoreCase))
+                            {
+                                chosenTemplate = e;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (chosenTemplate == null) chosenTemplate = templateEntries[0] as JObject;
+                    string templateRef = V31Str(chosenTemplate, "library") + "." + V31Str(chosenTemplate, "name");
+                    _output.WriteLine(
+                        "V33 chosen template: '" + templateRef + "' (total_count=" + V31Int(templateData, "total_count")
+                        + ", source_project='" + V31Str(chosenTemplate, "source_project") + "').");
+                    Assert.Equal("situational_awareness.blank@-HD1080", templateRef);
+
+                    JObject pumpSearchData = V33RequireData(V33Call(client, "search_graphics_library", Args(
+                        "project_name", V33Project, "query", "pump", "kind", "symbol", "limit", 500),
+                        "search(query=pump,symbol)"), "search(query=pump)");
+                    JArray pumpEntries = V31Arr(pumpSearchData, "entries");
+                    _output.WriteLine(
+                        "V33 search(pump): total_count=" + V31Int(pumpSearchData, "total_count")
+                        + ", entries=" + (pumpEntries == null ? 0 : pumpEntries.Count) + ".");
+                    string greyLibrary = null;
+                    string greenLibrary = null;
+                    if (pumpEntries != null)
+                    {
+                        foreach (JToken token in pumpEntries)
+                        {
+                            var e = token as JObject;
+                            if (e == null) continue;
+                            if (string.Equals(V31Str(e, "name"), "left_grey", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(V31Str(e, "library"), "pumps_base_large", StringComparison.OrdinalIgnoreCase))
+                            {
+                                greyLibrary = V31Str(e, "library");
+                            }
+
+                            if (string.Equals(V31Str(e, "name"), "left_green", StringComparison.OrdinalIgnoreCase)
+                                && string.Equals(V31Str(e, "library"), "pumps_base_large", StringComparison.OrdinalIgnoreCase))
+                            {
+                                greenLibrary = V31Str(e, "library");
+                            }
+                        }
+                    }
+
+                    Assert.True(greyLibrary != null && greenLibrary != null,
+                        "Mandated Symbol Set pair left_grey@pumps_base_large / left_green@pumps_base_large must exist (grey="
+                        + (greyLibrary != null) + ", green=" + (greenLibrary != null) + ").");
+                    _output.WriteLine("V33 Symbol Set pair verified in catalog: 'left_grey@" + greyLibrary + "' (off) vs 'left_green@" + greenLibrary + "' (on).");
+
+                    // ---------- Studio-first session, then Studio CLOSED ----------
+                    // create_graphics_page(set_as_startup:true) enforces Studio
+                    // Lockout BEFORE any Builder contact (ticket #59), so the
+                    // page create below must run with CitectIDE closed while a
+                    // temp-ini Builder (launched by the fixture, never a
+                    // bridge-spawned real-ini instance) stays bound.
+                    bool accepted = _fixture.AttemptStudioVariant();
+                    _output.WriteLine("V33 session attempt: accepted=" + accepted + " verified=" + _fixture.LastAttemptVerified + ".");
+                    Assert.True(accepted && _fixture.LastAttemptVerified,
+                        "Studio-first session did not verify ProjectSelected == '" + V33Project + "'. Outcome: " + _fixture.VariantOutcomeSummary);
+                    Assert.True(_fixture.LaunchPairedBuilderAndPoll(),
+                        "Paired Builder launch did not verify ProjectSelected == '" + V33Project + "'. Paired: " + _fixture.PairedDiagnostic);
+
+                    // Live evidence (runs 1-6): graceful Studio close,
+                    // force-killing Studio, killing/closing the Builder's
+                    // CitectIDE companion, and both standalone launch forms
+                    // all couple CtDraw32 to a CitectIDE companion through
+                    // the shared kernel — a bound Builder with zero
+                    // CitectIDE processes does not exist on this install.
+                    // Lane: fully close the Studio-first session, relaunch
+                    // Builder standalone (no /e) on the temp ini, and rely on
+                    // the ticket #61 companion-aware production lockout
+                    // (independent-Studio probe; companion parented by
+                    // CtDraw32 does not block set_as_startup).
+                    _fixture.CloseLaunchedSessionForPack();
+                    Assert.True(_fixture.LaunchStandaloneBuilderOnlyAndPoll(),
+                        "Standalone temp-ini Builder launch did not verify ProjectSelected == '" + V33Project + "'. Diagnostic: " + _fixture.PairedDiagnostic);
+                    int studioCompanionCount = Process.GetProcessesByName("CitectIDE").Length;
+                    int builderAfterClose = Process.GetProcessesByName("CtDraw32").Length;
+                    int runtimeBeforeCreate = Process.GetProcessesByName("Citect32").Length;
+                    _output.WriteLine(
+                        "V33 standalone Builder lane: CitectIDE(companion)=" + studioCompanionCount
+                        + " CtDraw32=" + builderAfterClose + " Citect32=" + runtimeBeforeCreate
+                        + " (no independent Studio session; temp-ini Builder bound standalone).");
+                    Assert.True(builderAfterClose >= 1,
+                        "Temp-ini Graphics Builder must be running standalone (bridge binds to it; a bridge-spawned builder would use the real ini and is forbidden).");
+                    Assert.Equal(0, runtimeBeforeCreate);
+
+                    // ---------- create_graphics_page(set_as_startup:true) ----------
+                    JObject createPageEnv = V33Call(client, "create_graphics_page", Args(
+                        "project_name", V33Project, "page_name", V33Page, "template_name", templateRef,
+                        "set_as_startup", true), "create_graphics_page(set_as_startup:true)");
+                    JObject createPageData = V33RequireData(createPageEnv, "create_graphics_page(" + V33Page + ", set_as_startup)");
+                    JArray startupWritten = V31Arr(createPageData, "startup_parameters_written");
+                    Assert.True(startupWritten != null && startupWritten.Count == 2,
+                        "startup_parameters_written must carry BOTH keys. Data: " + createPageData.ToString(Formatting.None));
+                    bool wrotePageStartup = startupWritten.Any(t =>
+                    {
+                        var w = t as JObject;
+                        return w != null
+                            && string.Equals(V31Str(w, "section"), "Page", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(w, "name"), "Startup", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(w, "value"), V33Page, StringComparison.OrdinalIgnoreCase);
+                    });
+                    bool wroteMmStartup = startupWritten.Any(t =>
+                    {
+                        var w = t as JObject;
+                        return w != null
+                            && string.Equals(V31Str(w, "section"), "MultiMonitors", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(w, "name"), "StartupPageScreen1", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(w, "value"), V33Page, StringComparison.OrdinalIgnoreCase);
+                    });
+                    Assert.True(wrotePageStartup, "(Page,Startup)=" + V33Page + " must be in startup_parameters_written. Got: " + startupWritten.ToString(Formatting.None));
+                    Assert.True(wroteMmStartup, "(MultiMonitors,StartupPageScreen1)=" + V33Page + " must be in startup_parameters_written (SA project). Got: " + startupWritten.ToString(Formatting.None));
+                    JArray createBackups = V31Arr(createPageData, "backups");
+                    Assert.True(createBackups != null && createBackups.Any(b =>
+                        (b.ToString(Formatting.None) ?? string.Empty).IndexOf("param", StringComparison.OrdinalIgnoreCase) >= 0),
+                        "param.dbf Snapshot Backup must be listed in backups. Data: " + createPageData.ToString(Formatting.None));
+                    _output.WriteLine(
+                        "V33 create_graphics_page(set_as_startup:true): written=" + startupWritten.ToString(Formatting.None)
+                        + " param_backup_present=true operation_id='" + V31Str(createPageData, "operation_id") + "'.");
+
+                    foreach (string[] keyPair in new[]
+                    {
+                        new[] { "Page", "Startup" },
+                        new[] { "MultiMonitors", "StartupPageScreen1" }
+                    })
+                    {
+                        JObject listData = V33RequireData(V33Call(client, "list_parameters", Args(
+                            "project_name", V33Project, "section", keyPair[0], "name", keyPair[1],
+                            "include_inherited", false), "list_parameters(" + keyPair[0] + "/" + keyPair[1] + ")"),
+                            "list_parameters(" + keyPair[0] + "/" + keyPair[1] + ")");
+                        JArray rows = V31Arr(listData, "parameters");
+                        Assert.True(rows != null && rows.Count == 1,
+                            "list_parameters (" + keyPair[0] + "," + keyPair[1] + ") must return exactly the own row. Got: "
+                            + (rows == null ? "(null)" : rows.ToString(Formatting.None)));
+                        Assert.Equal(V33Page, V31Str(rows[0] as JObject, "value"));
+                        _output.WriteLine("V33 list_parameters (" + keyPair[0] + "," + keyPair[1] + "): value='" + V33Page + "' (own row).");
+                    }
+
+                    // ---------- Fresh-template layout geometry ----------
+                    JObject insp0 = V33RequireData(V33Call(client, "inspect_graphics_page", Args(
+                        "project_name", V33Project, "page_name", V33Page), "inspect_graphics_page(template)"),
+                        "inspect_graphics_page(template)");
+                    JObject appearance0 = V31Obj(insp0, "page_appearance");
+                    string templateBefore = appearance0 == null ? null : V31Str(appearance0, "template");
+                    _output.WriteLine(
+                        "V33 fresh-template page_appearance: "
+                        + (appearance0 == null ? "(absent)" : appearance0.ToString(Formatting.None))
+                        + " (template_before='" + (templateBefore ?? "(absent)") + "').");
+                    Assert.True(appearance0 != null && V31Int(appearance0, "width") == 1920 && V31Int(appearance0, "height") == 1080,
+                        "situational_awareness.blank@-HD1080 must be a true 1920x1080 page. Appearance: "
+                        + (appearance0 == null ? "(absent)" : appearance0.ToString(Formatting.None)));
+                    JArray templateObjects = V31Arr(insp0, "objects");
+                    double topBandBottom = 150;
+                    double bottomLimitD = 1060;
+                    if (templateObjects != null)
+                    {
+                        foreach (JToken token in templateObjects)
+                        {
+                            var o = token as JObject;
+                            if (o == null) continue;
+                            double oy = V31Num(o, "y");
+                            double oh = V31Num(o, "height");
+                            if (oy < 250 && oy + oh > topBandBottom) topBandBottom = oy + oh;
+                            if (oy >= 900 && oy < bottomLimitD) bottomLimitD = oy;
+                        }
+                    }
+
+                    int contentTop = (int)Math.Min(320, Math.Max(170, topBandBottom + 20));
+                    int bottomLimit = (int)bottomLimitD;
+                    int titleY = contentTop;
+                    int cardY = contentTop + 64;
+                    int available = bottomLimit - 8 - cardY;
+                    int trendCardH = Math.Max(180, (int)(available * 0.38));
+                    int topCardH = available - trendCardH - 16;
+                    int trendCardY = cardY + topCardH + 16;
+                    Assert.True(topCardH >= 300 && trendCardH >= 180,
+                        "V33 layout overflow: contentTop=" + contentTop + " bottomLimit=" + bottomLimit
+                        + " cardY=" + cardY + " topCardH=" + topCardH + " trendCardH=" + trendCardH + ".");
+                    int gaugeSize = topCardH - 190;
+                    if (gaugeSize > 220) gaugeSize = 220;
+                    if (gaugeSize < 120) gaugeSize = 120;
+                    int gaugeX = 740;
+                    int gaugeY = cardY + 64;
+                    int gaugeNumY = gaugeY + gaugeSize + 10;
+                    // Run 7 evidence: nominal 4px text gaps read back as
+                    // overlaps (builder geometry shifts boxes by ~13px), so
+                    // every Text/number_display pair below keeps >=20px gaps.
+                    int gaugeUnitY = gaugeNumY + 72;
+                    int tankH = Math.Min(240, topCardH - 160);
+                    if (tankH < 140) tankH = 140;
+                    int tankX = 430;
+                    int tankY = cardY + 128;
+                    int tankMidY = tankY + tankH / 2;
+                    int pumpMidY = cardY + 114;
+                    int trendObjX = 1272;
+                    int trendObjY = trendCardY + 54;
+                    int trendObjH = trendCardH - 68;
+                    _output.WriteLine(
+                        "V33 layout: content_top=" + contentTop + " bottom_limit=" + bottomLimit
+                        + " titleY=" + titleY + " cardY=" + cardY + " topCardH=" + topCardH
+                        + " trendCardY=" + trendCardY + " trendCardH=" + trendCardH
+                        + " gauge=" + gaugeSize + "x" + gaugeSize + " tankH=" + tankH
+                        + " trendObj=(x=" + trendObjX + ",y=" + trendObjY + ",w=600,h=" + trendObjH + ").");
+
+                    // ---------- ONE atomic guided batch ----------
+                    var ops = new List<object>
+                    {
+                        Op("kind", "set_page_properties",
+                            "background_color", "#0F172A",
+                            "title", "V3.3 Guided Full-Canvas SCADA",
+                            "description", "V3.3 Live Hardening Done Gate"),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "process_card",
+                            "x", 24, "y", cardY, "width", 640, "height", topCardH,
+                            "properties", V33CardProps()),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "telemetry_card",
+                            "x", 680, "y", cardY, "width", 1216, "height", topCardH,
+                            "properties", V33CardProps()),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "trend_card",
+                            "x", 24, "y", trendCardY, "width", 1872, "height", trendCardH,
+                            "properties", V33CardProps()),
+                        Op("kind", "arrange_objects", "an", "$process_card", "z_order", "back"),
+                        Op("kind", "arrange_objects", "an", "$telemetry_card", "z_order", "back"),
+                        Op("kind", "arrange_objects", "an", "$trend_card", "z_order", "back"),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "page_title",
+                            "x", 24, "y", titleY, "width", 1200, "height", 48,
+                            "text", "V3.3 Guided Full-Canvas SCADA",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 22,
+                                "text_style", new List<object> { "bold" },
+                                "text_color", "#38BDF8")),
+                        // Process card: header, pump Symbol Set, pipe + arrow, tank.
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "pump_header",
+                            "x", 48, "y", cardY + 14, "width", 420, "height", 28,
+                            "text", "Pump P-101",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 13,
+                                "text_style", new List<object> { "bold" },
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_pipe", "ref", "process_pipe",
+                            "points", V32Points(190, pumpMidY, 300, pumpMidY, 300, tankMidY, tankX, tankMidY),
+                            "properties", Args(
+                                "line_width", 6,
+                                "fill_color", "#06B6D4",
+                                "effect_3d", Args("style", "raised", "depth", 2))),
+                        Op("kind", "place_polygon", "ref", "flow_arrow", "closed", true,
+                            "points", V32Points(366, tankMidY - 20, 420, tankMidY, 366, tankMidY + 20),
+                            "properties", Args("fill_color", "#38BDF8")),
+                        Op("kind", "place_symbol_set", "ref", "pump_set",
+                            "x", 90, "y", cardY + 66,
+                            "mode", "on_off",
+                            "expressions", new List<object> { V33PumpTag },
+                            "symbols", new List<object>
+                            {
+                                Args("state_index", 0, "library_name", greyLibrary, "symbol_name", "left_grey"),
+                                Args("state_index", 1, "library_name", greenLibrary, "symbol_name", "left_green")
+                            },
+                            "properties", Args("scale_x", 1.5, "scale_y", 1.5)),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "pump_label",
+                            "x", 48, "y", cardY + 178, "width", 280, "height", 24,
+                            "text", "Pump P-101",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "tank_label",
+                            "x", 400, "y", cardY + 96, "width", 220, "height", 24,
+                            "text", "Tank 101",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_align", "center",
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "tank_vessel",
+                            "x", tankX, "y", tankY, "width", 150, "height", tankH,
+                            "properties", Args(
+                                "fill_color", "#06B6D4",
+                                "fill_level", Args(
+                                    "expression", V33LevelTag, "range_enabled", true,
+                                    "range_min", 0.0, "range_max", 100.0,
+                                    "offset_min", 0, "offset_max", 100,
+                                    "direction", "up", "background_color", "#0F172A"))),
+                        Op("kind", "place_primitive", "primitive_type", "number_display", "ref", "kpi_level",
+                            "x", 48, "y", cardY + topCardH - 104, "width", 280, "height", 52,
+                            "properties", Args(
+                                "display_value", V33LevelTag,
+                                "display_format", "###.#",
+                                "font", "Segoe UI", "font_size", 20,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "kpi_level_label",
+                            "x", 48, "y", cardY + topCardH - 36, "width", 280, "height", 24,
+                            "text", "Level %",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_align", "center",
+                                "text_color", "#94A3B8")),
+                        // Telemetry card: header, segmented arc gauge, KPIs,
+                        // state text, flat dark buttons, legend.
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "tele_header",
+                            "x", 704, "y", cardY + 14, "width", 500, "height", 28,
+                            "text", "Live Telemetry",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 13,
+                                "text_style", new List<object> { "bold" },
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "ellipse", "ref", "gauge_green",
+                            "x", gaugeX, "y", gaugeY, "width", gaugeSize, "height", gaugeSize,
+                            "properties", Args("ellipse_style", "arc", "start_angle", 270, "end_angle", 20,
+                                "line_width", 10, "line_color", "#22C55E", "filled", false)),
+                        Op("kind", "place_primitive", "primitive_type", "ellipse", "ref", "gauge_amber",
+                            "x", gaugeX, "y", gaugeY, "width", gaugeSize, "height", gaugeSize,
+                            "properties", Args("ellipse_style", "arc", "start_angle", 20, "end_angle", 60,
+                                "line_width", 10, "line_color", "#F59E0B", "filled", false)),
+                        Op("kind", "place_primitive", "primitive_type", "ellipse", "ref", "gauge_red",
+                            "x", gaugeX, "y", gaugeY, "width", gaugeSize, "height", gaugeSize,
+                            "properties", Args("ellipse_style", "arc", "start_angle", 60, "end_angle", 90,
+                                "line_width", 10, "line_color", "#EF4444", "filled", false)),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "gauge_label",
+                            "x", gaugeX, "y", gaugeY + 20, "width", gaugeSize, "height", 22,
+                            "text", "LEVEL",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "number_display", "ref", "gauge_num",
+                            "x", gaugeX, "y", gaugeNumY, "width", gaugeSize, "height", 52,
+                            "properties", Args(
+                                "display_value", V33LevelTag,
+                                "display_format", "###.#",
+                                "font", "Segoe UI", "font_size", 24,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "gauge_unit",
+                            "x", gaugeX, "y", gaugeUnitY, "width", gaugeSize, "height", 24,
+                            "text", "% level",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_align", "center",
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "pressure_label",
+                            "x", 1020, "y", cardY + 56, "width", 320, "height", 24,
+                            "text", "Pressure",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_align", "center",
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "number_display", "ref", "kpi_pressure",
+                            "x", 1020, "y", cardY + 104, "width", 320, "height", 56,
+                            "properties", Args(
+                                "display_value", V33PressureTag,
+                                "display_format", "###.#",
+                                "font", "Segoe UI", "font_size", 20,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "state_text",
+                            "x", 1020, "y", cardY + 180, "width", 320, "height", 40,
+                            "text", "STOPPED",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 16,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC",
+                                "display_states", Args(
+                                    "mode", "on_off",
+                                    "expressions", new List<object> { V33PumpTag },
+                                    "states", new List<object>
+                                    {
+                                        Args("index", 0, "text", "STOPPED"),
+                                        Args("index", 1, "text", "RUNNING")
+                                    }))),
+                        // Flat dark-theme buttons (guide recipe): SquareV3
+                        // #334155 fill / #475569 border / corner_radius 6 +
+                        // touch Cicode call + centered #F8FAFC bold Text at
+                        // AttributeX (label x = button centre 1180).
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "btn_on",
+                            "x", 1020, "y", cardY + 240, "width", 320, "height", 56,
+                            "properties", Args(
+                                "fill_color", "#334155", "line_color", "#475569",
+                                "corner_radius", 6, "line_width", 1, "filled", true,
+                                "touch", Args("down", Args("expression", "V33PumpSet()", "log_message", "V33 pump set")))),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "btn_on_label",
+                            "x", 1180, "y", cardY + 254, "width", 200, "height", 28,
+                            "text", "PUMP ON",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 14,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC")),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "btn_off",
+                            "x", 1020, "y", cardY + 310, "width", 320, "height", 56,
+                            "properties", Args(
+                                "fill_color", "#334155", "line_color", "#475569",
+                                "corner_radius", 6, "line_width", 1, "filled", true,
+                                "touch", Args("down", Args("expression", "V33PumpStop()", "log_message", "V33 pump stop")))),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "btn_off_label",
+                            "x", 1180, "y", cardY + 324, "width", 200, "height", 28,
+                            "text", "PUMP OFF",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 14,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC")),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "legend_level_rect",
+                            "x", 1400, "y", cardY + 64, "width", 36, "height", 24,
+                            "properties", Args("fill_color", "#06B6D4", "line_width", 1)),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "legend_level_label",
+                            "x", 1448, "y", cardY + 64, "width", 220, "height", 24,
+                            "text", "Level",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "rectangle", "ref", "legend_pressure_rect",
+                            "x", 1400, "y", cardY + 104, "width", 36, "height", 24,
+                            "properties", Args("fill_color", "#F59E0B", "line_width", 1)),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "legend_pressure_label",
+                            "x", 1448, "y", cardY + 104, "width", 220, "height", 24,
+                            "text", "Pressure",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_color", "#94A3B8")),
+                        // Trend card: KPIs left, live Trend Object right
+                        // (samples*pps = 60*10 = 600px, right edge anchored).
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "trend_header",
+                            "x", 48, "y", trendCardY + 14, "width", 760, "height", 28,
+                            "text", "Live Trends",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 13,
+                                "text_style", new List<object> { "bold" },
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "number_display", "ref", "trend_kpi_level",
+                            "x", 48, "y", trendCardY + 68, "width", 300, "height", 52,
+                            "properties", Args(
+                                "display_value", V33LevelTag,
+                                "display_format", "###.#",
+                                "font", "Segoe UI", "font_size", 20,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "trend_kpi_level_label",
+                            "x", 48, "y", trendCardY + 140, "width", 300, "height", 24,
+                            "text", "Level %",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_align", "center",
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "number_display", "ref", "trend_kpi_pressure",
+                            "x", 384, "y", trendCardY + 68, "width", 300, "height", 52,
+                            "properties", Args(
+                                "display_value", V33PressureTag,
+                                "display_format", "###.#",
+                                "font", "Segoe UI", "font_size", 20,
+                                "text_style", new List<object> { "bold" },
+                                "text_align", "center",
+                                "text_color", "#F8FAFC")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "trend_kpi_pressure_label",
+                            "x", 384, "y", trendCardY + 140, "width", 300, "height", 24,
+                            "text", "Pressure bar",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_align", "center",
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_primitive", "primitive_type", "text", "ref", "trend_note",
+                            "x", 48, "y", trendCardY + 184, "width", 900, "height", 24,
+                            "text", "Pens Tr_V33_Level / Tr_V33_Pressure",
+                            "properties", Args(
+                                "font", "Segoe UI", "font_size", 11,
+                                "text_color", "#94A3B8")),
+                        Op("kind", "place_trend", "ref", "live_trend",
+                            "x", trendObjX, "y", trendObjY, "width", 600, "height", trendObjH,
+                            "samples", 60, "pixels_per_sample", 10,
+                            "pens", new List<object>
+                            {
+                                Args("expression", V33LevelTrend, "color", "#06B6D4"),
+                                Args("expression", V33PressureTrend, "color", "#F59E0B")
+                            })
+                    };
+                    _output.WriteLine("V33 guided batch: " + ops.Count + " ops (set_page_properties + 3 full-canvas cards + arrange + title + process P&ID + telemetry gauge/KPIs/flat buttons/legend + trend card KPIs + place_trend 60x10 TREND.DBF pens).");
+                    JObject designEnv = V33Call(client, "mutate_graphics_page", Args(
+                        "project_name", V33Project, "page_name", V33Page, "operations", ops),
+                        "mutate_graphics_page(guided batch)");
+                    JObject designData = V33RequireData(designEnv, "mutate_graphics_page(guided batch)");
+                    string designEnvText = designEnv.ToString(Formatting.None);
+                    Assert.True(designEnvText.IndexOf("Trend pen", StringComparison.Ordinal) < 0
+                        && designEnvText.IndexOf("trend.pens", StringComparison.Ordinal) < 0,
+                        "Guided batch must carry ZERO trend pen warnings (pens are TREND.DBF names). Envelope: "
+                        + (designEnvText.Length > 2000 ? designEnvText.Substring(0, 2000) : designEnvText));
+                    _output.WriteLine("V33 guided batch trend-pen warnings: ZERO (asserted absent from envelope).");
+                    JArray applied = V31Arr(designData, "applied");
+                    Assert.True(applied != null && applied.Count == ops.Count,
+                        "Guided batch must report " + ops.Count + " applied rows (got " + (applied == null ? 0 : applied.Count) + ").");
+                    JObject refs = designData["refs"] as JObject;
+                    Assert.True(refs != null, "mutate response must carry a 'refs' map. Data: " + designData.ToString(Formatting.None));
+                    var refAns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string refName in new[]
+                    {
+                        "process_card", "telemetry_card", "trend_card", "page_title", "pump_header",
+                        "process_pipe", "flow_arrow", "pump_set", "tank_vessel", "kpi_level",
+                        "tele_header", "gauge_green", "gauge_amber", "gauge_red", "gauge_num",
+                        "kpi_pressure", "state_text", "btn_on", "btn_on_label", "btn_off", "btn_off_label",
+                        "live_trend"
+                    })
+                    {
+                        JToken refToken = refs[refName];
+                        int refAn = refToken != null ? Convert.ToInt32(refToken, CultureInfo.InvariantCulture) : -1;
+                        refAns[refName] = refAn;
+                        Assert.True(refAn > 0, "refs map must resolve '$" + refName + "' (got " + (refToken == null ? "(absent)" : refToken.ToString(Formatting.None)) + "). Refs: " + refs.ToString(Formatting.None) + ".");
+                    }
+
+                    _output.WriteLine("V33 guided batch refs: [" + string.Join(", ", refAns.Select(kv => kv.Key + "=" + kv.Value).ToArray()) + "].");
+                    _output.WriteLine("V33 guided batch applied=" + applied.Count + " ops OK (single atomic batch).");
+
+                    // ---------- Variable-Tag pen warning scratch proof ----------
+                    var tempWarnOps = new List<object>
+                    {
+                        Op("kind", "place_trend", "ref", "temp_varpen_trend",
+                            "x", 48, "y", trendCardY + trendCardH - 64, "width", 200, "height", 50,
+                            "samples", 20, "pixels_per_sample", 10,
+                            "pens", new List<object> { Args("expression", V33LevelTag, "color", "#06B6D4") })
+                    };
+                    JObject warnEnv = V33Call(client, "mutate_graphics_page", Args(
+                        "project_name", V33Project, "page_name", V33Page, "operations", tempWarnOps),
+                        "mutate_graphics_page(temp Variable-Tag pen)");
+                    JObject warnData = V33RequireData(warnEnv, "mutate_graphics_page(temp Variable-Tag pen)");
+                    string warnText = warnEnv.ToString(Formatting.None);
+                    Assert.True(warnText.IndexOf("did you mean Trend Tag 'Tr_V33_Level'", StringComparison.Ordinal) >= 0,
+                        "Variable-Tag pen must warn with the EXPR-matched suggestion \"did you mean Trend Tag 'Tr_V33_Level'\". Envelope: "
+                        + (warnText.Length > 2000 ? warnText.Substring(0, 2000) : warnText));
+                    _output.WriteLine("V33 variable-tag pen warning PROVED: \"did you mean Trend Tag 'Tr_V33_Level'\" present in mutate envelope.");
+                    JObject warnRefs = warnData["refs"] as JObject;
+                    Assert.True(warnRefs != null && warnRefs["temp_varpen_trend"] != null,
+                        "Temp trend refs missing. Data: " + warnData.ToString(Formatting.None));
+                    int tempTrendAn = Convert.ToInt32(warnRefs["temp_varpen_trend"], CultureInfo.InvariantCulture);
+                    var deleteOps = new List<object>
+                    {
+                        Op("kind", "delete_objects", "ans", new List<object> { tempTrendAn })
+                    };
+                    V33RequireData(V33Call(client, "mutate_graphics_page", Args(
+                        "project_name", V33Project, "page_name", V33Page, "operations", deleteOps),
+                        "mutate_graphics_page(delete temp trend)"), "mutate_graphics_page(delete temp trend)");
+                    _output.WriteLine("V33 temp Variable-Tag trend AN=" + tempTrendAn + " deleted (warning scratch check leaves no page residue).");
+
+                    // ---------- inspect + layout_diagnostics ----------
+                    JObject inspData = V33RequireData(V33Call(client, "inspect_graphics_page", Args(
+                        "project_name", V33Project, "page_name", V33Page), "inspect_graphics_page(guided)"),
+                        "inspect_graphics_page(guided)");
+                    JArray pageObjects = V31Arr(inspData, "objects");
+                    Assert.True(pageObjects != null && pageObjects.Count > 0, "Guided inspect must return objects.");
+                    JObject appearance = V31Obj(inspData, "page_appearance");
+                    Assert.True(appearance != null, "inspect must return page_appearance. Keys: " + string.Join(",", inspData.Properties().Select(p => p.Name).ToArray()) + ".");
+                    Assert.True(string.Equals(V31Str(appearance, "background_color"), "#0F172A", StringComparison.OrdinalIgnoreCase),
+                        "page_appearance.background_color must be #0F172A, got '" + (V31Str(appearance, "background_color") ?? "(absent)") + "'. Full: " + appearance.ToString(Formatting.None) + ".");
+                    Assert.Equal("V3.3 Guided Full-Canvas SCADA", V31Str(appearance, "title"));
+                    string templateAfter = V31Str(appearance, "template");
+                    Assert.False(string.IsNullOrWhiteSpace(templateAfter), "Linked Template must survive set_page_properties. Appearance: " + appearance.ToString(Formatting.None) + ".");
+                    if (!string.IsNullOrWhiteSpace(templateBefore))
+                    {
+                        Assert.Equal(templateBefore, templateAfter);
+                    }
+
+                    _output.WriteLine(
+                        "V33 inspect page_appearance: background=#0F172A title round-trip, template before='"
+                        + (templateBefore ?? "(absent)") + "' after='" + templateAfter + "' (merge-safe).");
+
+                    JObject diag = V31Obj(inspData, "layout_diagnostics");
+                    Assert.True(diag != null, "inspect must emit layout_diagnostics by default. Data keys: " + string.Join(",", inspData.Properties().Select(p => p.Name).ToArray()) + ".");
+                    _output.WriteLine("V33 layout_diagnostics=" + diag.ToString(Formatting.None) + ".");
+                    Assert.Equal(1920, V31Int(diag, "canvas_width"));
+                    Assert.Equal(1080, V31Int(diag, "canvas_height"));
+                    double coverage = V31Num(diag, "canvas_coverage_pct");
+                    Assert.True(coverage >= 80.0,
+                        "canvas_coverage_pct must be >= 80.0 (full 1920x1080 fill, zero dead zone); got "
+                        + coverage.ToString("0.0", CultureInfo.InvariantCulture) + ". Diagnostics: " + diag.ToString(Formatting.None));
+                    JArray outOfBounds = V31Arr(diag, "out_of_bounds");
+                    JArray clipped = V31Arr(diag, "clipped_objects");
+                    JArray textOverlaps = V31Arr(diag, "text_overlaps");
+                    Assert.True(outOfBounds != null && outOfBounds.Count == 0,
+                        "out_of_bounds must be empty. Diagnostics: " + diag.ToString(Formatting.None));
+                    Assert.True(clipped != null && clipped.Count == 0,
+                        "clipped_objects must be empty. Diagnostics: " + diag.ToString(Formatting.None));
+                    Assert.True(textOverlaps != null && textOverlaps.Count == 0 && V31Int(diag, "text_overlap_count") == 0,
+                        "text_overlaps must be empty with text_overlap_count==0. Diagnostics: " + diag.ToString(Formatting.None));
+                    _output.WriteLine(
+                        "V33 layout_diagnostics verdict: canvas=1920x1080 coverage="
+                        + coverage.ToString("0.0", CultureInfo.InvariantCulture)
+                        + "% out_of_bounds=0 clipped=0 text_overlaps=0 (all asserted).");
+
+                    // Spot round-trips for the guided elements.
+                    JObject trendObj = V31ByAn(pageObjects, refAns["live_trend"]);
+                    Assert.True(trendObj != null, "live_trend AN missing from inspect.");
+                    int trendPageX = V31Int(trendObj, "x");
+                    int trendPageY = V31Int(trendObj, "y");
+                    int trendPageW = V31Int(trendObj, "width");
+                    int trendPageH = V31Int(trendObj, "height");
+                    JObject trendBlock = V31Obj(trendObj, "trend");
+                    Assert.True(trendBlock != null, "Trend object must carry trend block; got " + trendObj.ToString(Formatting.None));
+                    Assert.Equal(60, V31Int(trendBlock, "samples"));
+                    Assert.Equal(10, V31Int(trendBlock, "pixels_per_sample"));
+                    JArray pens = V31Arr(trendBlock, "pens");
+                    Assert.True(pens != null && pens.Count >= 2, "Trend must round-trip at least 2 pens; got " + (pens == null ? "(null)" : pens.ToString(Formatting.None)) + ".");
+                    JObject pen0 = pens[0] as JObject;
+                    JObject pen1 = pens[1] as JObject;
+                    Assert.True(pen0 != null && string.Equals(V31Str(pen0, "expression"), V33LevelTrend, StringComparison.OrdinalIgnoreCase),
+                        "Trend pen0 must be Tr_V33_Level; got " + (pen0 == null ? "(null)" : pen0.ToString(Formatting.None)) + ".");
+                    V31AssertColor(pen0["color"], "#06B6D4", "trend pen0.color");
+                    Assert.True(pen1 != null && string.Equals(V31Str(pen1, "expression"), V33PressureTrend, StringComparison.OrdinalIgnoreCase),
+                        "Trend pen1 must be Tr_V33_Pressure; got " + (pen1 == null ? "(null)" : pen1.ToString(Formatting.None)) + ".");
+                    V31AssertColor(pen1["color"], "#F59E0B", "trend pen1.color");
+                    _output.WriteLine(
+                        "V33 inspect live_trend: rect=(" + trendPageX + "," + trendPageY + "," + trendPageW + "x" + trendPageH
+                        + ") samples=60 pps=10 pens [Tr_V33_Level #06B6D4, Tr_V33_Pressure #F59E0B] round-trip OK.");
+
+                    JObject pumpSetObj = V31ByAn(pageObjects, refAns["pump_set"]);
+                    Assert.True(pumpSetObj != null, "pump_set AN missing from inspect.");
+                    JObject ssBlock = V31Obj(pumpSetObj, "symbol_set");
+                    Assert.True(ssBlock != null, "pump_set must carry symbol_set block; got " + pumpSetObj.ToString(Formatting.None));
+                    Assert.Equal("on_off", V31Str(ssBlock, "mode"));
+                    _output.WriteLine("V33 inspect pump_set: mode=on_off scaled extent " + V31Int(pumpSetObj, "width") + "x" + V31Int(pumpSetObj, "height") + " round-trip OK.");
+
+                    JObject tankObj = V31ByAn(pageObjects, refAns["tank_vessel"]);
+                    Assert.True(tankObj != null, "tank_vessel AN missing from inspect.");
+                    JObject fillLevel = V31Obj(tankObj, "fill_level");
+                    Assert.True(fillLevel != null, "Tank must carry fill_level block; got " + tankObj.ToString(Formatting.None));
+                    Assert.Equal(V33LevelTag, V31Str(fillLevel, "expression"));
+                    _output.WriteLine("V33 inspect tank_vessel: fill_level V33_Level round-trip OK.");
+
+                    JObject gaugeGreen = V31ByAn(pageObjects, refAns["gauge_green"]);
+                    Assert.True(gaugeGreen != null, "gauge_green AN missing from inspect.");
+                    _output.WriteLine("V33 inspect gauge_green: " + gaugeGreen.ToString(Formatting.None) + ".");
+
+                    JObject btnOnObj = V31ByAn(pageObjects, refAns["btn_on"]);
+                    Assert.True(btnOnObj != null, "btn_on AN missing from inspect.");
+                    Assert.Equal(6, V31Int(btnOnObj, "corner_radius"));
+                    Assert.True(string.Equals(V31Str(btnOnObj, "fill_color_hex"), "#334155", StringComparison.OrdinalIgnoreCase),
+                        "Flat button fill_color_hex must be #334155, got '" + (V31Str(btnOnObj, "fill_color_hex") ?? "(absent)") + "'. Object: " + btnOnObj.ToString(Formatting.None));
+                    Assert.True(string.Equals(V31Str(btnOnObj, "line_color_hex"), "#475569", StringComparison.OrdinalIgnoreCase),
+                        "Flat button line_color_hex must be #475569, got '" + (V31Str(btnOnObj, "line_color_hex") ?? "(absent)") + "'. Object: " + btnOnObj.ToString(Formatting.None));
+                    JObject btnTouch = V31Obj(btnOnObj, "touch");
+                    _output.WriteLine(
+                        "V33 inspect btn_on (flat button): corner_radius=6 fill=#334155 line=#475569 round-trip OK. touch="
+                        + (btnTouch == null ? "(absent)" : btnTouch.ToString(Formatting.None)) + ".");
+
+                    JObject kpiObj = V31ByAn(pageObjects, refAns["kpi_level"]);
+                    Assert.True(kpiObj != null, "kpi_level AN missing from inspect.");
+                    Assert.Equal("###.#", V31Str(kpiObj, "display_format"));
+                    Assert.Equal("Segoe UI", V31Str(kpiObj, "text_font"));
+                    _output.WriteLine("V33 inspect kpi_level: Segoe UI ###.# centered round-trip OK.");
+
+                    // ---------- Pack + compile (clean) ----------
+                    _fixture.CloseLaunchedSessionForPack();
+                    JObject packData = V33RequireData(V33Call(client, "pack_project", Args(
+                        "project_name", V33Project), "pack_project"), "pack_project");
+                    _output.WriteLine("V33 pack_project: removed_records=" + V31Int(packData, "removed_records") + ".");
+
+                    _fixture.RelaunchStudioFirstSession();
+                    // ---------- Uncropped full-canvas preview ----------
+                    _output.WriteLine("V33 thumbnail probe short1920: " + StaV33ThumbnailProbe((short)1920, "short1920"));
+                    _output.WriteLine("V33 thumbnail probe int1920: " + StaV33ThumbnailProbe((int)1920, "int1920"));
+                    _output.WriteLine("V33 thumbnail probe short512: " + StaV33ThumbnailProbe((short)512, "short512"));
+                    _output.WriteLine("V33 thumbnail probe dirty512: " + StaV33ThumbnailProbe((short)512, "dirty512"));
+                    _output.WriteLine("V33 thumbnail probe dirty1920: " + StaV33ThumbnailProbe((short)1920, "dirty1920"));
+
+                    byte[] previewImage = null;
+                    JObject previewEnv = null;
+                    for (int previewAttempt = 1; previewAttempt <= 3; previewAttempt++)
+                    {
+                        previewEnv = client.CallTool("preview_graphics_page", Args(
+                            "project_name", V33Project, "page_name", V33Page, "mode", "full"), out previewImage);
+                        _output.WriteLine(
+                            "V33 preview_graphics_page(mode=full) attempt " + previewAttempt + ": ok=" + V31IsOk(previewEnv)
+                            + (V31IsOk(previewEnv) ? string.Empty : " verbatim=" + V31ErrText(previewEnv))
+                            + (previewImage != null ? ", image_bytes=" + previewImage.Length : ", image_bytes=(null)") + ".");
+                        if (V31IsOk(previewEnv)) break;
+                        // Stale-RCW after relaunch (dead pre-pack Builder):
+                        // the bridge resets by design; retry rebinds.
+                        if (V31ErrText(previewEnv).IndexOf("800706BA", StringComparison.OrdinalIgnoreCase) >= 0 && previewAttempt < 3)
+                        {
+                            Thread.Sleep(3000);
+                            continue;
+                        }
+
+                        break;
+                    }
+                    foreach (string stderrLine in client.StderrTail().Split('\n'))
+                    {
+                        if (stderrLine.IndexOf("clipboard_full lane failed", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            _output.WriteLine("V33 server stderr: " + stderrLine.Trim());
+                        }
+                    }
+
+                    if (previewImage != null && previewImage.Length > 24 && previewImage[0] == (byte)0x89)
+                    {
+                        V31SavePng(previewImage, "v33-builder-preview-fallback.png");
+                    }
+
+                    JObject previewData = V33RequireData(previewEnv, "preview_graphics_page(mode=full)");
+                    _output.WriteLine("V33 preview data=" + previewData.ToString(Formatting.None) + ".");
+                    Assert.Equal("clipboard_full", V31Str(previewData, "capture_source"));
+                    Assert.Equal("image/png", V31Str(previewData, "mime_type"));
+                    Assert.Equal(1920, V31Int(previewData, "capture_width"));
+                    Assert.Equal(1080, V31Int(previewData, "capture_height"));
+                    Assert.Equal(1920, V31Int(previewData, "page_width"));
+                    Assert.Equal(1080, V31Int(previewData, "page_height"));
+                    Assert.True(previewData["cropped"] != null && previewData["cropped"].Type == JTokenType.Boolean && !(bool)previewData["cropped"],
+                        "cropped must be false for the uncropped full-canvas lane. Data: " + previewData.ToString(Formatting.None));
+                    Assert.NotNull(previewImage);
+                    Assert.True(previewImage.Length > 24 && previewImage[0] == (byte)0x89, "Preview image must be PNG bytes.");
+                    int previewW, previewH;
+                    V31PngDims(previewImage, out previewW, out previewH);
+                    Assert.Equal(1920, previewW);
+                    Assert.Equal(1080, previewH);
+                    V31SavePng(previewImage, "v33-builder-preview.png");
+                    int bottomRightNonBg = V33CountNonBackground(previewImage, 1600, 900, 1920, 1080);
+                    int rightNonBg = V33CountNonBackground(previewImage, 1600, 0, 1920, 1080);
+                    _output.WriteLine(
+                        "V33 preview pixel proof: non-background px bottom-right(1600<x,900<y)=" + bottomRightNonBg
+                        + " right(1600<x)=" + rightNonBg + " (both must be > 1000; bottom/right cards uncropped).");
+                    Assert.True(bottomRightNonBg > 1000,
+                        "Bottom/right preview region must contain rendered cards (non-background px=" + bottomRightNonBg + ").");
+                    Assert.True(rightNonBg > 1000,
+                        "Right preview region must contain rendered cards (non-background px=" + rightNonBg + ").");
+
+                    JObject compileEnv = null;
+                    for (int compileAttempt = 1; compileAttempt <= 3; compileAttempt++)
+                    {
+                        compileEnv = V33Call(client, "compile_project", Args(
+                            "project_name", V33Project, "pack_first", false),
+                            "compile_project(clean) attempt " + compileAttempt);
+                        if (V31IsOk(compileEnv)) break;
+                        string errText = V31ErrText(compileEnv);
+                        if (errText.IndexOf("800706BA", StringComparison.OrdinalIgnoreCase) >= 0 && compileAttempt < 3)
+                        {
+                            _output.WriteLine(
+                                "V33 compile attempt " + compileAttempt + " hit stale-RCW 0x800706BA; retrying on relaunched Builder.");
+                            Thread.Sleep(3000);
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    JObject compileData = V33RequireData(compileEnv, "compile_project(clean)");
+                    JArray diagnostics = V31Arr(compileData, "diagnostics");
+                    string diagText = diagnostics == null ? "(none)" : diagnostics.ToString(Formatting.None);
+                    _output.WriteLine(
+                        "V33 compile: success=" + V31Bool(compileData, "success")
+                        + ", diagnostics=" + (diagnostics == null ? 0 : diagnostics.Count)
+                        + ", verbatim=" + (diagText.Length > 1500 ? diagText.Substring(0, 1500) + "...(truncated)" : diagText) + ".");
+                    Assert.True(V31Bool(compileData, "success"), "compile_project must succeed. Diagnostics: " + diagText);
+                    Assert.True(diagText.IndexOf("F4019", StringComparison.OrdinalIgnoreCase) < 0,
+                        "Compile must not surface F4019 (unindexed pg table). Diagnostics: " + diagText);
+                    if (diagnostics != null)
+                    {
+                        foreach (JToken token in diagnostics)
+                        {
+                            var d = token as JObject;
+                            string severity = d == null ? null : V31Str(d, "severity");
+                            Assert.False(
+                                string.Equals(severity, "ERROR", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(severity, "FATAL", StringComparison.OrdinalIgnoreCase),
+                                "Compile diagnostic must not be ERROR/FATAL: " + (d == null ? token.ToString(Formatting.None) : d.ToString(Formatting.None)));
+                        }
+                    }
+
+                    _output.WriteLine("V33 compile verdict: success=true, 0 ERROR/FATAL, 0 F4019 (asserted).");
+
+                    // ---------- configure_computer_setup (temp ini) ----------
+                    _fixture.CloseLaunchedSessionForPack();
+                    string iniPath = _fixture.TempIniPathValue;
+                    _output.WriteLine("V33 temp ini: " + iniPath);
+                    Assert.True(!string.IsNullOrEmpty(iniPath) && File.Exists(iniPath),
+                        "Temp sibling Config\\citect.ini must exist for configure_computer_setup.");
+                    string iniTextBeforeCfg = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    _output.WriteLine(
+                        "V33 temp ini contains stale [Page]Startup=OldStalePage before configure: "
+                        + iniTextBeforeCfg.Contains("Startup=OldStalePage") + ".");
+                    string iniHashDryBefore = FileSha256(iniPath);
+                    JObject dryData = V33RequireData(V33Call(client, "configure_computer_setup", Args(
+                        "project_name", V33Project, "dry_run", true), "configure_computer_setup(dry_run)"),
+                        "configure_computer_setup(dry_run)");
+                    _output.WriteLine(
+                        "V33 configure(dry_run): startup_page_from_param='" + V31Str(dryData, "startup_page_from_param")
+                        + "', change_count=" + V31Int(dryData, "change_count") + ", changes="
+                        + (V31Arr(dryData, "changes") == null ? "(null)" : V31Arr(dryData, "changes").ToString(Formatting.None)) + ".");
+                    Assert.Equal(V33Page, V31Str(dryData, "startup_page_from_param"));
+                    Assert.Equal(iniHashDryBefore, FileSha256(iniPath));
+                    _output.WriteLine("V33 configure dry_run left temp ini bytes UNCHANGED (sha256 identical).");
+
+                    JObject liveCfg = V33RequireData(V33Call(client, "configure_computer_setup", Args(
+                        "project_name", V33Project, "dry_run", false), "configure_computer_setup(live)"),
+                        "configure_computer_setup(live)");
+                    _output.WriteLine(
+                        "V33 configure(live): operation_id='" + V31Str(liveCfg, "operation_id")
+                        + "', change_count=" + V31Int(liveCfg, "change_count") + ".");
+                    Assert.False(string.IsNullOrWhiteSpace(V31Str(liveCfg, "operation_id")));
+                    string iniTextAfterCfg = File.ReadAllText(iniPath, Encoding.GetEncoding(1252));
+                    _output.WriteLine(
+                        "V33 live ini verdict: stale Startup present after=" + iniTextAfterCfg.Contains("Startup=OldStalePage") + ".");
+                    if (iniTextBeforeCfg.Contains("Startup=OldStalePage"))
+                    {
+                        Assert.DoesNotContain("Startup=OldStalePage", iniTextAfterCfg);
+                    }
+
+                    Assert.Equal(masterHashBefore, FileSha256(realMasterPath));
+                    Assert.Equal(iniHashBefore, FileSha256(realIniPath));
+                    _output.WriteLine("V33 real-file hygiene mid-gate: MASTER.DBF + citect.ini byte-identical so far.");
+
+                    // ---------- Live Runtime with oscillating trend ----------
+                    sim.StartOscillation();
+                    _output.WriteLine("V33 simulator oscillation STARTED (Level=50+35*sin(2pi*t/12s), Pressure=50+35*cos(2pi*t/12s), SAMPLEPER=1s).");
+                    List<int> runtimeBefore = _fixture.SnapshotRuntimePids();
+                    _output.WriteLine("V33 runtime pids before: [" + string.Join(", ", runtimeBefore.Select(p => p.ToString()).ToArray()) + "].");
+                    JObject startEnv = V33Call(client, "runtime_start", Args("project_name", V33Project), "runtime_start");
+                    _output.WriteLine(
+                        "V33 runtime_start: ok=" + V31IsOk(startEnv)
+                        + (V31IsOk(startEnv)
+                            ? ", data=" + (startEnv["data"] == null ? "(null)" : startEnv["data"].ToString(Formatting.None))
+                            : ", verbatim=" + V31ErrText(startEnv) + "."));
+
+                    bool modalDone = false;
+                    byte[] shot1 = null;
+                    byte[] shot2 = null;
+                    var distinctLevels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    try
+                    {
+                        // Phase 1: poll CtAPI live + accumulate trend samples.
+                        string lastDesc = "(none yet)";
+                        DateTime? firstGoodUtc = null;
+                        bool phase1 = false;
+                        DateTime deadline1 = DateTime.UtcNow.AddSeconds(240);
+                        while (DateTime.UtcNow < deadline1 && !phase1)
+                        {
+                            List<int> ownedNow = _fixture.SnapshotRuntimePids()
+                                .Where(p => !runtimeBefore.Contains(p)).ToList();
+                            if (ownedNow.Count > 0 && !modalDone)
+                            {
+                                modalDone = _fixture.DismissRuntimeDemoModeModal(ownedNow);
+                                if (modalDone) _output.WriteLine("V33 demo-mode modal dismissed on OWNED Runtime pid(s): [" + string.Join(", ", ownedNow.Select(p => p.ToString()).ToArray()) + "].");
+                            }
+
+                            Dictionary<string, string> values = V33TryReadTags(client);
+                            string desc = V33TagDesc(values);
+                            if (!string.Equals(desc, lastDesc, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V33 Runtime poll: " + desc + ".");
+                                lastDesc = desc;
+                            }
+
+                            if (values != null && values.ContainsKey(V33PumpTag) && values.ContainsKey(V33LevelTag) && values.ContainsKey(V33PressureTag))
+                            {
+                                if (firstGoodUtc == null) firstGoodUtc = DateTime.UtcNow;
+                                string lv = values[V33LevelTag];
+                                if (!string.IsNullOrWhiteSpace(lv)) distinctLevels.Add(lv.Trim());
+                                double elapsed = DateTime.UtcNow.Subtract(firstGoodUtc.Value).TotalSeconds;
+                                if (elapsed >= 18.0 && distinctLevels.Count >= 5) phase1 = true;
+                            }
+
+                            if (!phase1) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(phase1,
+                            "Runtime never served live oscillating tags for >=18s with >=5 distinct Level values within 240s. Last: "
+                            + lastDesc + ". DistinctLevels=" + distinctLevels.Count
+                            + ". Simulator requests=" + sim.RequestCount + ". Server stderr tail: " + client.StderrTail());
+                        _output.WriteLine(
+                            "V33 State1 SERVED: live oscillating CtAPI reads (distinct Level values="
+                            + distinctLevels.Count + ": [" + string.Join(", ", distinctLevels.OrderBy(v => v).ToArray()) + "]) after >=18s of Trend sampling.");
+
+                        shot1 = V33CaptureScreenshot(client, "State1");
+                        int w1, h1;
+                        V31PngDims(shot1, out w1, out h1);
+                        Assert.True(w1 > 200 && h1 > 110, "Screenshot1 dims must exceed modal size (got " + w1 + "x" + h1 + ").");
+                        V31SavePng(shot1, "v33-runtime-state1.png");
+
+                        // Trend-curve pixel proof inside the scaled Trend rect.
+                        int rx0 = (int)Math.Round(trendPageX * w1 / 1920.0);
+                        int ry0 = (int)Math.Round(trendPageY * h1 / 1080.0);
+                        int rx1 = (int)Math.Round((trendPageX + trendPageW) * w1 / 1920.0);
+                        int ry1 = (int)Math.Round((trendPageY + trendPageH) * h1 / 1080.0);
+                        int penLevel1 = V33CountExactColor(shot1, rx0, ry0, rx1, ry1, 0x06, 0xB6, 0xD4);
+                        int penPress1 = V33CountExactColor(shot1, rx0, ry0, rx1, ry1, 0xF5, 0x9E, 0x0B);
+                        _output.WriteLine(
+                            "V33 State1 trend pixels (scaled rect x=" + rx0 + ".." + rx1 + " y=" + ry0 + ".." + ry1
+                            + " of " + w1 + "x" + h1 + "): #06B6D4=" + penLevel1 + "px #F59E0B=" + penPress1 + "px.");
+                        Assert.True(penLevel1 > 20,
+                            "State1 must show a VISIBLE plotted Tr_V33_Level curve (#06B6D4 px=" + penLevel1 + " <= 20).");
+                        Assert.True(penPress1 > 20,
+                            "State1 must show a VISIBLE plotted Tr_V33_Pressure curve (#F59E0B px=" + penPress1 + " <= 20).");
+
+                        // Phase 2: pump ON + more wave samples, then State2.
+                        sim.SetPumpOn(true);
+                        DateTime flipUtc = DateTime.UtcNow;
+                        _output.WriteLine("V33 simulator pump flipped ON; polling for RUNNING + >=8s further trend sampling...");
+                        string lastDesc2 = "(none yet)";
+                        bool phase2 = false;
+                        DateTime deadline2 = DateTime.UtcNow.AddSeconds(180);
+                        while (DateTime.UtcNow < deadline2 && !phase2)
+                        {
+                            Dictionary<string, string> values2 = V33TryReadTags(client);
+                            string desc2 = V33TagDesc(values2);
+                            if (!string.Equals(desc2, lastDesc2, StringComparison.Ordinal))
+                            {
+                                _output.WriteLine("V33 Runtime poll2: " + desc2 + ".");
+                                lastDesc2 = desc2;
+                            }
+
+                            if (values2 != null && values2.ContainsKey(V33LevelTag))
+                            {
+                                string lv2 = values2[V33LevelTag];
+                                if (!string.IsNullOrWhiteSpace(lv2)) distinctLevels.Add(lv2.Trim());
+                            }
+
+                            double sinceFlip = DateTime.UtcNow.Subtract(flipUtc).TotalSeconds;
+                            if (V31TagEquals(values2, V33PumpTag, 1) && sinceFlip >= 8.0) phase2 = true;
+                            if (!phase2) Thread.Sleep(2000);
+                        }
+
+                        Assert.True(phase2,
+                            "Runtime never served V33_PumpRun=1 with >=8s post-flip sampling within 180s. Last: " + lastDesc2 + ".");
+                        _output.WriteLine("V33 State2 SERVED: V33_PumpRun=1 via live Modbus TCP; distinct Level values total=" + distinctLevels.Count + ".");
+
+                        shot2 = V33CaptureScreenshot(client, "State2");
+                        int w2, h2;
+                        V31PngDims(shot2, out w2, out h2);
+                        Assert.True(w2 > 200 && h2 > 110, "Screenshot2 dims must exceed modal size (got " + w2 + "x" + h2 + ").");
+                        V31SavePng(shot2, "v33-runtime-state2.png");
+
+                        int penLevel2 = V33CountExactColor(shot2, rx0, ry0, rx1, ry1, 0x06, 0xB6, 0xD4);
+                        int penPress2 = V33CountExactColor(shot2, rx0, ry0, rx1, ry1, 0xF5, 0x9E, 0x0B);
+                        _output.WriteLine(
+                            "V33 State2 trend pixels (same scaled rect): #06B6D4=" + penLevel2 + "px #F59E0B=" + penPress2 + "px.");
+                        Assert.True(penLevel2 > 20,
+                            "State2 must show a VISIBLE plotted Tr_V33_Level curve (#06B6D4 px=" + penLevel2 + " <= 20).");
+                        Assert.True(penPress2 > 20,
+                            "State2 must show a VISIBLE plotted Tr_V33_Pressure curve (#F59E0B px=" + penPress2 + " <= 20).");
+                        Assert.True(distinctLevels.Count >= 6,
+                            "Oscillating simulator must produce many distinct Level values (got " + distinctLevels.Count + ").");
+
+                        int changedPixels, totalPixels;
+                        V31PixelDiff(shot1, shot2, "V33 State1 vs State2", out changedPixels, out totalPixels);
+                        double pct = totalPixels > 0 ? 100.0 * changedPixels / totalPixels : 0;
+                        Assert.True(changedPixels > 500,
+                            "Runtime screenshots must differ (wave + pump flip). Changed=" + changedPixels
+                            + " px (" + pct.ToString("0.00", CultureInfo.InvariantCulture) + "%).");
+                        _output.WriteLine(
+                            "V33 RUNTIME_TREND_PROVED: State1 vs State2 differ by " + changedPixels + " pixels ("
+                            + pct.ToString("0.00", CultureInfo.InvariantCulture) + "%); trend pen pixels State1 [#06B6D4="
+                            + penLevel1 + ", #F59E0B=" + penPress1 + "] State2 [#06B6D4=" + penLevel2
+                            + ", #F59E0B=" + penPress2 + "] — visible live plotted curves at Runtime.");
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            JObject stopEnv = V33Call(client, "runtime_stop", Args("project_name", V33Project), "runtime_stop");
+                            _output.WriteLine("V33 runtime_stop verdict: ok=" + V31IsOk(stopEnv)
+                                + (V31IsOk(stopEnv) ? string.Empty : " verbatim=" + V31ErrText(stopEnv)) + ".");
+                        }
+                        catch (Exception ex)
+                        {
+                            _output.WriteLine("V33 runtime_stop threw (teardown backstop follows): " + ex.GetType().Name + ": " + ex.Message);
+                        }
+
+                        _fixture.TeardownRuntimeProcesses(runtimeBefore);
+                        List<int> runtimeAfter = _fixture.SnapshotRuntimePids();
+                        _output.WriteLine(
+                            "V33 runtime pids after teardown: [" + string.Join(", ", runtimeAfter.Select(p => p.ToString()).ToArray())
+                            + "] (before-set preserved verbatim).");
+                        Assert.True(new HashSet<int>(runtimeAfter).SetEquals(runtimeBefore),
+                            "Runtime teardown must leave exactly the before-set (foreign pids untouched, owned pids gone).");
+                    }
+                }
+
+                _output.WriteLine("V33 simulator total Modbus requests served: " + sim.RequestCount + ".");
+            }
+
+            // Hygiene: real files byte-identical; owned Citect processes gone.
+            string masterHashAfter = FileSha256(realMasterPath);
+            string iniHashAfter = FileSha256(realIniPath);
+            _output.WriteLine("V33 real MASTER.DBF sha256(after)=" + masterHashAfter + " (unchanged=" + (masterHashAfter == masterHashBefore) + ").");
+            _output.WriteLine("V33 real citect.ini sha256(after)=" + iniHashAfter + " (unchanged=" + (iniHashAfter == iniHashBefore) + ").");
+            Assert.Equal(masterHashBefore, masterHashAfter);
+            Assert.Equal(iniHashBefore, iniHashAfter);
+
+            List<string> citectAfter = V32SnapshotCitectPids();
+            _output.WriteLine("V33 Citect processes after: [" + string.Join(", ", citectAfter.ToArray()) + "] (before: [" + string.Join(", ", citectBefore.ToArray()) + "]).");
+            Assert.True(new HashSet<string>(citectAfter, StringComparer.OrdinalIgnoreCase).SetEquals(citectBefore),
+                "Citect process after-set must equal the before-set (owned Builder/Studio/Runtime all closed; foreign pre-existing processes preserved verbatim, never killed).");
+
+            if (pumpSimNameBefore != null)
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    Assert.Equal(pumpSimNameBefore, pumpSim.ProcessName);
+                    Assert.Equal(pumpSimStartBefore, pumpSim.StartTime);
+                }
+
+                _output.WriteLine("V33 pump simulator pid 9904 untouched (same process name + start time).");
+            }
+
+            _output.WriteLine("V33 gate complete: initialize/tools/resources/prompts, set_as_startup create, guided 1920x1080 batch, layout_diagnostics clean, uncropped preview, 0-error compile, configure, live oscillating Runtime trend curves — all proved.");
+        }
+
         private static bool V31NameContains(string name, params string[] tokens)
         {
             string lowered = (name ?? string.Empty).ToLowerInvariant();
@@ -5655,6 +7244,12 @@ namespace CitechMcp.Tests
             private int _tankLevel;
             private int _reactorTemp;
             private int _requestCount;
+            // Ticket #61 (V3.3 live trend gate): optional continuous wave
+            // mode so the Citect Trend Server accumulates VISIBLE changing
+            // samples at SAMPLEPER. Level = 50 + 35*sin(2*pi*t/12s),
+            // Pressure = 50 + 35*cos(2*pi*t/12s) (phase-shifted twin curve).
+            private bool _oscillate;
+            private DateTime _oscStartUtc;
 
             public V31ModbusSimulator(bool pumpOn, int tankLevel)
                 : this(pumpOn, tankLevel, 0)
@@ -5700,6 +7295,35 @@ namespace CitechMcp.Tests
                 }
             }
 
+            /// <summary>Ticket #61: start the continuous wave (see
+            /// <c>_oscillate</c>) used to prove live plotted Trend Object
+            /// curves at Runtime (ADR-0022 Probe 3 wait/sample behaviour).</summary>
+            public void StartOscillation()
+            {
+                lock (_stateGate)
+                {
+                    _oscillate = true;
+                    _oscStartUtc = DateTime.UtcNow;
+                }
+            }
+
+            /// <summary>Ticket #61: flip only the pump coil (wave values untouched).</summary>
+            public void SetPumpOn(bool on)
+            {
+                lock (_stateGate) _pumpOn = on;
+            }
+
+            private int OscillatedValue(bool sinePhase)
+            {
+                double t = DateTime.UtcNow.Subtract(_oscStartUtc).TotalSeconds;
+                double angle = 2.0 * Math.PI * t / 12.0;
+                double v = sinePhase ? Math.Sin(angle) : Math.Cos(angle);
+                int iv = (int)Math.Round(50.0 + 35.0 * v);
+                if (iv < 0) iv = 0;
+                if (iv > 100) iv = 100;
+                return iv;
+            }
+
             private bool PumpOnNow()
             {
                 lock (_stateGate) return _pumpOn;
@@ -5707,12 +7331,12 @@ namespace CitechMcp.Tests
 
             private int TankLevelNow()
             {
-                lock (_stateGate) return _tankLevel;
+                lock (_stateGate) return _oscillate ? OscillatedValue(true) : _tankLevel;
             }
 
             private int ReactorTempNow()
             {
-                lock (_stateGate) return _reactorTemp;
+                lock (_stateGate) return _oscillate ? OscillatedValue(false) : _reactorTemp;
             }
 
             private void SetPump(bool on, int? level)
@@ -6248,6 +7872,10 @@ namespace CitechMcp.Tests
             /// raises it per client; existing lanes keep the default).</summary>
             public int CallTimeoutMs { get; set; }
 
+            /// <summary>Ticket #61: the raw <c>initialize</c> response frame
+            /// (capabilities proof: tools/resources/prompts).</summary>
+            public JObject InitializeResult { get; private set; }
+
             private LiveStdioClient(Process process)
             {
                 CallTimeoutMs = ResponseTimeoutMs;
@@ -6452,6 +8080,77 @@ namespace CitechMcp.Tests
                     "resources/read('" + uri + "') returned no text content. Frame: " + frame.ToString(Formatting.None));
             }
 
+            /// <summary><c>prompts/list</c> over this session (ticket #61:
+            /// the V3.3 gate asserts the 4 MCP Prompts are advertised).</summary>
+            public JArray ListPrompts()
+            {
+                int id = ++_seq;
+                var request = new JObject
+                {
+                    { "jsonrpc", "2.0" },
+                    { "id", id },
+                    { "method", "prompts/list" },
+                    { "params", new JObject() }
+                };
+                SendRaw(request.ToString(Formatting.None));
+                JObject frame = WaitForId(id);
+                var error = frame["error"] as JObject;
+                if (error != null)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "prompts/list returned an error. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                JArray prompts = frame["result"] != null ? frame["result"]["prompts"] as JArray : null;
+                if (prompts == null)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "prompts/list returned no prompts array. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                return prompts;
+            }
+
+            /// <summary><c>prompts/get</c> over this session; returns the raw
+            /// result object (ticket #61 asserts prompt message text).</summary>
+            public JObject GetPromptResult(string name, Dictionary<string, string> arguments)
+            {
+                int id = ++_seq;
+                var args = new JObject();
+                if (arguments != null)
+                {
+                    foreach (KeyValuePair<string, string> entry in arguments)
+                    {
+                        args[entry.Key] = entry.Value;
+                    }
+                }
+
+                var request = new JObject
+                {
+                    { "jsonrpc", "2.0" },
+                    { "id", id },
+                    { "method", "prompts/get" },
+                    { "params", new JObject { { "name", name }, { "arguments", args } } }
+                };
+                SendRaw(request.ToString(Formatting.None));
+                JObject frame = WaitForId(id);
+                var error = frame["error"] as JObject;
+                if (error != null)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "prompts/get('" + name + "') returned an error. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                JObject result = frame["result"] as JObject;
+                if (result == null)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        "prompts/get('" + name + "') returned no result. Frame: " + frame.ToString(Formatting.None));
+                }
+
+                return result;
+            }
+
             /// <summary>Tail of the server stderr log captured so far (failure
             /// diagnostics for the V3.1 gate).</summary>
             public string StderrTail()
@@ -6491,7 +8190,7 @@ namespace CitechMcp.Tests
                 };
                 _seq = 1;
                 SendRaw(request.ToString(Formatting.None));
-                WaitForId(1);
+                InitializeResult = WaitForId(1);
                 SendRaw("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}");
             }
 
@@ -7260,6 +8959,103 @@ namespace CitechMcp.Tests
             /// could rebuild missing .ndx indexes before compile.
             /// Returns dialogs dismissed.
             /// </summary>
+            /// <summary>Ticket #61: dismiss modal dialogs owned by THIS
+            /// session's standalone Builder whose title or child text
+            /// contains <paramref name="fragment"/> (e.g. the standalone
+            /// "could not communicate with Project Editor" blocker),
+            /// clicking OK (BM_CLICK). Temp-launched Builder PID only.</summary>
+            public int DismissBuilderDialogsContaining(string fragment)
+            {
+                if (_builderPid <= 0)
+                {
+                    return 0;
+                }
+
+                int dismissed = 0;
+                for (int attempt = 0; attempt < 4; attempt++)
+                {
+                    IntPtr dialog = IntPtr.Zero;
+                    string dialogTitle = null;
+                    EnumWindowProc collect = delegate (IntPtr hWnd, IntPtr lParam)
+                    {
+                        if (dialog != IntPtr.Zero || !IsWindowVisible(hWnd))
+                        {
+                            return true;
+                        }
+
+                        uint pid;
+                        GetWindowThreadProcessId(hWnd, out pid);
+                        if ((int)pid != _builderPid)
+                        {
+                            return true;
+                        }
+
+                        string title = WindowTextOf(hWnd);
+                        bool matches = title.IndexOf(fragment, StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!matches)
+                        {
+                            EnumWindowProc probe = delegate (IntPtr childHWnd, IntPtr lParam2)
+                            {
+                                if (WindowTextOf(childHWnd).IndexOf(fragment, StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    matches = true;
+                                }
+
+                                return true;
+                            };
+                            EnumChildWindows(hWnd, probe, IntPtr.Zero);
+                        }
+
+                        if (matches)
+                        {
+                            dialog = hWnd;
+                            dialogTitle = title;
+                        }
+
+                        return true;
+                    };
+                    EnumWindows(collect, IntPtr.Zero);
+                    if (dialog == IntPtr.Zero)
+                    {
+                        break;
+                    }
+
+                    IntPtr okButton = IntPtr.Zero;
+                    EnumWindowProc child = delegate (IntPtr childHWnd, IntPtr lParam)
+                    {
+                        if (!string.Equals(GetClassName(childHWnd), "BUTTON", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+
+                        string text = WindowTextOf(childHWnd).Trim();
+                        if (GetDlgCtrlID(childHWnd) == 2
+                            || string.Equals(text, "OK", StringComparison.OrdinalIgnoreCase))
+                        {
+                            okButton = childHWnd;
+                        }
+
+                        return true;
+                    };
+                    EnumChildWindows(dialog, child, IntPtr.Zero);
+                    if (okButton == IntPtr.Zero)
+                    {
+                        _output.WriteLine("Builder dialog dismiss ('" + fragment + "'): dialog '" + dialogTitle + "' has no OK button.");
+                        break;
+                    }
+
+                    PostMessage(okButton, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+                    Thread.Sleep(750);
+                    if (!IsWindow(dialog))
+                    {
+                        dismissed++;
+                        _output.WriteLine("Builder dialog dismiss: clicked OK on dialog '" + dialogTitle + "' containing '" + fragment + "' (gone).");
+                    }
+                }
+
+                return dismissed;
+            }
+
             public int DismissUnableToRefreshDialogs()
             {
                 if (_studioPid <= 0)
@@ -8400,9 +10196,13 @@ namespace CitechMcp.Tests
                     Directory.CreateDirectory(tempConfigDirectory);
                     replacements["Config"] = tempConfigDirectory;
                     replacements["RUN"] = _projectDirectory;
+                    // Ticket #61 hygiene: DATA= (the Data root holding User/)
+                    // also points at the temp Data dir, never the real one.
+                    replacements["DATA"] = Path.Combine(_root, "Data");
                     _output.WriteLine(
                         "Alt-ini V3.2 hygiene redirect: [CTEDIT] Config -> '" + tempConfigDirectory
-                        + "', RUN -> '" + _projectDirectory + "' (Spike §10; real citect.ini must stay byte-identical).");
+                        + "', RUN -> '" + _projectDirectory + "', DATA -> '" + replacements["DATA"]
+                        + "' (Spike §10; real citect.ini must stay byte-identical).");
 
                     // Live run 1 evidence: with Config= redirected to an
                     // EMPTY temp dir, Studio's Tag Interface init failed
@@ -8872,6 +10672,91 @@ namespace CitechMcp.Tests
                     + " studioLogs=" + DescribeStudioLogs()
                     + " builderLogs=" + DescribeBuilderLogs();
                 _output.WriteLine("Paired launch diagnostic: " + PairedDiagnostic);
+                return verified;
+            }
+
+            /// <summary>Ticket #61: plain standalone Graphics Builder launch
+            /// (`CtDraw32.exe /I"<temp ini>"`, NO `/e` Studio-child switch)
+            /// with the same detached-window hygiene as LaunchCtDrawOnly.</summary>
+            private void LaunchCtDrawStandalone(string tempIni)
+            {
+                string exe = Path.Combine(_realHome, "Bin", "CTDRAW32.EXE");
+                Assert.True(File.Exists(exe), "CtDraw32.exe not found at: " + exe);
+                string binDirectory = Path.GetDirectoryName(exe);
+
+                var startInfo = new ProcessStartInfo(exe, "/I\"" + tempIni + "\"");
+                startInfo.WorkingDirectory = binDirectory;
+                startInfo.UseShellExecute = true;
+                _builderProcess = Process.Start(startInfo);
+                _builderPid = _builderProcess.Id;
+                _launchedPids.Add(_builderPid);
+                _output.WriteLine(
+                    "Alt-ini standalone Builder launched (no /e): PID=" + _builderPid + ", exe='" + exe
+                    + "', args='/I\"" + tempIni + "\"', cwd='" + binDirectory + "'.");
+            }
+
+            /// <summary>Ticket #61: launch Graphics Builder STANDALONE with
+            /// the temp ini (CtDraw32.exe /I tempIni /e) after the
+            /// Studio-first session has been fully closed, then bind-only
+            /// poll for ProjectSelected == EffectiveProjectName. This is
+            /// the only lane where a Builder exists while Studio is closed
+            /// (closing Studio also closes its Builder child — live run 1
+            /// evidence), which create_graphics_page(set_as_startup:true)
+            /// requires. The bridge never spawns a Builder here (bind-only
+            /// poll, ADR 0007): a bridge-spawned instance would carry the
+            /// real ini.</summary>
+            public bool LaunchStandaloneBuilderOnlyAndPoll()
+            {
+                if (_builderProcess != null)
+                {
+                    try { _builderProcess.Dispose(); } catch { }
+                    _builderProcess = null;
+                }
+
+                if (_studioProcess != null)
+                {
+                    try { _studioProcess.Dispose(); } catch { }
+                    _studioProcess = null;
+                }
+
+                _launchedPids.Clear();
+                _builderPid = 0;
+                _studioPid = 0;
+                _childIniMismatch = false;
+                _attemptStartUtc = DateTime.UtcNow;
+                // Live evidence: run 9 showed PageThumbnailToClipboard
+                // raising DISP_E_EXCEPTION (0x80020009) in the no-/e
+                // standalone form, while the ADR-0022 spike proved it in
+                // the Studio-child /e form. The /e companion is now fine:
+                // the ticket #61 companion-aware lockout ignores it.
+                LaunchCtDrawOnly(_tempIniPath);
+
+                bool verified = false;
+                string timeline = string.Empty;
+                string lastError = "(none)";
+                for (int attempt = 1; attempt <= 4 && !verified; attempt++)
+                {
+                    verified = PollBindOnly(30, out string chunkTimeline, out string chunkError);
+                    timeline = (timeline + " | attempt" + attempt + ": " + chunkTimeline).Trim();
+                    lastError = chunkError;
+                    if (!verified)
+                    {
+                        int dismissed = DismissBuilderDialogsContaining("Project Editor");
+                        int fieldsDismissed = DismissBuilderGetFieldsInfoDialogs();
+                        _output.WriteLine(
+                            "Standalone builder attempt " + attempt + ": not verified; dismissed "
+                            + dismissed + " Project Editor dialog(s) and " + fieldsDismissed
+                            + " Get Fields Info dialog(s) on this Builder.");
+                        Thread.Sleep(1000);
+                    }
+                }
+
+                PairedDiagnostic =
+                    "standalone builder-only: builderPid=" + _builderPid + " verified=" + verified
+                    + " timeline=" + timeline + " lastError=" + lastError
+                    + " processes=" + DescribeCitectProcesses();
+                _output.WriteLine("Standalone builder-only diagnostic: " + PairedDiagnostic);
+                LastAttemptVerified = verified;
                 return verified;
             }
 

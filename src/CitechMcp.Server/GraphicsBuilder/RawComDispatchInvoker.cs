@@ -443,6 +443,20 @@ namespace CitechMcp.Server.GraphicsBuilder
                 }
             }
 
+            if (string.IsNullOrEmpty(copy))
+            {
+                // Ticket #61 live evidence: Citect's VB6 components often
+                // raise DISP_E_EXCEPTION with no BSTR description (e.g.
+                // PageThumbnailToClipboard 0x80020009 in the V3.3 gate),
+                // leaving the failure undiagnosable. The EXCEPINFO scode
+                // (offset 28, x86 layout) carries the VB error number.
+                int scode = Marshal.ReadInt32(pExcepInfo, 28);
+                if (scode != 0)
+                {
+                    copy = "scode=0x" + scode.ToString("X8");
+                }
+            }
+
             return copy;
         }
 

@@ -3634,7 +3634,13 @@ namespace CitechMcp.Core.Graphics
                     "Graphics Page writes require a host environment, which is not configured.");
             }
 
-            if (_context.HostEnvironment.IsCitectStudioRunning())
+            // Ticket #61 live refinement: a bound Graphics Builder session
+            // always carries its own CitectIDE Project Editor companion
+            // (parent CtDraw32; closing/killing it kills the Builder), so
+            // only an INDEPENDENT Studio session blocks this scoped lane.
+            // The bridge-launched flow already wrote param.dbf with such a
+            // companion alive inside the same call (#59 accepted behavior).
+            if (_context.HostEnvironment.IsCitectStudioRunningOutsideGraphicsBuilder())
             {
                 throw new ToolException(
                     ToolErrorCode.StudioLockout,

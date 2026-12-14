@@ -1090,6 +1090,44 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void SetAsStartupTrueWithOnlyGraphicsBuilderCompanionStudioPassesLockout()
+        {
+            // Ticket #61 live refinement (6-run evidence): a bound Graphics
+            // Builder session always carries a CitectIDE Project Editor
+            // companion parented by CtDraw32, and closing/killing that
+            // companion kills the Builder through the shared kernel. Only an
+            // INDEPENDENT Studio session must block the scoped lane.
+            _host.StudioRunning = true;
+            _host.StudioIsGraphicsBuilderCompanion = true;
+            _host.GraphicsBuilderRunning = true;
+
+            ToolResult result = Call("create_graphics_page", CreateArgs("CompanionStartupPage", true));
+
+            Dictionary<string, object> data = Data(result);
+            Assert.Single(_bridge.CreatedPages);
+            Assert.Equal("CompanionStartupPage", ParamValue(ReadParams(), "Page", "Startup"));
+            Assert.Contains(DictRows(data["startup_parameters_written"]), w =>
+                Convert.ToString(w["section"]) == "Page" && Convert.ToString(w["name"]) == "Startup");
+        }
+
+        [Fact]
+        public void SetAsStartupTrueWithIndependentStudioStillBlockedWhenBuilderRunning()
+        {
+            // A genuinely independent Studio session (plus a Builder) still
+            // blocks: the companion refinement must not weaken the lockout.
+            _host.StudioRunning = true;
+            _host.StudioIsGraphicsBuilderCompanion = false;
+            _host.GraphicsBuilderRunning = true;
+
+            ToolResult result = Call("create_graphics_page", CreateArgs("IndependentBlockedPage", true));
+
+            Assert.Equal("studio_lockout", ErrorCode(result));
+            Assert.Equal("studio_running", Convert.ToString(ErrorDetails(result)["reason"]));
+            Assert.Empty(_bridge.CreatedPages);
+            Assert.Equal("OldPage", ParamValue(ReadParams(), "Page", "Startup"));
+        }
+
+        [Fact]
         public void SetAsStartupTrueRuntimeRunningFailsBeforeBuilderAndParam()
         {
             _host.RuntimeRunning = true;

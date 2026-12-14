@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using CitechMcp.Core.Seams;
 
 namespace CitechMcp.Core.Environment
@@ -199,6 +200,116 @@ namespace CitechMcp.Core.Environment
         public bool IsCitectStudioRunning()
         {
             return IsProcessRunning(StudioProcessName);
+        }
+
+        /// <summary>
+        /// Ticket #61: companion-aware Studio probe for the scoped
+        /// <c>create_graphics_page(set_as_startup: true)</c> lockout. A bound
+        /// Graphics Builder session on Citect SCADA 2018 R2 always carries a
+        /// <c>CitectIDE</c> Project Editor companion whose parent is
+        /// <c>CtDraw32</c> (live-proven: graceful close, force-kill, and
+        /// standalone launches all couple the two processes through the
+        /// shared kernel), so that companion alone must not read as an
+        /// independent Studio session here. Any <c>CitectIDE</c> whose parent
+        /// cannot be proven to be <c>CtDraw32</c> counts as independent
+        /// (conservative: lockout still fires).
+        /// </summary>
+        public bool IsCitectStudioRunningOutsideGraphicsBuilder()
+        {
+            Process[] studios;
+            try
+            {
+                studios = Process.GetProcessesByName(StudioProcessName);
+            }
+            catch
+            {
+                return IsCitectStudioRunning();
+            }
+
+            try
+            {
+                foreach (Process studio in studios)
+                {
+                    string parentName = null;
+                    try
+                    {
+                        int parentProcessId;
+                        if (TryGetParentProcessId(studio, out parentProcessId))
+                        {
+                            try
+                            {
+                                using (Process parent = Process.GetProcessById(parentProcessId))
+                                {
+                                    parentName = parent.ProcessName;
+                                }
+                            }
+                            catch
+                            {
+                                parentName = null;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        parentName = null;
+                    }
+
+                    if (!string.Equals(parentName, GraphicsBuilderProcessName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+            finally
+            {
+                foreach (Process studio in studios)
+                {
+                    studio.Dispose();
+                }
+            }
+        }
+
+        private static bool TryGetParentProcessId(Process process, out int parentProcessId)
+        {
+            parentProcessId = 0;
+            try
+            {
+                var basicInformation = new ProcessBasicInformation();
+                int result = NtQueryInformationProcess(
+                    process.Handle, 0, ref basicInformation, Marshal.SizeOf(basicInformation), out int returnedLength);
+                if (result != 0)
+                {
+                    return false;
+                }
+
+                parentProcessId = basicInformation.InheritedFromUniqueProcessId.ToInt32();
+                return parentProcessId > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        [DllImport("ntdll.dll")]
+        private static extern int NtQueryInformationProcess(
+            IntPtr processHandle,
+            int processInformationClass,
+            ref ProcessBasicInformation processInformation,
+            int processInformationLength,
+            out int returnLength);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ProcessBasicInformation
+        {
+            public IntPtr Reserved1;
+            public IntPtr PebBaseAddress;
+            public IntPtr Reserved2_0;
+            public IntPtr Reserved2_1;
+            public IntPtr UniqueProcessId;
+            public IntPtr InheritedFromUniqueProcessId;
         }
 
         public bool IsGraphicsBuilderRunning()

@@ -36,6 +36,11 @@ namespace CitechMcp.Tests.Fakes
 
         public bool StudioRunning { get; set; }
 
+        /// <summary>Ticket #61: when true, the running Studio is only the
+        /// Graphics Builder's Project Editor companion (parent CtDraw32), so
+        /// IsCitectStudioRunningOutsideGraphicsBuilder() returns false.</summary>
+        public bool StudioIsGraphicsBuilderCompanion { get; set; }
+
         public bool GraphicsBuilderRunning { get; set; }
 
         public bool RuntimeRunning { get; set; }
@@ -83,6 +88,11 @@ namespace CitechMcp.Tests.Fakes
         public bool IsCitectStudioRunning()
         {
             return StudioRunning;
+        }
+
+        public bool IsCitectStudioRunningOutsideGraphicsBuilder()
+        {
+            return StudioRunning && !StudioIsGraphicsBuilderCompanion;
         }
 
         public bool IsGraphicsBuilderRunning()

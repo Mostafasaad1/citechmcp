@@ -41,6 +41,17 @@ namespace CitechMcp.Core.Seams
         /// <summary>True while Citect Studio (<c>CitectIDE.exe</c>) is running. This alone triggers Studio Lockout.</summary>
         bool IsCitectStudioRunning();
 
+        /// <summary>True while an INDEPENDENT Citect Studio session is running:
+        /// a <c>CitectIDE.exe</c> process that is not the Graphics Builder's own
+        /// Project Editor companion (a <c>CitectIDE</c> whose parent process is
+        /// <c>CtDraw32.exe</c>). Ticket #61 live evidence: on Citect SCADA 2018
+        /// R2 a bound Graphics Builder session always carries such a companion
+        /// (closing/killing it kills the Builder via the shared kernel), so the
+        /// scoped <c>create_graphics_page(set_as_startup: true)</c> lockout keys
+        /// on this probe instead of the plain any-Studio probe. All other Studio
+        /// Lockout lanes keep using <see cref="IsCitectStudioRunning"/>.</summary>
+        bool IsCitectStudioRunningOutsideGraphicsBuilder();
+
         /// <summary>True while Graphics Builder (<c>CtDraw32.exe</c>) is running. This alone does not trigger Studio Lockout.</summary>
         bool IsGraphicsBuilderRunning();
 

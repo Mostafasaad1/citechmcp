@@ -6068,6 +6068,18 @@ namespace CitechMcp.Server.GraphicsBuilder
                         laneFailures.Add(PreviewCaptureSources.ClipboardFull + ": " + ex.Message);
                     }
 
+                    // Ticket #61 live evidence: a silent lane-1 fall-through
+                    // hid why clipboard_full failed (full_window won). Log
+                    // accumulated lane failures before falling through so
+                    // the next failure is diagnosable from the server log.
+                    if (laneFailures.Count > 0)
+                    {
+                        LogWarning(
+                            "Preview clipboard_full lane failed for Project '" + projectName
+                            + "' Page '" + pageName + "': " + string.Join(" ;; ", laneFailures.ToArray())
+                            + " (falling through to full_window).");
+                    }
+
                     // Lane 2 (mode:"full" only, ticket #25): restore-first
                     // whole-client-area PrintWindow capture. Any failure —
                     // thrown, null, empty/corrupt/blank — falls through to
