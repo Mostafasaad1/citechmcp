@@ -96,14 +96,18 @@ namespace CitechMcp.Core.Build
         {
             string projectName = RequireProjectName(arguments);
             bool packFirst = TopologyToolArguments.GetBool(arguments, "pack_first", false);
+            bool forceFull = TopologyToolArguments.GetBool(arguments, "force_full", false);
 
             ThrowIfSystemProject(projectName);
-            if (packFirst)
+            if (packFirst || forceFull)
             {
                 // Studio Lockout and Runtime Lockout guard the Pack phase
-                // only (ticket #19: runtime_lockout), in the order
-                // system-block -> studio_lockout -> runtime_lockout ->
-                // write lock; Compile itself is never lockout-blocked.
+                // (ticket #19: runtime_lockout) and, for force_full, the
+                // *.RDB deletion below (Issue #82: deleting compiled
+                // binaries under a live Studio/Runtime would race it),
+                // in the order system-block -> studio_lockout ->
+                // runtime_lockout -> write lock; a plain Compile itself
+                // is never lockout-blocked.
                 ThrowIfStudioRunning(projectName);
                 ThrowIfRuntimeRunning(projectName);
             }
@@ -127,6 +131,23 @@ namespace CitechMcp.Core.Build
                     }
                 }
 
+                // Issue #82 (ADR-0025 Probe 2): force_full deletes the
+                // Project ROOT *.RDB binaries (only those — never
+                // .DBF/.NDX/.CTG/.CI/PROJECT.CIT or subdirectories)
+                // inside the per-Project write lock, after the Studio/
+                // Runtime Lockout guards above, so the compile below
+                // must regenerate them. The count rides the response.
+                int deletedRdbCount = 0;
+                if (forceFull)
+                {
+                    if (projectDirectory == null)
+                    {
+                        projectDirectory = ResolveProjectDirectoryOrThrow(projectName);
+                    }
+
+                    deletedRdbCount = DeleteRootRdbFiles(projectDirectory);
+                }
+
                 // Capture Errlog.dbf timestamp prior to compiling so stale
                 // diagnostics from an earlier run are not mistaken for new ones.
                 DateTime? preCompileErrlogUtc = projectDirectory != null
@@ -136,11 +157,11 @@ namespace CitechMcp.Core.Build
                 CompileReport report;
                 try
                 {
-                    report = RequireBridge().ProjectCompile(projectName);
+                    report = RequireBridge().ProjectCompile(projectName, forceFull);
                 }
                 catch (ToolException ex)
                 {
-                    throw AugmentCompileFailure(ex, projectName, packFirst, snapshot);
+                    throw AugmentCompileFailure(ex, projectName, packFirst, snapshot, forceFull, deletedRdbCount, projectDirectory);
                 }
 
                 if (report == null)
@@ -149,7 +170,11 @@ namespace CitechMcp.Core.Build
                     {
                         { "project_name", projectName },
                         { "pack_first", packFirst },
-                        { "packed", packFirst }
+                        { "packed", packFirst },
+                        { "force_full", forceFull },
+                        { "force_full_applied", forceFull },
+                        { "deleted_rdb_count", deletedRdbCount },
+                        { "rdb_count", CountRootRdbFiles(projectDirectory) }
                     };
                     AddPackManifest(nullDetails, snapshot);
                     throw new ToolException(
@@ -201,7 +226,34 @@ namespace CitechMcp.Core.Build
                     }
                 }
 
-                bool success = report.Passed && !ErrlogDbfReader.HasBlockingErrors(diagnostics);
+                // ADR-0025 Probe 2: on a clean full compile CtCmp32
+                // leaves Errlog.dbf untouched (mtime does not advance),
+                // so ErrlogDbfReader's stale-mtime read above correctly
+                // yields zero diagnostics and the verdict rests on the
+                // bridge report plus the re-counted *.RDB binaries —
+                // never on Errlog.dbf mtime for force_full.
+                bool hasBlockingErrors = ErrlogDbfReader.HasBlockingErrors(diagnostics);
+                bool success = report.Passed && !hasBlockingErrors;
+                int rdbCount = CountRootRdbFiles(projectDirectory);
+                string forceFullNoRdbReason = null;
+                if (forceFull && !hasBlockingErrors && rdbCount == 0)
+                {
+                    forceFullNoRdbReason = "force_full_no_rdb_emitted";
+                    success = false;
+                    var augmented = new List<CompileDiagnostic>(diagnostics);
+                    augmented.Add(new CompileDiagnostic
+                    {
+                        Severity = "ERROR",
+                        Message = "Force full compile completed without emitting any .RDB files (rdb_count=0); "
+                            + "no compiled binaries were produced for Project '" + projectName + "'.",
+                        Table = null,
+                        Record = null,
+                        Field = null,
+                        Code = null,
+                        Context = null
+                    });
+                    diagnostics = augmented;
+                }
 
                 List<object> diagnosticRows = new List<object>();
                 foreach (CompileDiagnostic diagnostic in diagnostics)
@@ -229,10 +281,18 @@ namespace CitechMcp.Core.Build
                     { "success", success },
                     { "pack_first", packFirst },
                     { "packed", packFirst },
+                    { "force_full", forceFull },
+                    { "force_full_applied", forceFull },
+                    { "rdb_count", rdbCount },
+                    { "deleted_rdb_count", deletedRdbCount },
                     { "diagnostics", diagnosticRows },
                     { "diagnostic_count", diagnosticRows.Count },
                     { "raw_text", rawText }
                 };
+                if (forceFullNoRdbReason != null)
+                {
+                    data["reason"] = forceFullNoRdbReason;
+                }
                 AddPackManifest(data, snapshot);
                 return ToolResult.Success(data,
                     snapshot != null ? snapshot.RebuildWarnings : null);
@@ -447,6 +507,50 @@ namespace CitechMcp.Core.Build
         // ------------------------------------------------------------------
         // Diagnostics resolution
         // ------------------------------------------------------------------
+
+        /// <summary>
+        /// Issue #82 (ADR-0025 Probe 2): deletes only Project-root
+        /// <c>*.RDB</c> files (case-insensitive extension, never
+        /// recursive) and returns how many were removed. Callers run
+        /// this inside the per-Project write lock after the Studio/
+        /// Runtime Lockout guards, immediately before compiling.
+        /// </summary>
+        private static int DeleteRootRdbFiles(string projectDirectory)
+        {
+            int deleted = 0;
+            foreach (string file in RootRdbFiles(projectDirectory))
+            {
+                File.Delete(file);
+                deleted++;
+            }
+
+            return deleted;
+        }
+
+        /// <summary>Count of Project-root <c>*.RDB</c> files (case-insensitive); 0 when the directory is unknown.</summary>
+        private static int CountRootRdbFiles(string projectDirectory)
+        {
+            return RootRdbFiles(projectDirectory).Count;
+        }
+
+        private static List<string> RootRdbFiles(string projectDirectory)
+        {
+            var files = new List<string>();
+            if (string.IsNullOrWhiteSpace(projectDirectory) || !Directory.Exists(projectDirectory))
+            {
+                return files;
+            }
+
+            foreach (string file in Directory.GetFiles(projectDirectory))
+            {
+                if (string.Equals(Path.GetExtension(file), ".RDB", StringComparison.OrdinalIgnoreCase))
+                {
+                    files.Add(file);
+                }
+            }
+
+            return files;
+        }
 
         private static IReadOnlyList<CompileDiagnostic> ResolveDiagnostics(CompileReport report)
         {
@@ -693,9 +797,11 @@ namespace CitechMcp.Core.Build
             return new ToolException(ex.Code, ex.Message, details);
         }
 
-        private static ToolException AugmentCompileFailure(ToolException ex, string projectName, bool packFirst, PackSnapshot snapshot)
+        private static ToolException AugmentCompileFailure(
+            ToolException ex, string projectName, bool packFirst, PackSnapshot snapshot,
+            bool forceFull = false, int deletedRdbCount = 0, string projectDirectory = null)
         {
-            if (snapshot == null && !packFirst)
+            if (snapshot == null && !packFirst && !forceFull)
             {
                 return ex;
             }
@@ -704,6 +810,10 @@ namespace CitechMcp.Core.Build
             details["project_name"] = projectName;
             details["pack_first"] = packFirst;
             details["packed"] = snapshot != null;
+            details["force_full"] = forceFull;
+            details["force_full_applied"] = forceFull;
+            details["deleted_rdb_count"] = deletedRdbCount;
+            details["rdb_count"] = CountRootRdbFiles(projectDirectory);
             details["compile_error"] = new Dictionary<string, object>
             {
                 { "code", ex.Code.ToWireString() },

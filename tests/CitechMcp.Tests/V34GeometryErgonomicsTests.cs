@@ -511,7 +511,7 @@ namespace CitechMcp.Tests
         [Fact]
         public void ToolCountRemainsExactly55()
         {
-            Assert.Equal(65, ProductionComposition.CreateRegistry().Definitions.Count);
+            Assert.Equal(66, ProductionComposition.CreateRegistry().Definitions.Count);
         }
     }
 

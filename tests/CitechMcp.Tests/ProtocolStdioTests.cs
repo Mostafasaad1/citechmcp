@@ -68,7 +68,7 @@ namespace CitechMcp.Tests
                 session.Send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
                 JObject toolsList = session.WaitForId(2);
                 JArray tools = (JArray)toolsList["result"]["tools"];
-                Assert.Equal(65, tools.Count);
+                Assert.Equal(66, tools.Count);
                 JObject diagnose = null;
                 List<string> toolNames = new List<string>();
                 foreach (JObject tool in tools)

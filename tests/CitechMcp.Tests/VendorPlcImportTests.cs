@@ -1104,7 +1104,7 @@ namespace CitechMcp.Tests
             Assert.Contains("file_path", properties.Keys);
 
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(65, registry.Definitions.Count);
+            Assert.Equal(66, registry.Definitions.Count);
             Assert.Contains(registry.Definitions, d => d.Name == "import_io_list");
         }
     }

@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using CitechMcp.Core.Runtime;
 using CitechMcp.Core.Seams;
 
 namespace CitechMcp.Server.Runtime
@@ -389,6 +390,9 @@ namespace CitechMcp.Server.Runtime
         public IRuntimeProcessRunner ProcessRunner { get; set; }
 
         public ICitectIniStore IniStore { get; set; }
+
+        /// <summary>Owned-PID Demo Mode modal seam (Issue #82); null ⇒ production Win32 handler. Only consulted when a start request accepts demo mode.</summary>
+        public IDemoModeModalHandler DemoModeModalHandler { get; set; }
 
         /// <summary>Resolves <c>Bin\Citect32.exe</c>; null ⇒ adapter default (host install root).</summary>
         public Func<string> Citect32ExePathProvider { get; set; }

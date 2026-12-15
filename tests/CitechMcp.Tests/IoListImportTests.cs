@@ -1184,7 +1184,7 @@ namespace CitechMcp.Tests
         public void ProductionComposition_RegistersImportIoListWithToolCount56()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(65, registry.Definitions.Count);
+            Assert.Equal(66, registry.Definitions.Count);
             Assert.Contains(registry.Definitions, d => d.Name == "import_io_list");
         }
 

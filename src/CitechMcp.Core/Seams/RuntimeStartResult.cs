@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using CitechMcp.Core.Runtime;
 
 namespace CitechMcp.Core.Seams
 {
@@ -41,6 +42,14 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>True only when the caller explicitly passed <c>switch_active_project:true</c>.</summary>
         public bool SwitchActiveProject { get; set; }
+
+        /// <summary>
+        /// True only when the caller explicitly passed
+        /// <c>accept_demo_mode:true</c> (Issue #82, ADR-0025 Probe
+        /// 4). Default false is fail-closed: the adapter never
+        /// enumerates or clicks any dialog.
+        /// </summary>
+        public bool AcceptDemoMode { get; set; }
     }
 
     /// <summary>
@@ -110,6 +119,23 @@ namespace CitechMcp.Core.Seams
 
         /// <summary>Adapter-composed technical last-error detail (launch exception, final probe gle, ...); null on success.</summary>
         public string LastError { get; set; }
+
+        /// <summary>
+        /// True when this start clicked the strict Probe-4 Demo Mode
+        /// OK button on an owned PID and verified the modal closed
+        /// (Issue #82). Always surfaced as <c>demo_mode_accepted</c>
+        /// in success and failure details; false whenever
+        /// <c>accept_demo_mode</c> was not passed.
+        /// </summary>
+        public bool DemoModeAccepted { get; set; }
+
+        /// <summary>
+        /// First unexpected modal captured on an owned PID during
+        /// the start poll (never clicked; Issue #82 negative
+        /// control), or null when no owned <c>#32770</c> modal other
+        /// than the verified Demo Mode modal was seen.
+        /// </summary>
+        public DemoModeModalSnapshot UnexpectedDemoModeModal { get; set; }
     }
 
     /// <summary>Outcome of a bridged <c>runtime_stop</c> attempt (ticket #31).</summary>

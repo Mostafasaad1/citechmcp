@@ -2041,6 +2041,11 @@ namespace CitechMcp.Server.GraphicsBuilder
 
         public CompileReport ProjectCompile(string projectName)
         {
+            return ProjectCompile(projectName, false);
+        }
+
+        public CompileReport ProjectCompile(string projectName, bool forceFull)
+        {
             RequireProjectName(projectName);
             ThrowIfModalDialog();
 
@@ -2071,6 +2076,15 @@ namespace CitechMcp.Server.GraphicsBuilder
                     delegate
                     {
                         ThrowIfModalDialog();
+                        // Issue #82 (Probe 2): on force_full the
+                        // "Nothing to compile" compiler modal gets the
+                        // strict Yes (ctrl 6) fallback click first;
+                        // any other compiler modal still fails fast.
+                        if (forceFull && _watchdog.TryDismissNothingToCompileDialog())
+                        {
+                            return;
+                        }
+
                         ModalDialogInfo compilerModal = _watchdog.ProbeCompilerModalNow();
                         if (compilerModal != null)
                         {
@@ -2139,6 +2153,112 @@ namespace CitechMcp.Server.GraphicsBuilder
                 Diagnostics = ParseDiagnostics(raw),
                 RawOutput = raw
             };
+        }
+
+        /// <summary>
+        /// Explicit project switch (Issue #82, ADR-0025 Probe 3):
+        /// attach/launch through the existing activation seam
+        /// (<see cref="ReadSelectedProjectOnSta"/> /
+        /// <see cref="EnsureBoundOnSta"/>) WITHOUT the fail-closed
+        /// mismatch throw, capture <c>ProjectSelected</c> before,
+        /// invoke <c>ProjectSelect</c> once only when the current
+        /// selection matches neither the registry name nor
+        /// <paramref name="expectedInternalName"/>, then poll the
+        /// readback within the injectable settle budget. The
+        /// <c>ProjectSelect</c> return value (S_OK / VT_EMPTY even
+        /// for bogus names, Probe 3) is discarded — readback is the
+        /// only signal. No move after the poll →
+        /// <c>builder_project_mismatch</c> explaining the
+        /// Studio-embedded lock.
+        /// </summary>
+        public BuilderProjectSelectionResult SelectProject(string projectName, string expectedInternalName)
+        {
+            RequireProjectName(projectName);
+            ThrowIfModalDialog();
+            return RunSta<BuilderProjectSelectionResult>("SelectProject", _attachTimeout, delegate
+            {
+                string previous = ReadSelectedProjectOnSta();
+                if (SelectedMatchesSelection(previous, projectName, expectedInternalName))
+                {
+                    if (_launchedByUs)
+                    {
+                        _launchSelectDone = true;
+                    }
+
+                    TrySuppressPropertyDialogsOnSta();
+                    MarkVerified(projectName, _verifiedPage);
+                    return new BuilderProjectSelectionResult
+                    {
+                        SelectedProject = projectName,
+                        PreviousProject = previous,
+                        Switched = false,
+                        ProjectSelectedReadback = previous,
+                        ExpectedInternalName = expectedInternalName
+                    };
+                }
+
+                // Exactly one select attempt; its return value proves nothing.
+                InvokeOnSta(MemberProjectSelect, projectName);
+                string after = ReadSelectedProjectOnSta();
+
+                if (_projectSelectSettleTimeout > TimeSpan.Zero)
+                {
+                    DateTime deadline = DateTime.UtcNow.Add(_projectSelectSettleTimeout);
+                    while (!SelectedMatchesSelection(after, projectName, expectedInternalName)
+                        && DateTime.UtcNow < deadline)
+                    {
+                        Thread.Sleep(_projectSelectPollIntervalMs);
+                        after = ReadSelectedProjectOnSta();
+                    }
+                }
+
+                if (!SelectedMatchesSelection(after, projectName, expectedInternalName))
+                {
+                    MarkUnverified();
+                    throw new ToolException(
+                        ToolErrorCode.BuilderProjectMismatch,
+                        "Graphics Builder did not switch to Project '" + projectName + "': ProjectSelected still reports '"
+                            + (after ?? "(none)") + "' after ProjectSelect. In Studio-embedded (/e) Graphics Builder, "
+                            + "project selection is locked to Citect Studio and ProjectSelect silently does nothing; "
+                            + "close Citect Studio and use a standalone Graphics Builder, then retry select_builder_project. "
+                            + "Builder was left on Project '" + (after ?? "(none)") + "'.",
+                        new Dictionary<string, object>
+                        {
+                            { "expected_project", projectName },
+                            { "expected_internal_name", expectedInternalName },
+                            { "actual_project_before", previous },
+                            { "actual_project_after", after },
+                            { "actual_project", after }
+                        });
+                }
+
+                _launchSelectDone = true;
+                TrySuppressPropertyDialogsOnSta();
+                MarkVerified(projectName, null);
+                return new BuilderProjectSelectionResult
+                {
+                    SelectedProject = projectName,
+                    PreviousProject = previous,
+                    Switched = true,
+                    ProjectSelectedReadback = after,
+                    ExpectedInternalName = expectedInternalName
+                };
+            });
+        }
+
+        private bool SelectedMatchesSelection(string selected, string projectName, string expectedInternalName)
+        {
+            if (!string.IsNullOrEmpty(selected)
+                && (string.Equals(selected, projectName, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrEmpty(expectedInternalName)
+                        && string.Equals(selected, expectedInternalName, StringComparison.OrdinalIgnoreCase))))
+            {
+                return true;
+            }
+
+            // Fall back to the ADR-0009 host-resolved PROJECT.CIT
+            // tolerance when the caller could not supply the name.
+            return SelectedMatchesProject(selected, projectName);
         }
 
         private static bool StudioProcessRunning()
