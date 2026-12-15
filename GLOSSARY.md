@@ -76,6 +76,14 @@ _Avoid_: Channel, socket
 A configured PLC, simulator, or memory data source attached to a **Port** on a **Computer** that supplies values for **Variable Tags**.
 _Avoid_: Unit, PLC, device, driver instance
 
+**Driver Preset**:
+A researched, `CtCmp32`-verified bundle of default **Board**, **Port**, and **IO Device** field values used by `provision_io_device` (such as `memory_disk`, `modbus_tcp`, `opc`, `opc_ua`, `siemens_s7`, `siemens_s7_tcp`, `ab_controllogix`, `ab_slc`, `dnp3`, or `snmp`).
+_Avoid_: Driver template, protocol profile, PLC preset
+
+**Redundant Topology**:
+A **Topology** authored by `provision_redundant_topology` containing Primary and Standby **Server** pairs (and optionally multiple **Clusters** and Primary/Standby **IO Devices**) bound across distinct **Computer** `NETADDR` endpoints.
+_Avoid_: HA cluster, failover setup, distributed layout
+
 **Variable Tag**:
 A named data point in a **Project** mapped to an **IO Device** address and optionally linked to an **Equipment** instance and item.
 _Avoid_: Point, signal, PLC tag, variable
@@ -112,9 +120,17 @@ _Avoid_: Compact, vacuum, reindex
 A structured error or warning produced by compiling a **Project**, identifying the offending table or **Cicode File**, record or line, field, code, and message.
 _Avoid_: Build log, compiler output
 
+**Force Full Compile**:
+An explicit `compile_project(force_full: true)` pass that clears stale incremental compile state so `CtCmp32` regenerates complete `.RDB` binaries and marks the **Project** compiled cleanly (including after `.ctz` archive import).
+_Avoid_: Clean build, hard rebuild, nuke compile
+
 **Canonical I/O Map**:
 A structured JSON or CSV register-to-tag specification ingested by `import_io_list` to strictly pre-validate and bulk-provision **Variable Tags** alongside optional **Alarms** and **Trend Tags** (with `dry_run` preview and configurable conflict handling).
 _Avoid_: Tag sheet, Excel dump, PLC export
+
+**Vendor PLC Export**:
+A native PLC IDE tag export—such as Rockwell Studio 5000 `.L5X` XML or Siemens TIA Portal tag CSV/XML—parsed offline by `import_io_list` (`format: "l5x" | "tia_csv" | "tia_xml" | "auto"`) into validated Citect **Variable Tags**, **Alarms**, and **Trend Tags**.
+_Avoid_: PLC dump, raw export, vendor sheet
 
 **Cross-Reference Audit**:
 An offline static integrity scan (`find_tag_references`, `audit_project`) across DBF tables, **Cicode Files**, and optionally **Graphics Pages** that traces tag usage and detects duplicate PLC addresses, dangling references, orphan tags, and broken topology or **Include** links before compile.
@@ -191,6 +207,10 @@ _Avoid_: Player, simulator, live mode
 **Computer Setup**:
 The machine-local **Runtime** configuration in `Citect.ini` that binds a workstation's host role, active **Project**, **Cluster**, and **Servers** so **Runtime** can start cleanly.
 _Avoid_: Setup wizard, machine profile, INI hack
+
+**Networked Computer Setup**:
+The opt-in `configure_computer_setup(topology_mode: "networked")` mode (extending ADR-0018) that writes `[LAN]TCPIP=1`, multi-**Cluster** client bindings, `ComputerRole` (`0`/`1`/`2`), and only the Primary/Standby **Server** sections matching the local host's `NETADDR`.
+_Avoid_: Multi-node wizard, distributed INI mode
 
 **Runtime Write Gate**:
 The explicit server opt-in safety control that defaults **Runtime** tools to read-only inspection and blocks live **Variable Tag** writes, **Alarm** control actions, and mutating **FAT Suite** steps unless explicitly enabled at startup.
