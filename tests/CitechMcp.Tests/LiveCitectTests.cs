@@ -428,7 +428,7 @@ namespace CitechMcp.Tests
             // list_starter_styles tool (ticket #38) plus the additive V3
             // configure_computer_setup tool (ticket #40).
             // Issue #72 + #70 (V4.0): + export/import archive + find_tag_references/audit_project (55 -> 59).
-            Assert.Equal(65, registry.Definitions.Count);
+            Assert.Equal(66, registry.Definitions.Count);
             string[] names = registry.Definitions.Select(d => d.Name).ToArray();
             Assert.Contains("diagnose_environment", names);
             Assert.Contains("create_project", names);
@@ -3338,8 +3338,8 @@ namespace CitechMcp.Tests
 
                     // ---------- Step 1: tools/list == 55 ----------
                     JArray tools = client.ListTools();
-                    _output.WriteLine("V31 tools/list count=" + tools.Count + " (expected exactly 65).");
-                    Assert.Equal(65, tools.Count);
+                    _output.WriteLine("V31 tools/list count=" + tools.Count + " (expected exactly 66).");
+                    Assert.Equal(66, tools.Count);
 
                     // ---------- Step A: starter styles ----------
                     JObject stylesData = V31RequireData(
@@ -4494,8 +4494,8 @@ namespace CitechMcp.Tests
 
                     // ---------- Protocol & resource gate ----------
                     JArray tools = client.ListTools();
-                    _output.WriteLine("V32 tools/list count=" + tools.Count + " (expected exactly 65).");
-                    Assert.Equal(65, tools.Count);
+                    _output.WriteLine("V32 tools/list count=" + tools.Count + " (expected exactly 66).");
+                    Assert.Equal(66, tools.Count);
 
                     JArray resources = client.ListResources();
                     var resourceUris = new List<string>();
@@ -5955,8 +5955,8 @@ namespace CitechMcp.Tests
                     _output.WriteLine("V33 initialize capabilities=" + capabilities.ToString(Formatting.None) + ".");
 
                     JArray tools = client.ListTools();
-                    _output.WriteLine("V33 tools/list count=" + tools.Count + " (expected exactly 65).");
-                    Assert.Equal(65, tools.Count);
+                    _output.WriteLine("V33 tools/list count=" + tools.Count + " (expected exactly 66).");
+                    Assert.Equal(66, tools.Count);
 
                     JArray resources = client.ListResources();
                     var resourceUris = new List<string>();
@@ -7873,8 +7873,8 @@ namespace CitechMcp.Tests
                         + (capabilities == null ? "(null)" : capabilities.ToString(Formatting.None)));
 
                     JArray tools = client.ListTools();
-                    _output.WriteLine("V34 tools/list count=" + tools.Count + " (expected exactly 65).");
-                    Assert.Equal(65, tools.Count);
+                    _output.WriteLine("V34 tools/list count=" + tools.Count + " (expected exactly 66).");
+                    Assert.Equal(66, tools.Count);
 
                     JArray resources = client.ListResources();
                     var resourceUris = new List<string>();
@@ -8877,8 +8877,8 @@ namespace CitechMcp.Tests
                         if (t != null && t["name"] != null) toolNames.Add((string)t["name"]);
                     }
 
-                    _output.WriteLine("V40 tools/list count=" + tools.Count + " (expected exactly 65).");
-                    Assert.Equal(65, tools.Count);
+                    _output.WriteLine("V40 tools/list count=" + tools.Count + " (expected exactly 66).");
+                    Assert.Equal(66, tools.Count);
                     foreach (string expected in new[]
                     {
                         "runtime_list_alarms", "runtime_alarm_action", "runtime_query_trends",
@@ -9825,7 +9825,7 @@ namespace CitechMcp.Tests
                 _output.WriteLine("V40 pump simulator pid 9904 untouched (same process name + start time).");
             }
 
-            _output.WriteLine("V40 gate complete: 65 tools, canonical I/O import dry-run+live, find_tag_references, audit clean with induced defect caught & fixed, .ctz export/import round-trip + duplicate guard, 0-error compile, live alarms (list/ack/disable/enable), trend query, FAT suite with auto-restore + out-of-Project reports — all proved.");
+            _output.WriteLine("V40 gate complete: 66 tools, canonical I/O import dry-run+live, find_tag_references, audit clean with induced defect caught & fixed, .ctz export/import round-trip + duplicate guard, 0-error compile, live alarms (list/ack/disable/enable), trend query, FAT suite with auto-restore + out-of-Project reports — all proved.");
         }
 
         private static bool V31NameContains(string name, params string[] tokens)

@@ -682,8 +682,17 @@ namespace CitechMcp.Tests.Fakes
         /// <summary>Optional hook invoked inside ProjectCompile (simulates CtCmp32 side effects such as Errlog.dbf writes).</summary>
         public Action OnProjectCompile { get; set; }
 
+        /// <summary>Force-full flag passed to the most recent <see cref="ProjectCompile(string, bool)"/> call (Issue #82).</summary>
+        public bool LastCompileForceFull { get; private set; }
+
         public CompileReport ProjectCompile(string projectName)
         {
+            return ProjectCompile(projectName, false);
+        }
+
+        public CompileReport ProjectCompile(string projectName, bool forceFull)
+        {
+            LastCompileForceFull = forceFull;
             CallLog.Add("ProjectCompile");
             ThrowIfModalDialog();
             ThrowIfProjectMismatch(projectName);
@@ -785,6 +794,78 @@ namespace CitechMcp.Tests.Fakes
             }
 
             return PageAppearanceToReturn;
+        }
+
+        /// <summary>When true, SelectProject simulates the Studio-embedded no-op: selection never moves and the fake fails builder_project_mismatch (Issue #82, Probe 3).</summary>
+        public bool SelectProjectNoOp { get; set; }
+
+        /// <summary>When set, SelectProject throws this after logging the attempt.</summary>
+        public Exception SelectProjectFailure { get; set; }
+
+        /// <summary>Project name passed to the most recent SelectProject call.</summary>
+        public string LastSelectProjectName { get; private set; }
+
+        /// <summary>Expected internal name passed to the most recent SelectProject call.</summary>
+        public string LastSelectExpectedInternalName { get; private set; }
+
+        public int SelectProjectCallCount
+        {
+            get { return CallLog.FindAll(entry => entry == "SelectProject").Count; }
+        }
+
+        public BuilderProjectSelectionResult SelectProject(string projectName, string expectedInternalName)
+        {
+            CallLog.Add("SelectProject");
+            LastSelectProjectName = projectName;
+            LastSelectExpectedInternalName = expectedInternalName;
+            ThrowIfModalDialog();
+            if (SelectProjectFailure != null)
+            {
+                throw SelectProjectFailure;
+            }
+
+            string previous = ActiveProject;
+            if (string.Equals(previous, projectName, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(expectedInternalName)
+                    && string.Equals(previous, expectedInternalName, StringComparison.OrdinalIgnoreCase)))
+            {
+                return new BuilderProjectSelectionResult
+                {
+                    SelectedProject = projectName,
+                    PreviousProject = previous,
+                    Switched = false,
+                    ProjectSelectedReadback = previous,
+                    ExpectedInternalName = expectedInternalName
+                };
+            }
+
+            if (SelectProjectNoOp)
+            {
+                throw new ToolException(
+                    ToolErrorCode.BuilderProjectMismatch,
+                    "Graphics Builder did not switch to Project '" + projectName + "': ProjectSelected still reports '"
+                        + (previous ?? "(none)") + "' after ProjectSelect. In Studio-embedded (/e) Graphics Builder, "
+                        + "project selection is locked to Citect Studio; close Citect Studio and use a standalone "
+                        + "Graphics Builder, then retry select_builder_project.",
+                    new Dictionary<string, object>
+                    {
+                        { "expected_project", projectName },
+                        { "expected_internal_name", expectedInternalName },
+                        { "actual_project_before", previous },
+                        { "actual_project_after", previous },
+                        { "actual_project", previous }
+                    });
+            }
+
+            ActiveProject = projectName;
+            return new BuilderProjectSelectionResult
+            {
+                SelectedProject = projectName,
+                PreviousProject = previous,
+                Switched = true,
+                ProjectSelectedReadback = projectName,
+                ExpectedInternalName = expectedInternalName
+            };
         }
 
         public ModalDialogInfo DetectModalDialog()

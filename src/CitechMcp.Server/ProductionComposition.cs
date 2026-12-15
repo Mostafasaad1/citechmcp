@@ -71,6 +71,10 @@ namespace CitechMcp.Server
     /// (64 → 65), the multi-Cluster/Primary-Standby Topology provisioning
     /// batch, and extends <c>configure_computer_setup</c> with opt-in
     /// <c>topology_mode: "networked"</c> (no new tool).
+    /// Issue #82 (V4.1, ADR-0025) adds <c>select_builder_project</c>
+    /// (65 → 66), extends <c>compile_project</c> with
+    /// <c>force_full</c> and <c>runtime_start</c> with
+    /// <c>accept_demo_mode</c> (no other new tools).
     /// </summary>
     internal static class ProductionComposition
     {
@@ -125,6 +129,7 @@ namespace CitechMcp.Server
             registry.Register(DeleteGraphicsPageTool.CreateDefinition());
             registry.Register(MutateGraphicsPageTool.CreateDefinition());
             registry.Register(PreviewGraphicsPageTool.CreateDefinition());
+            registry.Register(SelectBuilderProjectTool.CreateDefinition());
             registry.Register(RuntimeStatusTool.CreateDefinition());
             registry.Register(RuntimeReadTagsTool.CreateDefinition());
             registry.Register(RuntimeCaptureScreenshotTool.CreateDefinition());

@@ -153,6 +153,40 @@ namespace CitechMcp.Core.Seams
         /// <summary>Run <c>ProjectCompile</c> and return the parsed <b>Compile Report</b>.</summary>
         CompileReport ProjectCompile(string projectName);
 
+        /// <summary>
+        /// Run <c>ProjectCompile</c> with the force-full flag
+        /// (Issue #82, ADR-0025 Probe 2): when
+        /// <paramref name="forceFull"/> is true the caller has
+        /// already deleted the Project root <c>*.RDB</c> files under
+        /// the write lock, and the bridge may click <b>Yes</b>
+        /// (control ID 6) strictly on the <c>#32770</c>
+        /// "Citect Compiler" / "Nothing to compile" modal signature
+        /// as a fallback if it still appears — never No (ID 7). A
+        /// clean full compile that leaves <c>Errlog.dbf</c>
+        /// untouched (zero diagnostics) is not treated as stale.
+        /// Implementations delegate the plain overload with false.
+        /// </summary>
+        CompileReport ProjectCompile(string projectName, bool forceFull);
+
+        /// <summary>
+        /// Explicitly select <paramref name="projectName"/> as the
+        /// Builder's active <b>Project</b> (Issue #82, ADR-0025
+        /// Probe 3; extends ADR-0009): attaches (or launches through
+        /// the existing activation seam) WITHOUT the fail-closed
+        /// mismatch guard, reads <c>ProjectSelected</c> before,
+        /// invokes <c>ProjectSelect(projectName)</c> once when the
+        /// current selection matches neither the registry name nor
+        /// <paramref name="expectedInternalName"/> (the
+        /// <c>PROJECT.CIT</c> internal name, when readable), then
+        /// polls the readback and succeeds only on a case-insensitive
+        /// match. The <c>ProjectSelect</c> return value is never
+        /// trusted; a readback that does not move (Studio-embedded
+        /// Builder) fails <c>builder_project_mismatch</c> with
+        /// before/after evidence. All other bridge lanes keep the
+        /// ADR-0009 fail-closed guard untouched.
+        /// </summary>
+        BuilderProjectSelectionResult SelectProject(string projectName, string expectedInternalName);
+
         /// <summary>Run <b>Pack</b>: remove logically deleted records and rebuild clean indexes.</summary>
         void PackProject(string projectName);
 

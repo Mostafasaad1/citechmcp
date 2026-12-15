@@ -1357,10 +1357,10 @@ namespace CitechMcp.Tests
         // --------------------------------------------------------------
 
         [Fact]
-        public void Registration_ToolCount65AndSchemasDocumentNewArguments()
+        public void Registration_ToolCount66AndSchemasDocumentNewArguments()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(65, registry.Definitions.Count);
+            Assert.Equal(66, registry.Definitions.Count);
             Assert.Contains("provision_redundant_topology", registry.Definitions.Select(d => d.Name).ToList());
 
             ToolDefinition redundant = ProvisionRedundantTopologyTool.CreateDefinition();

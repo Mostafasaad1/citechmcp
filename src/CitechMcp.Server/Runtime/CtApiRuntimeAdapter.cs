@@ -115,6 +115,7 @@ namespace CitechMcp.Server.Runtime
             _hostEnvironment = hostEnvironment;
             RuntimeLifecycleOptions lifecycleOptions = lifecycle ?? new RuntimeLifecycleOptions();
             _processRunner = lifecycleOptions.ProcessRunner ?? new SystemRuntimeProcessRunner();
+            _demoModeModalHandler = lifecycleOptions.DemoModeModalHandler ?? new Win32DemoModeModalHandler();
             // Ticket #37: the shared Core ICitectIniStore seam (production
             // FileCitectIniStore over the --user-root-isolated Core path
             // resolver) replaces the former Server-local file store.

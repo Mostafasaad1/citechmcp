@@ -1207,6 +1207,7 @@ namespace CitechMcp.Core.Runtime
         {
             string projectName = ReadRequiredProjectName(arguments);
             bool switchActiveProject = TopologyToolArguments.GetBool(arguments, "switch_active_project", false);
+            bool acceptDemoMode = TopologyToolArguments.GetBool(arguments, "accept_demo_mode", false);
             string projectDirectory = ResolveRuntimeProjectDirectoryOrThrow(projectName);
 
             ICtApiRuntimeBridge bridge = RequireBridge();
@@ -1214,7 +1215,8 @@ namespace CitechMcp.Core.Runtime
             {
                 ProjectName = projectName,
                 ProjectDirectory = projectDirectory,
-                SwitchActiveProject = switchActiveProject
+                SwitchActiveProject = switchActiveProject,
+                AcceptDemoMode = acceptDemoMode
             });
 
             if (result == null)
@@ -1224,7 +1226,11 @@ namespace CitechMcp.Core.Runtime
                 throw new ToolException(
                     ToolErrorCode.InternalError,
                     message,
-                    new Dictionary<string, object> { { "project_name", projectName } });
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "demo_mode_accepted", false }
+                    });
             }
 
             switch (result.Outcome)
@@ -1243,6 +1249,7 @@ namespace CitechMcp.Core.Runtime
                         { "backups", new List<string>(StringsOf(result.Backups)) },
                         { "ini_path", result.IniPath },
                         { "attempted_form", result.AttemptedForm },
+                        { "demo_mode_accepted", result.DemoModeAccepted },
                         { "launched_pid", result.LaunchedPid.HasValue ? (object)result.LaunchedPid.Value : null }
                     };
                     return ToolResult.Success(started);
@@ -1257,6 +1264,7 @@ namespace CitechMcp.Core.Runtime
                         { "pids", new List<int>(PidsOf(result.Pids)) },
                         { "observed_processes", ServersWire(result.ObservedProcesses) },
                         { "ini_switched", result.IniSwitched },
+                        { "demo_mode_accepted", result.DemoModeAccepted },
                         { "backups", new List<string>(StringsOf(result.Backups)) }
                     };
                     string message = "A Citect Runtime is already running (pids: "
@@ -1274,7 +1282,8 @@ namespace CitechMcp.Core.Runtime
                     var details = new Dictionary<string, object>
                     {
                         { "project_name", projectName },
-                        { "project_directory", result.ProjectDirectory ?? projectDirectory }
+                        { "project_directory", result.ProjectDirectory ?? projectDirectory },
+                        { "demo_mode_accepted", result.DemoModeAccepted }
                     };
                     LogWarning("runtime_start refused (outcome=not_found) for Project '" + projectName + "'.");
                     throw new ToolException(
@@ -1325,6 +1334,16 @@ namespace CitechMcp.Core.Runtime
                             + " is recorded in details; while any session processes linger they are owned by "
                             + "this server session and can be terminated with runtime_stop."
                         : "No launched process was recorded.";
+                    if (result.UnexpectedDemoModeModal != null)
+                    {
+                        pidFact += " An unexpected modal dialog on an owned Runtime pid (class '"
+                            + (result.UnexpectedDemoModeModal.ClassName ?? string.Empty) + "', title '"
+                            + (result.UnexpectedDemoModeModal.Title ?? string.Empty) + "': "
+                            + result.UnexpectedDemoModeModal.Text
+                            + ") was never clicked — only the exact Demo Mode 'No protection key found' "
+                            + "modal with OK control ID 1 may be auto-accepted, and only with "
+                            + "accept_demo_mode:true (captured modal details are in details.unexpected_modal).";
+                    }
                     string message = "Runtime start failed for Project '" + projectName
                         + "': the attempted launch form '" + (result.AttemptedForm ?? "(none)")
                         + "' did not reach a connectable Runtime"
@@ -1480,7 +1499,7 @@ namespace CitechMcp.Core.Runtime
         private static Dictionary<string, object> StartFailureDetails(
             RuntimeStartResult result, string projectName, string projectDirectory)
         {
-            return new Dictionary<string, object>
+            var details = new Dictionary<string, object>
             {
                 { "project_name", projectName },
                 { "project_directory", result.ProjectDirectory ?? projectDirectory },
@@ -1495,7 +1514,25 @@ namespace CitechMcp.Core.Runtime
                 { "ini_lastdatabase_value", result.IniLastDatabaseValue },
                 { "index_file_count", result.IndexFileCount },
                 { "database_file_count", result.DatabaseFileCount },
-                { "last_error", result.LastError }
+                { "last_error", result.LastError },
+                { "demo_mode_accepted", result.DemoModeAccepted }
+            };
+            if (result.UnexpectedDemoModeModal != null)
+            {
+                details["unexpected_modal"] = UnexpectedModalWire(result.UnexpectedDemoModeModal);
+            }
+
+            return details;
+        }
+
+        private static Dictionary<string, object> UnexpectedModalWire(DemoModeModalSnapshot modal)
+        {
+            return new Dictionary<string, object>
+            {
+                { "class_name", modal.ClassName },
+                { "title", modal.Title },
+                { "text", modal.Text },
+                { "pid", modal.OwnerPid }
             };
         }
 

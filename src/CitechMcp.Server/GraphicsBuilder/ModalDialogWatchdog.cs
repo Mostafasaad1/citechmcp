@@ -51,6 +51,9 @@ namespace CitechMcp.Server.GraphicsBuilder
         private static readonly string[] NeverDismissTitleFragments = { "pack", "compile", "progress", "cancel" };
 
         private const int IdCancel = 2;
+
+        /// <summary>Probe-2 locked Yes button control ID on the "Nothing to compile" modal (never No, ID 7).</summary>
+        private const int IdYes = 6;
         private const uint BmClick = 0x00F5;
 
         internal static bool IsAllowListedDialogTitle(string title)
@@ -110,6 +113,140 @@ namespace CitechMcp.Server.GraphicsBuilder
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// First Button control whose normalized text is "Yes" AND
+        /// whose dialog control ID is exactly 6 (Probe 2); null when
+        /// none. A "Yes" button with any other ID — and always the
+        /// "No" button (ID 7) — is never returned.
+        /// </summary>
+        internal static IntPtr? FindNothingToCompileYesButton(IReadOnlyList<DialogControlInfo> controls)
+        {
+            if (controls == null)
+            {
+                return null;
+            }
+
+            foreach (DialogControlInfo control in controls)
+            {
+                if (!string.Equals(control.ClassName, "BUTTON", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (control.ControlId != IdYes)
+                {
+                    continue;
+                }
+
+                string text = (control.Text ?? string.Empty).Replace("&", string.Empty).Trim();
+                if (string.Equals(text, "Yes", StringComparison.OrdinalIgnoreCase))
+                {
+                    return control.Hwnd;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Strict Probe-2 signature for the force-full fallback modal:
+        /// top-level class exactly <c>#32770</c>, title exactly
+        /// "Citect Compiler", a child <c>Static</c> containing
+        /// "Nothing to compile", and a Yes button with control ID 6.
+        /// Pure classification over collected controls (unit-testable
+        /// without Win32), mirroring <see cref="IsBlockingCompilerDialog"/>.
+        /// </summary>
+        internal static bool IsNothingToCompileModal(string className, string title, IReadOnlyList<DialogControlInfo> controls)
+        {
+            if (!string.Equals(className, "#32770", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (!string.Equals((title ?? string.Empty).Trim(), "Citect Compiler", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (FindNothingToCompileYesButton(controls) == null || controls == null)
+            {
+                return false;
+            }
+
+            foreach (DialogControlInfo control in controls)
+            {
+                if (!string.Equals(control.ClassName, "STATIC", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string text = control.Text ?? string.Empty;
+                if (text.IndexOf("Nothing to compile", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Force-full fallback (Issue #82, Probe 2): clicks ONLY the
+        /// verified Yes button (control ID 6) on a CtCmp32-owned
+        /// "Nothing to compile" modal matching
+        /// <see cref="IsNothingToCompileModal"/>, bounded retries,
+        /// verified gone afterwards. Never clicks No (ID 7) and
+        /// never touches any other dialog. Returns true when a
+        /// matching dialog was dismissed.
+        /// </summary>
+        public bool TryDismissNothingToCompileDialog()
+        {
+            HashSet<int> pids = CompilerProcessIds();
+            if (pids.Count == 0)
+            {
+                return false;
+            }
+
+            bool dismissedAny = false;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                IntPtr dialog = FindNothingToCompileDialog(pids);
+                if (dialog == IntPtr.Zero)
+                {
+                    break;
+                }
+
+                IntPtr? yes = FindNothingToCompileYesButton(CollectControls(dialog));
+                if (yes == null)
+                {
+                    break;
+                }
+
+                NativeMethods.PostMessage(yes.Value, BmClick, IntPtr.Zero, IntPtr.Zero);
+                Thread.Sleep(250);
+                if (!NativeMethods.IsWindow(dialog))
+                {
+                    dismissedAny = true;
+                    break;
+                }
+            }
+
+            return dismissedAny;
+        }
+
+        private static IntPtr FindNothingToCompileDialog(HashSet<int> pids)
+        {
+            IntPtr found = IntPtr.Zero;
+            EnumTopWindows(pids, delegate(IntPtr hwnd, string cls, string title)
+            {
+                if (found == IntPtr.Zero && IsNothingToCompileModal(cls, title, CollectControls(hwnd)))
+                {
+                    found = hwnd;
+                }
+            });
+            return found;
         }
 
         /// <summary>
