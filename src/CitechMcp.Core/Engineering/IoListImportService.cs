@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
+using System.Xml.Linq;
 using CitechMcp.Core.Backups;
 using CitechMcp.Core.Build;
 using CitechMcp.Core.Dbf;
@@ -137,6 +138,14 @@ namespace CitechMcp.Core.Engineering
             public Dictionary<string, string> TrendStorage = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
 
+        private sealed class ParsedInput
+        {
+            public List<Dictionary<string, object>> Rows = new List<Dictionary<string, object>>();
+            public string DetectedFormat = "canonical";
+            public List<object> SkippedObjects = new List<object>();
+            public List<string> VendorWarnings = new List<string>();
+        }
+
         private readonly ToolContext _context;
 
         public IoListImportService(ToolContext context)
@@ -185,16 +194,215 @@ namespace CitechMcp.Core.Engineering
                 defaultCluster = null;
             }
 
-            List<Dictionary<string, object>> rawRows = ParseInputRows(arguments, projectName);
+            // Issue #79 (V4.1 Track 2): vendor-format selector and options.
+            string formatArg = TopologyToolArguments.OptionalString(arguments, "format");
+            string explicitFormat = string.IsNullOrWhiteSpace(formatArg)
+                ? "auto"
+                : formatArg.Trim().ToLowerInvariant();
+            if (explicitFormat != "auto" && explicitFormat != "canonical" && explicitFormat != "l5x"
+                && explicitFormat != "tia_csv" && explicitFormat != "tia_xml")
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument 'format' must be 'auto', 'canonical', 'l5x', 'tia_csv', or 'tia_xml'.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "invalid_format" },
+                        { "format", explicitFormat },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Argument 'format' must be 'auto', 'canonical', 'l5x', 'tia_csv', or 'tia_xml'.", "format"))
+                        }
+                    }));
+            }
+
+            int maxArrayElements = TopologyToolArguments.GetInt(arguments, "max_array_elements", 64);
+            if (maxArrayElements < 1 || maxArrayElements > 512)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument 'max_array_elements' must be between 1 and 512.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "reason", "invalid_max_array_elements" },
+                        { "max_array_elements", maxArrayElements },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Argument 'max_array_elements' must be between 1 and 512.", "max_array_elements"))
+                        }
+                    }));
+            }
+
+            string defaultUnit = TopologyToolArguments.OptionalString(arguments, "default_unit");
+            if (string.IsNullOrWhiteSpace(defaultUnit))
+            {
+                defaultUnit = TopologyToolArguments.OptionalString(arguments, "io_device_name");
+            }
+
+            defaultUnit = string.IsNullOrWhiteSpace(defaultUnit) ? null : defaultUnit.Trim();
+            string tagPrefix = TopologyToolArguments.OptionalString(arguments, "tag_prefix");
+
+            ParsedInput parsed = ParseInput(
+                arguments, projectName, explicitFormat, defaultUnit, tagPrefix, maxArrayElements);
+
+            if (!string.Equals(parsed.DetectedFormat, "canonical", StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrWhiteSpace(defaultUnit))
+            {
+                throw VendorValidation(
+                    projectName,
+                    "Argument 'default_unit' (or 'io_device_name') is required when importing vendor format '"
+                    + parsed.DetectedFormat + "' (Rockwell/Siemens exports do not embed Citect IO Device names).",
+                    "default_unit",
+                    parsed.DetectedFormat,
+                    parsed);
+            }
+
+            if (parsed.Rows.Count == 0)
+            {
+                throw VendorValidation(
+                    projectName,
+                    "The " + parsed.DetectedFormat + " input contains no importable rows "
+                    + "(all entries were skipped; see skipped_rows).",
+                    "rows",
+                    parsed.DetectedFormat,
+                    parsed);
+            }
+
+            List<Dictionary<string, object>> rawRows = string.Equals(parsed.DetectedFormat, "canonical", StringComparison.OrdinalIgnoreCase)
+                ? ApplyCanonicalDefaults(parsed.Rows, defaultUnit, tagPrefix)
+                : parsed.Rows;
 
             if (dryRun)
             {
-                return ExecuteImport(projectName, rawRows, conflictPolicy, defaultCluster, dryRun: true);
+                return ExecuteImport(projectName, rawRows, conflictPolicy, defaultCluster, dryRun: true,
+                    detectedFormat: parsed.DetectedFormat,
+                    skippedRows: parsed.SkippedObjects,
+                    vendorWarnings: parsed.VendorWarnings);
             }
 
             using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
             {
-                return ExecuteImport(projectName, rawRows, conflictPolicy, defaultCluster, dryRun: false);
+                return ExecuteImport(projectName, rawRows, conflictPolicy, defaultCluster, dryRun: false,
+                    detectedFormat: parsed.DetectedFormat,
+                    skippedRows: parsed.SkippedObjects,
+                    vendorWarnings: parsed.VendorWarnings);
+            }
+        }
+
+        private static ToolException VendorValidation(
+            string projectName,
+            string message,
+            string field,
+            string detectedFormat,
+            ParsedInput parsed)
+        {
+            List<string> warnings = parsed != null && parsed.VendorWarnings != null
+                ? new List<string>(parsed.VendorWarnings)
+                : new List<string>();
+            List<object> skipped = parsed != null && parsed.SkippedObjects != null
+                ? parsed.SkippedObjects
+                : new List<object>();
+            return TopologyToolArguments.Validation(
+                message,
+                TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "detected_format", detectedFormat ?? string.Empty },
+                    { "skipped_rows", skipped },
+                    { "warnings", warnings.Cast<object>().ToList() },
+                    { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(message, field)) }
+                }));
+        }
+
+        private static ToolException FormatMismatchValidation(
+            string projectName,
+            string explicitFormat,
+            string detectedFormat,
+            string field)
+        {
+            string message = "Argument 'format' value '" + explicitFormat
+                + "' does not match the detected input format '" + detectedFormat + "'.";
+            return TopologyToolArguments.Validation(
+                message,
+                TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "detected_format", detectedFormat ?? string.Empty },
+                    { "format", explicitFormat ?? string.Empty },
+                    { "skipped_rows", new List<object>() },
+                    { "warnings", new List<object>() },
+                    { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(message, field)) }
+                }));
+        }
+
+        private static void EnsureExplicitFormatMatches(string projectName, string explicitFormat, string detectedFormat, string field)
+        {
+            if (!string.Equals(explicitFormat, "auto", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(explicitFormat, detectedFormat, StringComparison.OrdinalIgnoreCase))
+            {
+                throw FormatMismatchValidation(projectName, explicitFormat, detectedFormat, field);
+            }
+        }
+
+        private static List<Dictionary<string, object>> ApplyCanonicalDefaults(
+            List<Dictionary<string, object>> rows,
+            string defaultUnit,
+            string tagPrefix)
+        {
+            string sanitizedPrefix = VendorPlcNaming.SanitizeCore(tagPrefix);
+            List<Dictionary<string, object>> result = new List<Dictionary<string, object>>();
+            foreach (Dictionary<string, object> row in rows)
+            {
+                Dictionary<string, object> copy = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<string, object> entry in row)
+                {
+                    copy[entry.Key] = entry.Value;
+                }
+
+                if (sanitizedPrefix.Length > 0)
+                {
+                    string existingName = GetString(row, "name", "tag_name", "tagname");
+                    if (existingName.Length > 0)
+                    {
+                        RemoveKeys(copy, "name", "tag_name", "tagname");
+                        copy["name"] = VendorPlcNaming.ApplyPrefix(tagPrefix, existingName);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(defaultUnit))
+                {
+                    string existingUnit = GetString(row, "unit", "io_device", "iodevice", "device");
+                    if (existingUnit.Length == 0)
+                    {
+                        RemoveKeys(copy, "unit", "io_device", "iodevice", "device");
+                        copy["unit"] = defaultUnit.Trim();
+                    }
+                }
+
+                result.Add(copy);
+            }
+
+            return result;
+        }
+
+        private static void RemoveKeys(Dictionary<string, object> row, params string[] aliases)
+        {
+            List<string> toRemove = new List<string>();
+            foreach (string key in row.Keys)
+            {
+                foreach (string alias in aliases)
+                {
+                    if (string.Equals(key.Trim(), alias, StringComparison.OrdinalIgnoreCase))
+                    {
+                        toRemove.Add(key);
+                        break;
+                    }
+                }
+            }
+
+            foreach (string key in toRemove)
+            {
+                row.Remove(key);
             }
         }
 
@@ -203,7 +411,10 @@ namespace CitechMcp.Core.Engineering
             List<Dictionary<string, object>> rawRows,
             string conflictPolicy,
             string defaultCluster,
-            bool dryRun)
+            bool dryRun,
+            string detectedFormat,
+            List<object> skippedRows,
+            List<string> vendorWarnings)
         {
             ChainResult chain = BuildChain(projectName);
             LoadedTable ownVariable = LoadOwnTable(chain.Own, DomainTableCatalog.Get(DomainTable.VariableTags), "NAME", "variable_tags");
@@ -289,12 +500,22 @@ namespace CitechMcp.Core.Engineering
 
             if (issues.Count > 0)
             {
+                List<string> mergedWarnings = new List<string>();
+                if (vendorWarnings != null)
+                {
+                    mergedWarnings.AddRange(vendorWarnings);
+                }
+
+                mergedWarnings.AddRange(chain.Warnings);
                 Dictionary<string, object> details = new Dictionary<string, object>
                 {
                     { "project_name", chain.Own.Name },
                     { "dry_run", dryRun },
                     { "conflict_policy", conflictPolicy },
                     { "rows_parsed", plans.Count },
+                    { "detected_format", detectedFormat ?? "canonical" },
+                    { "skipped_rows", skippedRows ?? new List<object>() },
+                    { "warnings", mergedWarnings.Cast<object>().ToList() },
                     { "issues", issues }
                 };
                 if (duplicateEntries.Count > 0)
@@ -313,15 +534,21 @@ namespace CitechMcp.Core.Engineering
                     details);
             }
 
-            List<string> warnings = new List<string>(chain.Warnings);
+            List<string> warnings = new List<string>();
+            if (vendorWarnings != null)
+            {
+                warnings.AddRange(vendorWarnings);
+            }
+
+            warnings.AddRange(chain.Warnings);
 
             if (dryRun)
             {
-                return BuildDryRunResult(chain, plans, warnings, conflictPolicy);
+                return BuildDryRunResult(chain, plans, warnings, conflictPolicy, detectedFormat, skippedRows);
             }
 
             return BuildLiveResult(chain, plans, warnings, conflictPolicy,
-                ownVariable, ownDigital, ownAnalog, ownTrend);
+                ownVariable, ownDigital, ownAnalog, ownTrend, detectedFormat, skippedRows);
         }
 
         // ------------------------------------------------------------------
@@ -1708,13 +1935,16 @@ namespace CitechMcp.Core.Engineering
             return planned;
         }
 
-        private static ToolResult BuildDryRunResult(ChainResult chain, List<RowPlan> plans, List<string> warnings, string conflictPolicy)
+        private static ToolResult BuildDryRunResult(ChainResult chain, List<RowPlan> plans, List<string> warnings, string conflictPolicy, string detectedFormat, List<object> skippedRows)
         {
             Dictionary<string, object> data = new Dictionary<string, object>
             {
                 { "project_name", chain.Own.Name },
                 { "dry_run", true },
                 { "conflict_policy", conflictPolicy },
+                { "detected_format", detectedFormat ?? "canonical" },
+                { "skipped_rows", skippedRows ?? new List<object>() },
+                { "skipped_rows_count", skippedRows != null ? skippedRows.Count : 0 },
                 { "rows_parsed", plans.Count },
                 { "tags_to_create", plans.Count(p => p.TagAction == ActionCreate) },
                 { "tags_to_update", plans.Count(p => p.TagAction == ActionUpdate) },
@@ -1739,7 +1969,9 @@ namespace CitechMcp.Core.Engineering
             LoadedTable ownVariable,
             LoadedTable ownDigital,
             LoadedTable ownAnalog,
-            LoadedTable ownTrend)
+            LoadedTable ownTrend,
+            string detectedFormat,
+            List<object> skippedRows)
         {
             string operationId = Guid.NewGuid().ToString("N");
             string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
@@ -1874,6 +2106,9 @@ namespace CitechMcp.Core.Engineering
                 { "project_name", chain.Own.Name },
                 { "dry_run", false },
                 { "conflict_policy", conflictPolicy },
+                { "detected_format", detectedFormat ?? "canonical" },
+                { "skipped_rows", skippedRows ?? new List<object>() },
+                { "skipped_rows_count", skippedRows != null ? skippedRows.Count : 0 },
                 { "rows_parsed", plans.Count },
                 { "operation_id", operationId },
                 { "backup_id", operationId },
@@ -1973,25 +2208,167 @@ namespace CitechMcp.Core.Engineering
         // Input parsing (rows / csv_content / file_path)
         // ------------------------------------------------------------------
 
-        private static List<Dictionary<string, object>> ParseInputRows(
+        private static ParsedInput CanonicalParsed(List<Dictionary<string, object>> rows)
+        {
+            return new ParsedInput
+            {
+                Rows = rows ?? new List<Dictionary<string, object>>(),
+                DetectedFormat = "canonical",
+                SkippedObjects = new List<object>(),
+                VendorWarnings = new List<string>()
+            };
+        }
+
+        private static ParsedInput VendorParsed(VendorParseResult result)
+        {
+            return new ParsedInput
+            {
+                Rows = result.Rows,
+                DetectedFormat = result.DetectedFormat,
+                SkippedObjects = result.SkippedAsObjects(),
+                VendorWarnings = result.Warnings
+            };
+        }
+
+        private static string DetectXmlFormat(string xml, string projectName, string field)
+        {
+            XDocument document;
+            try
+            {
+                document = VendorXml.LoadSecure(xml, "XML");
+            }
+            catch (VendorPlcParseException ex)
+            {
+                throw InputValidation(projectName, ex.Message, field);
+            }
+
+            XElement root = document.Root;
+            if (root == null)
+            {
+                throw InputValidation(projectName, "XML content has no root element.", field);
+            }
+
+            string rootName = root.Name.LocalName ?? string.Empty;
+            if (string.Equals(rootName, "RSLogix5000Content", StringComparison.OrdinalIgnoreCase))
+            {
+                return "l5x";
+            }
+
+            if (string.Equals(rootName, "Document", StringComparison.OrdinalIgnoreCase))
+            {
+                return "tia_xml";
+            }
+
+            foreach (XElement descendant in root.DescendantsAndSelf())
+            {
+                string local = descendant.Name.LocalName ?? string.Empty;
+                if (local.StartsWith("SW.Tags.", StringComparison.OrdinalIgnoreCase)
+                    || local.StartsWith("SW.Blocks.", StringComparison.OrdinalIgnoreCase))
+                {
+                    return "tia_xml";
+                }
+            }
+
+            throw InputValidation(
+                projectName,
+                "XML content root '" + rootName + "' is neither a Rockwell L5X export "
+                + "(<RSLogix5000Content>) nor a Siemens SimaticML export (<Document>).",
+                field);
+        }
+
+        private static ParsedInput ParseVendorXml(
+            string xml,
+            string detectedFormat,
+            string projectName,
+            string field,
+            string defaultUnit,
+            string tagPrefix,
+            int maxArrayElements)
+        {
+            try
+            {
+                VendorParseResult result = string.Equals(detectedFormat, "l5x", StringComparison.OrdinalIgnoreCase)
+                    ? RockwellL5xParser.Parse(xml, defaultUnit, tagPrefix, maxArrayElements)
+                    : SiemensTiaParser.ParseXml(xml, defaultUnit, tagPrefix);
+                return VendorParsed(result);
+            }
+            catch (VendorPlcParseException ex)
+            {
+                ParsedInput empty = new ParsedInput
+                {
+                    DetectedFormat = detectedFormat,
+                    SkippedObjects = new List<object>(),
+                    VendorWarnings = new List<string>()
+                };
+                throw VendorValidation(projectName, ex.Message, field, detectedFormat, empty);
+            }
+        }
+
+        private static ParsedInput ParseVendorCsv(
+            string content,
+            string projectName,
+            string field,
+            string defaultUnit,
+            string tagPrefix)
+        {
+            try
+            {
+                return VendorParsed(SiemensTiaParser.ParseCsv(content, defaultUnit, tagPrefix));
+            }
+            catch (VendorPlcParseException ex)
+            {
+                ParsedInput empty = new ParsedInput
+                {
+                    DetectedFormat = "tia_csv",
+                    SkippedObjects = new List<object>(),
+                    VendorWarnings = new List<string>()
+                };
+                throw VendorValidation(projectName, ex.Message, field, "tia_csv", empty);
+            }
+        }
+
+        private static ParsedInput ParseCsvContent(
+            string content,
+            string projectName,
+            string field,
+            string explicitFormat,
+            string defaultUnit,
+            string tagPrefix)
+        {
+            string candidate = SiemensTiaParser.IsTiaCsvContent(content) ? "tia_csv" : "canonical";
+            EnsureExplicitFormatMatches(projectName, explicitFormat, candidate, field);
+            if (string.Equals(candidate, "tia_csv", StringComparison.OrdinalIgnoreCase))
+            {
+                return ParseVendorCsv(content, projectName, field, defaultUnit, tagPrefix);
+            }
+
+            return CanonicalParsed(ParseCsv(content, projectName));
+        }
+
+        private static ParsedInput ParseInput(
             IReadOnlyDictionary<string, object> arguments,
-            string projectName)
+            string projectName,
+            string explicitFormat,
+            string defaultUnit,
+            string tagPrefix,
+            int maxArrayElements)
         {
             bool hasRows = HasArgument(arguments, "rows");
             bool hasCsv = HasArgument(arguments, "csv_content");
+            bool hasXml = HasArgument(arguments, "xml_content");
             bool hasFile = HasArgument(arguments, "file_path");
-            int modeCount = (hasRows ? 1 : 0) + (hasCsv ? 1 : 0) + (hasFile ? 1 : 0);
+            int modeCount = (hasRows ? 1 : 0) + (hasCsv ? 1 : 0) + (hasXml ? 1 : 0) + (hasFile ? 1 : 0);
             if (modeCount != 1)
             {
                 throw TopologyToolArguments.Validation(
-                    "Exactly one of 'rows', 'csv_content', or 'file_path' must be provided.",
+                    "Exactly one of 'rows', 'csv_content', 'xml_content', or 'file_path' must be provided.",
                     TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
                     {
                         { "project_name", projectName },
                         { "reason", "input_mode" },
                         {
                             "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
-                                "Exactly one of 'rows', 'csv_content', or 'file_path' must be provided; got "
+                                "Exactly one of 'rows', 'csv_content', 'xml_content', or 'file_path' must be provided; got "
                                 + modeCount + ".", "rows"))
                         }
                     }));
@@ -1999,6 +2376,7 @@ namespace CitechMcp.Core.Engineering
 
             if (hasRows)
             {
+                EnsureExplicitFormatMatches(projectName, explicitFormat, "canonical", "rows");
                 object value = arguments["rows"];
                 List<object> items = ToObjectList(value);
                 if (items == null)
@@ -2006,7 +2384,26 @@ namespace CitechMcp.Core.Engineering
                     throw InputValidation(projectName, "Argument 'rows' must be an array of row objects.", "rows");
                 }
 
-                return RowsFromObjects(items, projectName, "rows");
+                return CanonicalParsed(RowsFromObjects(items, projectName, "rows"));
+            }
+
+            if (hasXml)
+            {
+                object value = arguments["xml_content"];
+                string text = value as string;
+                if (text == null)
+                {
+                    throw InputValidation(projectName, "Argument 'xml_content' must be a string.", "xml_content");
+                }
+
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    throw InputValidation(projectName, "Argument 'xml_content' must not be empty.", "xml_content");
+                }
+
+                string candidate = DetectXmlFormat(text, projectName, "xml_content");
+                EnsureExplicitFormatMatches(projectName, explicitFormat, candidate, "xml_content");
+                return ParseVendorXml(text, candidate, projectName, "xml_content", defaultUnit, tagPrefix, maxArrayElements);
             }
 
             if (hasCsv)
@@ -2018,7 +2415,7 @@ namespace CitechMcp.Core.Engineering
                     throw InputValidation(projectName, "Argument 'csv_content' must be a string.", "csv_content");
                 }
 
-                return ParseCsv(text, projectName);
+                return ParseCsvContent(text, projectName, "csv_content", explicitFormat, defaultUnit, tagPrefix);
             }
 
             // file_path.
@@ -2032,10 +2429,12 @@ namespace CitechMcp.Core.Engineering
             filePath = filePath.Trim();
             string extension = Path.GetExtension(filePath);
             if (!string.Equals(extension, ".csv", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(extension, ".l5x", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(extension, ".xml", StringComparison.OrdinalIgnoreCase))
             {
                 throw InputValidation(projectName,
-                    "Argument 'file_path' must point to a .csv or .json file; got extension '"
+                    "Argument 'file_path' must point to a .csv, .json, .l5x, or .xml file; got extension '"
                     + (extension ?? string.Empty) + "'.", "file_path");
             }
 
@@ -2067,12 +2466,21 @@ namespace CitechMcp.Core.Engineering
                     "I/O list file '" + filePath + "' could not be read: " + ex.Message, "file_path");
             }
 
-            if (string.Equals(extension, ".csv", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))
             {
-                return ParseCsv(content, projectName);
+                EnsureExplicitFormatMatches(projectName, explicitFormat, "canonical", "file_path");
+                return CanonicalParsed(ParseJsonFile(content, projectName));
             }
 
-            return ParseJsonFile(content, projectName);
+            if (string.Equals(extension, ".csv", StringComparison.OrdinalIgnoreCase))
+            {
+                return ParseCsvContent(content, projectName, "file_path", explicitFormat, defaultUnit, tagPrefix);
+            }
+
+            // .l5x / .xml: inspect the root element for auto-detection.
+            string xmlCandidate = DetectXmlFormat(content, projectName, "file_path");
+            EnsureExplicitFormatMatches(projectName, explicitFormat, xmlCandidate, "file_path");
+            return ParseVendorXml(content, xmlCandidate, projectName, "file_path", defaultUnit, tagPrefix, maxArrayElements);
         }
 
         private static ToolException InputValidation(string projectName, string message, string field)
