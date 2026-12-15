@@ -1086,7 +1086,7 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
-        public void ToolSchema_ListsVendorPropertiesAndToolCountStays64()
+        public void ToolSchema_ListsVendorPropertiesAndIncludesImportIoList()
         {
             ToolDefinition definition = ImportIoListTool.CreateDefinition();
             Dictionary<string, object> schema = Assert.IsType<Dictionary<string, object>>(definition.InputSchema);
@@ -1104,7 +1104,7 @@ namespace CitechMcp.Tests
             Assert.Contains("file_path", properties.Keys);
 
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(64, registry.Definitions.Count);
+            Assert.Equal(65, registry.Definitions.Count);
             Assert.Contains(registry.Definitions, d => d.Name == "import_io_list");
         }
     }
