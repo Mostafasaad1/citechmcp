@@ -848,7 +848,7 @@ namespace CitechMcp.Tests
         public void ProductionRegistryHasExactly64ToolsIncludingRuntimeRunFat()
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
-            Assert.Equal(64, registry.Definitions.Count);
+            Assert.Equal(65, registry.Definitions.Count);
             Assert.Contains(registry.Definitions, d => d.Name == RuntimeRunFatTool.ToolName);
         }
 

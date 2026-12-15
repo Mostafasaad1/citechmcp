@@ -67,6 +67,10 @@ namespace CitechMcp.Server
     /// the stateless declarative FAT Suite runner over the Runtime
     /// service seam with pre-flight Write Gate, finally auto-restore,
     /// and out-of-Project reports.
+    /// Issue #80 (V4.1, ADR-0025) adds <c>provision_redundant_topology</c>
+    /// (64 → 65), the multi-Cluster/Primary-Standby Topology provisioning
+    /// batch, and extends <c>configure_computer_setup</c> with opt-in
+    /// <c>topology_mode: "networked"</c> (no new tool).
     /// </summary>
     internal static class ProductionComposition
     {
@@ -84,6 +88,7 @@ namespace CitechMcp.Server
             registry.Register(UpsertRecordTool.CreateDefinition());
             registry.Register(DeleteRecordTool.CreateDefinition());
             registry.Register(ProvisionStandaloneTopologyTool.CreateDefinition());
+            registry.Register(ProvisionRedundantTopologyTool.CreateDefinition());
             registry.Register(ProvisionIoDeviceTool.CreateDefinition());
             registry.Register(QueryVariableTagsTool.CreateDefinition());
             registry.Register(BulkUpsertVariableTagsTool.CreateDefinition());

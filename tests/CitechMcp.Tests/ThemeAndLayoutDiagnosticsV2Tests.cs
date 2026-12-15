@@ -206,7 +206,7 @@ namespace CitechMcp.Tests
         [Fact]
         public void ToolCountStays57()
         {
-            Assert.Equal(64, ProductionComposition.CreateRegistry().Definitions.Count);
+            Assert.Equal(65, ProductionComposition.CreateRegistry().Definitions.Count);
         }
     }
 

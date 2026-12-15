@@ -1223,7 +1223,7 @@ namespace CitechMcp.Tests
         {
             ToolRegistry registry = ProductionComposition.CreateRegistry();
 
-            Assert.Equal(64, registry.Definitions.Count);
+            Assert.Equal(65, registry.Definitions.Count);
             ToolDefinition list;
             ToolDefinition action;
             ToolDefinition trends;

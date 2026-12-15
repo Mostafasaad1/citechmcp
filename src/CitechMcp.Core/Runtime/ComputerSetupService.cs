@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -96,12 +97,15 @@ namespace CitechMcp.Core.Runtime
             string projectName = TopologyToolArguments.RequireString(arguments, "project_name");
             ValidateSingleSegmentProjectName(projectName);
             bool dryRun = TopologyToolArguments.GetBool(arguments, "dry_run", false);
+            NetworkedOptions options = ParseNetworkedOptions(arguments, projectName);
 
             ProjectWriteLock writeLock = AcquireGuardsOrNull(projectName, takeLock: !dryRun);
             try
             {
                 ResolvedProject resolved = ResolveProject(projectName);
-                TopologySnapshot topology = LoadAndValidateTopology(resolved);
+                TopologySnapshot topology = options.IsNetworked
+                    ? LoadAndValidateNetworkedTopology(resolved, options)
+                    : LoadAndValidateTopology(resolved);
                 string iniPath = ResolveIniPathOrThrow(resolved);
                 byte[] originalBytes = ReadIniOrThrow(resolved, iniPath);
                 string originalText = CitectIniCodec.DecodeIniBytes(originalBytes);
@@ -120,7 +124,14 @@ namespace CitechMcp.Core.Runtime
                 }
 
                 IniEditor editor = new IniEditor(originalText);
-                ApplyComputerSetupKeys(editor, resolved, topology, clientStartupCode, paramDefinesStartup);
+                if (options.IsNetworked)
+                {
+                    ApplyNetworkedComputerSetupKeys(editor, resolved, topology, options.ComputerRole, clientStartupCode, paramDefinesStartup);
+                }
+                else
+                {
+                    ApplyComputerSetupKeys(editor, resolved, topology, clientStartupCode, paramDefinesStartup);
+                }
 
                 List<object> changes = editor.Changes.Cast<object>().ToList();
                 List<object> servers = topology.Servers.Select(s => (object)s.ToDictionary(topology.Cluster)).ToList();
@@ -133,6 +144,10 @@ namespace CitechMcp.Core.Runtime
                         { "dry_run", true },
                         { "ini_path", iniPath },
                         { "cluster", topology.Cluster },
+                        { "topology_mode", options.IsNetworked ? "networked" : "standalone" },
+                        { "computer_role", options.ComputerRole },
+                        { "clusters", topology.Clusters.Cast<object>().ToList() },
+                        { "local_netaddr", topology.LocalNetAddr },
                         { "servers", servers },
                         { "startup_page_from_param", startupPageFromParam },
                         { "changes", changes },
@@ -161,6 +176,10 @@ namespace CitechMcp.Core.Runtime
                     { "backups", backups.Cast<object>().ToList() },
                     { "ini_path", iniPath },
                     { "cluster", topology.Cluster },
+                    { "topology_mode", options.IsNetworked ? "networked" : "standalone" },
+                    { "computer_role", options.ComputerRole },
+                    { "clusters", topology.Clusters.Cast<object>().ToList() },
+                    { "local_netaddr", topology.LocalNetAddr },
                     { "servers", servers },
                     { "startup_page_from_param", startupPageFromParam },
                     { "changes", changes },
@@ -227,6 +246,430 @@ namespace CitechMcp.Core.Runtime
             {
                 editor.Remove("Page", "Startup");
             }
+        }
+
+        /// <summary>
+        /// Networked keys (Issue #80, extends ADR-0018): TCPIP on,
+        /// MultiProcess on, AutoLoginMode only when this host runs
+        /// servers, ComputerRole 0/1/2 by role, PartOfTrustedNetwork 1
+        /// for server hosts and 0 for pure clients, Clusters comma-joined
+        /// from the selected live clusters, and per-server sections only
+        /// for the local-host matching rows (already filtered into
+        /// <see cref="TopologySnapshot.Servers"/>).
+        /// </summary>
+        private static void ApplyNetworkedComputerSetupKeys(
+            IniEditor editor,
+            ResolvedProject resolved,
+            TopologySnapshot topology,
+            string computerRole,
+            string clientStartupCode,
+            bool paramDefinesStartup)
+        {
+            string projectDirectory = TrimTrailingSeparators(resolved.Directory);
+            bool isServerAndClient = string.Equals(computerRole, "server_and_client", StringComparison.OrdinalIgnoreCase);
+            string roleCode = isServerAndClient ? "0" : (string.Equals(computerRole, "control_client", StringComparison.OrdinalIgnoreCase) ? "1" : "2");
+            string clustersJoined = string.Join(",", topology.Clusters.ToArray());
+
+            editor.Set("General", "MultiProcess", "1");
+            editor.Set("LAN", "TCPIP", "1");
+            if (isServerAndClient)
+            {
+                editor.Set("Server", "AutoLoginMode", "1");
+            }
+
+            editor.Set("CtEdit", "RUN", projectDirectory);
+            editor.Set("CtEdit", "LASTDATABASE", resolved.Name);
+            editor.Set("CtEdit", "LASTDATABASEPATH", projectDirectory);
+            editor.Set("CtEdit", "LASTSETUPPATH", projectDirectory);
+
+            editor.Set("Client", "ComputerRole", roleCode);
+            editor.Set("Client", "FullLicense", "0");
+            editor.Set("Client", "PartOfTrustedNetwork", isServerAndClient ? "1" : "0");
+            editor.Set("Client", "CPU", string.Empty);
+            editor.Set("Client", "StartupCode", clientStartupCode);
+            editor.Set("Client", "Events", string.Empty);
+            editor.Set("Client", "Clusters", clustersJoined);
+
+            foreach (ServerInfo server in topology.Servers)
+            {
+                editor.Set(server.Section, "CPU", string.Empty);
+                editor.Set(server.Section, "StartupCode", server.StartupCode ?? string.Empty);
+                editor.Set(server.Section, "Events", string.Empty);
+                editor.Set(server.Section, "Clusters",
+                    string.IsNullOrWhiteSpace(server.EffectiveCluster) ? topology.Cluster : server.EffectiveCluster);
+            }
+
+            if (paramDefinesStartup)
+            {
+                editor.Remove("Page", "Startup");
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Networked options (Issue #80; standalone defaults preserve the
+        // exact ADR-0018 Spike A behavior)
+        // ------------------------------------------------------------------
+
+        private sealed class NetworkedOptions
+        {
+            public bool IsNetworked;
+            public string ComputerRole;
+            public string LocalComputer;
+            public string LocalNetAddr;
+            public List<string> RequestedClusters;
+        }
+
+        private static NetworkedOptions ParseNetworkedOptions(
+            IReadOnlyDictionary<string, object> arguments, string projectName)
+        {
+            List<object> issues = new List<object>();
+
+            string topologyModeRaw = TopologyToolArguments.OptionalString(arguments, "topology_mode");
+            bool isNetworked = false;
+            if (!string.IsNullOrWhiteSpace(topologyModeRaw))
+            {
+                if (string.Equals(topologyModeRaw, "standalone", StringComparison.OrdinalIgnoreCase))
+                {
+                    isNetworked = false;
+                }
+                else if (string.Equals(topologyModeRaw, "networked", StringComparison.OrdinalIgnoreCase))
+                {
+                    isNetworked = true;
+                }
+                else
+                {
+                    issues.Add(TopologyToolArguments.Issue(
+                        "Argument 'topology_mode' must be \"standalone\" or \"networked\"; got '" + topologyModeRaw + "'.", "topology_mode"));
+                }
+            }
+
+            string roleRaw = TopologyToolArguments.OptionalString(arguments, "computer_role");
+            string computerRole = null;
+            if (!string.IsNullOrWhiteSpace(roleRaw))
+            {
+                string lowered = roleRaw.Trim().ToLowerInvariant();
+                if (lowered == "server_and_client" || lowered == "control_client" || lowered == "view_only")
+                {
+                    computerRole = lowered;
+                }
+                else
+                {
+                    issues.Add(TopologyToolArguments.Issue(
+                        "Argument 'computer_role' must be \"server_and_client\", \"control_client\", or \"view_only\"; got '" + roleRaw + "'.", "computer_role"));
+                }
+            }
+
+            string localComputer = TrimOrNull(TopologyToolArguments.OptionalString(arguments, "local_computer"));
+            string localNetAddr = TrimOrNull(TopologyToolArguments.OptionalString(arguments, "local_netaddr"));
+
+            List<string> requestedClusters = null;
+            object rawClusters;
+            if (arguments.TryGetValue("clusters", out rawClusters) && rawClusters != null)
+            {
+                IEnumerable enumerable = rawClusters as IEnumerable;
+                if (enumerable == null || rawClusters is string)
+                {
+                    issues.Add(TopologyToolArguments.Issue("Argument 'clusters' must be an array of strings.", "clusters"));
+                }
+                else
+                {
+                    requestedClusters = new List<string>();
+                    HashSet<string> seenClusters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    int itemCount = 0;
+                    foreach (object item in enumerable)
+                    {
+                        itemCount++;
+                        string text = item as string;
+                        if (text == null || text.Trim().Length == 0)
+                        {
+                            issues.Add(TopologyToolArguments.Issue(
+                                "Argument 'clusters[]' entries must be non-empty strings.", "clusters"));
+                            continue;
+                        }
+
+                        string trimmed = text.Trim();
+                        if (!seenClusters.Add(trimmed))
+                        {
+                            issues.Add(TopologyToolArguments.Issue(
+                                "Argument 'clusters[]' contains duplicate Cluster name '" + trimmed + "'.", "clusters"));
+                            continue;
+                        }
+
+                        requestedClusters.Add(trimmed);
+                    }
+
+                    if (itemCount == 0)
+                    {
+                        issues.Add(TopologyToolArguments.Issue(
+                            "Argument 'clusters' must not be empty when supplied.", "clusters"));
+                    }
+                }
+            }
+
+            bool bothLocal = localComputer != null && localNetAddr != null;
+            if (bothLocal)
+            {
+                issues.Add(TopologyToolArguments.Issue(
+                    "Arguments 'local_computer' and 'local_netaddr' are mutually exclusive; supply at most one.", "local_netaddr"));
+            }
+
+            if (!isNetworked)
+            {
+                if (computerRole != null && computerRole != "server_and_client")
+                {
+                    issues.Add(TopologyToolArguments.Issue(
+                        "Argument 'computer_role' \"" + computerRole + "\" is only valid with topology_mode \"networked\"; standalone Computer Setup is always server_and_client.", "computer_role"));
+                }
+
+                computerRole = "server_and_client";
+            }
+            else
+            {
+                if (computerRole == null && issues.Count == 0)
+                {
+                    issues.Add(TopologyToolArguments.Issue(
+                        "Argument 'computer_role' is required when topology_mode is \"networked\".", "computer_role"));
+                }
+                else if (computerRole == null)
+                {
+                    // An invalid supplied role already recorded an issue;
+                    // keep a placeholder so downstream checks stay safe.
+                    computerRole = "server_and_client";
+                }
+
+                if (computerRole == "server_and_client")
+                {
+                    if (!bothLocal && localComputer == null && localNetAddr == null)
+                    {
+                        issues.Add(TopologyToolArguments.Issue(
+                            "Argument 'local_computer' or 'local_netaddr' is required when topology_mode is \"networked\" and computer_role is \"server_and_client\".", "local_computer"));
+                    }
+                }
+                else
+                {
+                    if (localComputer != null || localNetAddr != null)
+                    {
+                        issues.Add(TopologyToolArguments.Issue(
+                            "Arguments 'local_computer'/'local_netaddr' must not be supplied for pure-client computer_role \"" + computerRole + "\"; a pure client runs no local servers.", "local_computer"));
+                    }
+                }
+            }
+
+            if (issues.Count > 0)
+            {
+                throw TopologyToolArguments.Validation(
+                    "configure_computer_setup networked options failed validation; Citect.ini was not modified.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "issues", issues }
+                    }));
+            }
+
+            return new NetworkedOptions
+            {
+                IsNetworked = isNetworked,
+                ComputerRole = computerRole,
+                LocalComputer = localComputer,
+                LocalNetAddr = localNetAddr,
+                RequestedClusters = requestedClusters
+            };
+        }
+
+        private static string TrimOrNull(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+
+            return value.Trim();
+        }
+
+        private TopologySnapshot LoadAndValidateNetworkedTopology(ResolvedProject resolved, NetworkedOptions options)
+        {
+            List<object> issues = new List<object>();
+
+            DomainTableDefinition clusterDefinition = DomainTableCatalog.Get(DomainTable.Cluster);
+            List<string> liveClusters = new List<string>();
+            HashSet<string> seenLiveClusters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DbfRecord record in LoadLiveRecords(resolved.Directory, clusterDefinition, issues))
+            {
+                string name = FieldString(record.Values, "NAME");
+                if (name.Length > 0 && seenLiveClusters.Add(name))
+                {
+                    liveClusters.Add(name);
+                }
+            }
+
+            if (liveClusters.Count == 0)
+            {
+                issues.Add(TopologyIssue(clusterDefinition, null, "NAME", null,
+                    "Networked Computer Setup requires at least 1 live Cluster row in "
+                    + clusterDefinition.CanonicalDbfFileName + "; found 0."));
+            }
+
+            List<string> selectedClusters = new List<string>();
+            if (options.RequestedClusters != null)
+            {
+                foreach (string requested in options.RequestedClusters)
+                {
+                    string canonical = liveClusters.FirstOrDefault(
+                        c => string.Equals(c, requested, StringComparison.OrdinalIgnoreCase));
+                    if (canonical == null)
+                    {
+                        issues.Add(TopologyIssue(clusterDefinition, requested, "NAME", requested,
+                            "Requested Cluster '" + requested + "' does not exist in live CLUSTER.DBF."));
+                    }
+                    else
+                    {
+                        selectedClusters.Add(canonical);
+                    }
+                }
+            }
+            else
+            {
+                selectedClusters.AddRange(liveClusters);
+            }
+
+            bool isServerAndClient = string.Equals(options.ComputerRole, "server_and_client", StringComparison.OrdinalIgnoreCase);
+            string resolvedLocalNetAddr = null;
+            if (isServerAndClient)
+            {
+                if (options.LocalComputer != null)
+                {
+                    DomainTableDefinition computerDefinition = DomainTableCatalog.Get(DomainTable.Computer);
+                    string dnsName = null;
+                    bool found = false;
+                    foreach (DbfRecord record in LoadLiveRecords(resolved.Directory, computerDefinition, issues))
+                    {
+                        if (string.Equals(FieldString(record.Values, "NAME"), options.LocalComputer, StringComparison.OrdinalIgnoreCase))
+                        {
+                            found = true;
+                            dnsName = FieldString(record.Values, "DNSNAME");
+                            break;
+                        }
+                    }
+
+                    if (!found)
+                    {
+                        issues.Add(TopologyIssue(computerDefinition, options.LocalComputer, "NAME", options.LocalComputer,
+                            "local_computer '" + options.LocalComputer + "' does not exist in live COMPUTER.DBF."));
+                    }
+                    else if (string.IsNullOrWhiteSpace(dnsName))
+                    {
+                        issues.Add(TopologyIssue(computerDefinition, options.LocalComputer, "DNSNAME", dnsName,
+                            "local_computer '" + options.LocalComputer + "' has an empty DNSNAME in live COMPUTER.DBF; Networked Computer Setup requires a non-empty local host address."));
+                    }
+                    else
+                    {
+                        resolvedLocalNetAddr = dnsName.Trim();
+                    }
+                }
+                else
+                {
+                    resolvedLocalNetAddr = options.LocalNetAddr != null ? options.LocalNetAddr.Trim() : null;
+                }
+            }
+
+            List<ServerInfo> servers = new List<ServerInfo>();
+            if (isServerAndClient)
+            {
+                RoleSpec[] roleSpecs =
+                {
+                    new RoleSpec(DomainTable.AlarmServer, "alarm_server", "Alarm"),
+                    new RoleSpec(DomainTable.Scanner, "io_server", "IOServer"),
+                    new RoleSpec(DomainTable.TrendServer, "trend_server", "Trend"),
+                    new RoleSpec(DomainTable.ReportServer, "report_server", "Report")
+                };
+
+                foreach (RoleSpec spec in roleSpecs)
+                {
+                    DomainTableDefinition definition = DomainTableCatalog.Get(spec.Table);
+                    foreach (DbfRecord record in LoadLiveRecords(resolved.Directory, definition, issues))
+                    {
+                        string name = FieldString(record.Values, "NAME");
+                        if (name.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        string clusterRef = FieldString(record.Values, "CLUSTER");
+                        string netaddr = FieldString(record.Values, "NETADDR");
+                        string effectiveCluster;
+                        if (clusterRef.Length > 0)
+                        {
+                            effectiveCluster = clusterRef;
+                        }
+                        else if (liveClusters.Count == 1)
+                        {
+                            effectiveCluster = liveClusters[0];
+                        }
+                        else if (selectedClusters.Count > 0)
+                        {
+                            effectiveCluster = selectedClusters[0];
+                        }
+                        else
+                        {
+                            effectiveCluster = string.Empty;
+                        }
+
+                        bool clusterSelected = clusterRef.Length == 0
+                            || selectedClusters.Any(c => string.Equals(c, clusterRef, StringComparison.OrdinalIgnoreCase));
+                        bool localMatch = resolvedLocalNetAddr != null
+                            && string.Equals(netaddr.Trim(), resolvedLocalNetAddr, StringComparison.OrdinalIgnoreCase);
+                        if (!clusterSelected || !localMatch)
+                        {
+                            continue;
+                        }
+
+                        servers.Add(new ServerInfo
+                        {
+                            Role = spec.Role,
+                            IniPrefix = spec.IniPrefix,
+                            Name = name,
+                            Mode = FieldString(record.Values, "MODE"),
+                            ClusterRef = clusterRef,
+                            EffectiveCluster = effectiveCluster,
+                            NetAddr = netaddr,
+                            Section = spec.IniPrefix + "." + effectiveCluster + "." + name,
+                            StartupCode = string.Empty
+                        });
+                    }
+                }
+
+                if (servers.Count == 0 && resolvedLocalNetAddr != null && selectedClusters.Count > 0)
+                {
+                    issues.Add(new Dictionary<string, object>
+                    {
+                        { "field", "local_netaddr" },
+                        {
+                            "message", "No live server rows match local host address '" + resolvedLocalNetAddr
+                                + "' in the selected Cluster(s); Networked Computer Setup with computer_role \"server_and_client\" requires at least one."
+                        }
+                    });
+                }
+            }
+
+            if (issues.Count > 0)
+            {
+                throw new ToolException(
+                    ToolErrorCode.ValidationFailed,
+                    "Networked Computer Setup topology validation failed; Citect.ini was not modified.",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", resolved.Name },
+                        { "issues", issues }
+                    });
+            }
+
+            return new TopologySnapshot
+            {
+                Cluster = selectedClusters.Count > 0 ? selectedClusters[0] : null,
+                Clusters = selectedClusters,
+                LocalNetAddr = resolvedLocalNetAddr,
+                Servers = servers
+            };
         }
 
         // ------------------------------------------------------------------
@@ -603,6 +1046,7 @@ namespace CitechMcp.Core.Runtime
             public string Name;
             public string Mode;
             public string ClusterRef;
+            public string EffectiveCluster;
             public string NetAddr;
             public string Section;
             public string StartupCode;
@@ -613,7 +1057,7 @@ namespace CitechMcp.Core.Runtime
                 {
                     { "role", Role },
                     { "name", Name },
-                    { "cluster", cluster },
+                    { "cluster", string.IsNullOrWhiteSpace(EffectiveCluster) ? cluster : EffectiveCluster },
                     { "mode", Mode ?? string.Empty },
                     { "netaddr", NetAddr ?? string.Empty },
                     { "section", Section }
@@ -638,6 +1082,8 @@ namespace CitechMcp.Core.Runtime
         private sealed class TopologySnapshot
         {
             public string Cluster;
+            public List<string> Clusters;
+            public string LocalNetAddr;
             public List<ServerInfo> Servers;
         }
 
@@ -757,11 +1203,14 @@ namespace CitechMcp.Core.Runtime
             foreach (ServerInfo server in servers)
             {
                 server.Section = server.IniPrefix + "." + clusterName + "." + server.Name;
+                server.EffectiveCluster = clusterName;
             }
 
             return new TopologySnapshot
             {
                 Cluster = clusterName,
+                Clusters = new List<string> { clusterName },
+                LocalNetAddr = null,
                 Servers = servers
             };
         }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -786,6 +787,1912 @@ namespace CitechMcp.Core.Topology
                 };
                 return ToolResult.Success(data);
             }
+        }
+
+        // ------------------------------------------------------------------
+        // provision_redundant_topology (Issue #80, V4.1 Track 3)
+        //
+        // Ensure-semantics batch over Cluster / Computer / AlarmServer /
+        // TrendServer / ReportServer / Scanner (IO Server) rows, plus
+        // optional Primary/Standby IO Device pairs (Board -> Port -> Unit
+        // chain per side when the preset or raw names require it), under
+        // ONE lock acquisition and ONE operation_id. Servers resolve
+        // NETADDR from the referenced Computer's DNSNAME (batch computers
+        // win over live rows). Alarm/Trend/Report allow at most one
+        // Primary and one Standby per (cluster, role), within the batch
+        // and combined with live rows (the same-NAME reuse candidate and
+        // blank-CLUSTER live rows are exempt from the combined count).
+        // Scanner PORT allocation per NETADDR mirrors ChooseScannerPort:
+        // blank (compiler default 2082) when free, else 2279, else the
+        // next free port from 2083; an explicit port colliding on the
+        // same NETADDR (blank counts as 2082) fails validation. Ensured
+        // (conflict-checked) fields are the identity fields plus every
+        // caller-specified value; omitted optional values are
+        // creation-only defaults (ALLOW_RPC=TRUE, COMMENT="") and never
+        // conflict on reuse. A same-key live row with matching ensured
+        // fields is reused with no write to its table; a missing row is
+        // created; any conflict or validation issue fails the whole
+        // batch before a single byte is written.
+        // ------------------------------------------------------------------
+
+        private sealed class RedundantRecordPlan
+        {
+            public DomainTableDefinition Definition { get; set; }
+
+            public LoadedTable Loaded { get; set; }
+
+            public Dictionary<string, object> Target { get; set; }
+
+            public Dictionary<string, object> Ensured { get; set; }
+
+            public Dictionary<string, object> CreationRow { get; set; }
+
+            public DbfRecord Existing { get; set; }
+
+            /// <summary>cluster | computer | server | board | port | io_device</summary>
+            public string Category { get; set; }
+        }
+
+        private sealed class RedundantClusterSpec
+        {
+            public string Name;
+            public string Comment;
+        }
+
+        private sealed class RedundantComputerSpec
+        {
+            public string Name;
+            public string DnsName;
+            public string Comment;
+        }
+
+        private sealed class RedundantServerSpec
+        {
+            public string Role;
+            public string Cluster;
+            public string Name;
+            public string ComputerName;
+            public string Mode;
+            public int? Port;
+            public bool? AllowRpc;
+            public string Comment;
+        }
+
+        private sealed class RedundantPairSpec
+        {
+            public string Name;
+            public string PresetName;
+            public string PrimaryComputer;
+            public string PrimaryBoard;
+            public string PrimaryPort;
+            public string StandbyComputer;
+            public string StandbyBoard;
+            public string StandbyPort;
+            public int? Number;
+            public Dictionary<string, object> PrimaryUnitOverrides;
+            public Dictionary<string, object> StandbyUnitOverrides;
+            public Dictionary<string, object> PrimaryBoardOverrides;
+            public Dictionary<string, object> StandbyBoardOverrides;
+            public Dictionary<string, object> PrimaryPortOverrides;
+            public Dictionary<string, object> StandbyPortOverrides;
+        }
+
+        public ToolResult ProvisionRedundantTopology(IReadOnlyDictionary<string, object> arguments)
+        {
+            List<object> argumentIssues = new List<object>();
+            string projectName = ReadRequiredName(arguments, "project_name", argumentIssues);
+            if (projectName != null)
+            {
+                try
+                {
+                    ValidateSingleSegmentProjectName(projectName);
+                }
+                catch (ToolException)
+                {
+                    throw;
+                }
+            }
+
+            List<RedundantClusterSpec> clusterSpecs = ParseRedundantClusters(arguments, argumentIssues);
+            List<RedundantComputerSpec> computerSpecs = ParseRedundantComputers(arguments, argumentIssues);
+            List<RedundantServerSpec> serverSpecs = ParseRedundantServers(arguments, argumentIssues);
+            List<RedundantPairSpec> pairSpecs = ParseRedundantPairs(arguments, argumentIssues);
+
+            if (projectName == null || argumentIssues.Count > 0)
+            {
+                Dictionary<string, object> details = new Dictionary<string, object>
+                {
+                    { "issues", argumentIssues }
+                };
+                if (projectName != null)
+                {
+                    details["project_name"] = projectName;
+                }
+
+                throw TopologyToolArguments.Validation(
+                    "provision_redundant_topology requires project_name plus non-empty clusters[], computers[], "
+                    + "and servers[] (each entry a validated object); no values were written.",
+                    details);
+            }
+
+            using (ProjectWriteLock writeLock = AcquireWriteLockOrThrow(projectName))
+            {
+                string projectDirectory = ResolveProjectDirectory(projectName);
+                LoadedTable clusterTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.Cluster));
+                LoadedTable computerTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.Computer));
+                LoadedTable alarmTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.AlarmServer));
+                LoadedTable trendTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.TrendServer));
+                LoadedTable reportTable = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.ReportServer));
+                LoadedTable scannerTable;
+                bool scannerPresent = TryLoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.Scanner), out scannerTable);
+                LoadedTable ioLoaded = null;
+                LoadedTable boardLoaded = null;
+                LoadedTable portLoaded = null;
+                bool boardsPresent = false;
+                bool portsPresent = false;
+                if (pairSpecs.Count > 0)
+                {
+                    ioLoaded = LoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.IoDevice));
+                    boardsPresent = TryLoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.Board), out boardLoaded);
+                    portsPresent = TryLoadTable(projectDirectory, DomainTableCatalog.Get(DomainTable.Port), out portLoaded);
+                }
+
+                List<object> validationIssues = new List<object>();
+                List<object> overflowIssues = new List<object>();
+                List<RedundantRecordPlan> plans = new List<RedundantRecordPlan>();
+
+                // Canonical cluster names (batch casing wins over live) and
+                // Computer DNSNAME resolution (batch wins over live).
+                DomainTableDefinition clusterDefinition = DomainTableCatalog.Get(DomainTable.Cluster);
+                Dictionary<string, string> canonicalClusters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (DbfRecord record in clusterTable.Table.Records)
+                {
+                    if (!record.IsDeleted)
+                    {
+                        string liveName = FieldString(record.Values, "NAME");
+                        if (liveName.Length > 0 && !canonicalClusters.ContainsKey(liveName))
+                        {
+                            canonicalClusters[liveName] = liveName;
+                        }
+                    }
+                }
+
+                foreach (RedundantClusterSpec spec in clusterSpecs)
+                {
+                    canonicalClusters[spec.Name] = spec.Name;
+                }
+
+                DomainTableDefinition computerDefinition = DomainTableCatalog.Get(DomainTable.Computer);
+                Dictionary<string, string> computerDns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (DbfRecord record in computerTable.Table.Records)
+                {
+                    if (!record.IsDeleted)
+                    {
+                        string liveName = FieldString(record.Values, "NAME");
+                        if (liveName.Length > 0 && !computerDns.ContainsKey(liveName))
+                        {
+                            computerDns[liveName] = FieldString(record.Values, "DNSNAME");
+                        }
+                    }
+                }
+
+                foreach (RedundantComputerSpec spec in computerSpecs)
+                {
+                    computerDns[spec.Name] = spec.DnsName;
+                }
+
+                // Cluster + Computer plans.
+                List<RedundantRecordPlan> clusterPlans = new List<RedundantRecordPlan>();
+                foreach (RedundantClusterSpec spec in clusterSpecs)
+                {
+                    Dictionary<string, object> target = new Dictionary<string, object>
+                    {
+                        { "NAME", spec.Name },
+                        { "COMMENT", spec.Comment ?? string.Empty }
+                    };
+                    Dictionary<string, object> ensured = new Dictionary<string, object> { { "NAME", spec.Name } };
+                    if (spec.Comment != null)
+                    {
+                        ensured["COMMENT"] = spec.Comment;
+                    }
+
+                    RedundantRecordPlan plan = MakeRedundantPlan(
+                        clusterDefinition, clusterTable, target, ensured, "cluster");
+                    clusterPlans.Add(plan);
+                    plans.Add(plan);
+                }
+
+                List<RedundantRecordPlan> computerPlans = new List<RedundantRecordPlan>();
+                foreach (RedundantComputerSpec spec in computerSpecs)
+                {
+                    Dictionary<string, object> target = new Dictionary<string, object>
+                    {
+                        { "NAME", spec.Name },
+                        { "DNSNAME", spec.DnsName },
+                        { "COMMENT", spec.Comment ?? string.Empty }
+                    };
+                    Dictionary<string, object> ensured = new Dictionary<string, object>
+                    {
+                        { "NAME", spec.Name },
+                        { "DNSNAME", spec.DnsName }
+                    };
+                    if (spec.Comment != null)
+                    {
+                        ensured["COMMENT"] = spec.Comment;
+                    }
+
+                    RedundantRecordPlan plan = MakeRedundantPlan(
+                        computerDefinition, computerTable, target, ensured, "computer");
+                    computerPlans.Add(plan);
+                    plans.Add(plan);
+                }
+
+                // Server plans (with NETADDR resolution + scanner ports).
+                HashSet<string> scannerUsedPorts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (scannerPresent)
+                {
+                    foreach (DbfRecord record in scannerTable.Table.Records)
+                    {
+                        if (record.IsDeleted)
+                        {
+                            continue;
+                        }
+
+                        string livePort = FieldString(record.Values, "PORT");
+                        scannerUsedPorts.Add(FieldString(record.Values, "NETADDR") + "" + (livePort.Length == 0 ? "2082" : livePort));
+                    }
+                }
+
+                List<RedundantRecordPlan> serverPlans = new List<RedundantRecordPlan>();
+                List<RedundantServerSpec> validServerSpecs = new List<RedundantServerSpec>();
+                List<string> validServerClusters = new List<string>();
+                foreach (RedundantServerSpec spec in serverSpecs)
+                {
+                    DomainTableDefinition definition;
+                    LoadedTable loaded;
+                    switch (spec.Role)
+                    {
+                        case "alarm":
+                            definition = DomainTableCatalog.Get(DomainTable.AlarmServer);
+                            loaded = alarmTable;
+                            break;
+                        case "trend":
+                            definition = DomainTableCatalog.Get(DomainTable.TrendServer);
+                            loaded = trendTable;
+                            break;
+                        case "report":
+                            definition = DomainTableCatalog.Get(DomainTable.ReportServer);
+                            loaded = reportTable;
+                            break;
+                        default:
+                            definition = DomainTableCatalog.Get(DomainTable.Scanner);
+                            loaded = scannerTable;
+                            break;
+                    }
+
+                    string canonicalCluster;
+                    bool clusterOk = canonicalClusters.TryGetValue(spec.Cluster, out canonicalCluster);
+                    if (!clusterOk)
+                    {
+                        validationIssues.Add(new Dictionary<string, object>
+                        {
+                            { "table", definition.WireName },
+                            { "dbf_file", definition.CanonicalDbfFileName },
+                            { "field", "cluster" },
+                            { "message", "Server '" + spec.Name + "' references Cluster '" + spec.Cluster
+                                + "', which exists neither in clusters[] nor in live CLUSTER.DBF." }
+                        });
+                        continue;
+                    }
+
+                    string dnsName;
+                    bool computerOk = computerDns.TryGetValue(spec.ComputerName, out dnsName);
+                    if (!computerOk)
+                    {
+                        validationIssues.Add(new Dictionary<string, object>
+                        {
+                            { "table", definition.WireName },
+                            { "dbf_file", definition.CanonicalDbfFileName },
+                            { "field", "computer_name" },
+                            { "message", "Server '" + spec.Name + "' references Computer '" + spec.ComputerName
+                                + "', which exists neither in computers[] nor in live COMPUTER.DBF." }
+                        });
+                        continue;
+                    }
+
+                    if (spec.Role == "io" && !scannerPresent)
+                    {
+                        validationIssues.Add(new Dictionary<string, object>
+                        {
+                            { "table", definition.WireName },
+                            { "dbf_file", definition.CanonicalDbfFileName },
+                            { "field", "role" },
+                            { "message", "Server '" + spec.Name + "' is an IO Server (role \"io\") but SCANNER.DBF was not found in the Project." }
+                        });
+                        continue;
+                    }
+
+                    bool isIo = spec.Role == "io";
+                    Dictionary<string, object> target = new Dictionary<string, object>();
+                    Dictionary<string, object> ensured = new Dictionary<string, object>();
+                    target["NAME"] = spec.Name;
+                    ensured["NAME"] = spec.Name;
+                    target["CLUSTER"] = canonicalCluster;
+                    target["NETADDR"] = dnsName;
+                    ensured["NETADDR"] = dnsName;
+                    target["COMMENT"] = spec.Comment ?? string.Empty;
+                    if (spec.Comment != null)
+                    {
+                        ensured["COMMENT"] = spec.Comment;
+                    }
+
+                    target["ALLOW_RPC"] = spec.AllowRpc.HasValue ? (spec.AllowRpc.Value ? "TRUE" : "FALSE") : "TRUE";
+                    if (spec.AllowRpc.HasValue)
+                    {
+                        ensured["ALLOW_RPC"] = target["ALLOW_RPC"];
+                    }
+
+                    if (!isIo)
+                    {
+                        target["MODE"] = spec.Mode;
+                        ensured["MODE"] = spec.Mode;
+                    }
+
+                    if (isIo)
+                    {
+                        List<DbfRecord> liveMatches = FindLiveMatches(definition, loaded, target);
+                        DbfRecord existingSingle = liveMatches.Count == 1 ? liveMatches[0] : null;
+                        if (spec.Port.HasValue)
+                        {
+                            string candidate = spec.Port.Value.ToString(CultureInfo.InvariantCulture);
+                            string existingEff = existingSingle != null ? EffectiveScannerPort(FieldString(existingSingle.Values, "PORT")) : null;
+                            bool isReusePort = existingEff != null && string.Equals(existingEff, candidate, StringComparison.OrdinalIgnoreCase);
+                            string usedKey = dnsName + "" + candidate;
+                            if (!isReusePort && scannerUsedPorts.Contains(usedKey))
+                            {
+                                validationIssues.Add(new Dictionary<string, object>
+                                {
+                                    { "table", definition.WireName },
+                                    { "dbf_file", loaded.ActualFileName },
+                                    { "field", "port" },
+                                    { "message", "IO Server '" + spec.Name + "' explicit port " + candidate
+                                        + " collides with an existing IO Server on NETADDR '" + dnsName + "'." }
+                                });
+                                continue;
+                            }
+
+                            scannerUsedPorts.Add(usedKey);
+                            target["PORT"] = candidate;
+                            ensured["PORT"] = candidate;
+                        }
+                        else if (existingSingle == null && liveMatches.Count == 0)
+                        {
+                            string allocated = AllocateScannerPort(scannerUsedPorts, dnsName);
+                            target["PORT"] = allocated;
+                        }
+                    }
+                    else if (spec.Port.HasValue)
+                    {
+                        string portText = spec.Port.Value.ToString(CultureInfo.InvariantCulture);
+                        target["PORT"] = portText;
+                        ensured["PORT"] = portText;
+                    }
+
+                    RedundantRecordPlan plan = MakeRedundantPlan(definition, loaded, target, ensured, "server");
+                    serverPlans.Add(plan);
+                    plans.Add(plan);
+                    validServerSpecs.Add(spec);
+                    validServerClusters.Add(canonicalCluster);
+                }
+
+                ValidateRedundantServerUniqueness(validServerSpecs, validServerClusters, alarmTable, trendTable, reportTable, validationIssues);
+
+                // IO Device pairs.
+                List<RedundantRecordPlan> pairUnitPlans = new List<RedundantRecordPlan>();
+                List<Dictionary<string, object>> pairSummaries = PlanRedundantPairs(
+                    pairSpecs, computerDns, scannerPresent, scannerTable, serverPlans,
+                    ioLoaded, boardLoaded, boardsPresent, portLoaded, portsPresent,
+                    plans, pairUnitPlans, validationIssues);
+
+                // Encode validation for every planned row before any write.
+                foreach (RedundantRecordPlan plan in plans)
+                {
+                    CollectEncodeIssues(plan.Definition, plan.Loaded, plan.CreationRow, overflowIssues, validationIssues);
+                }
+
+                // Ensure/conflict classification against live rows.
+                List<object> conflicts = new List<object>();
+                List<object> conflictIssues = new List<object>();
+                foreach (RedundantRecordPlan plan in plans)
+                {
+                    ClassifyRedundantPlan(plan, conflicts, conflictIssues);
+                }
+
+                FinalizeRedundantPairSummaries(pairSummaries);
+
+                if (conflicts.Count > 0 || validationIssues.Count > 0 || conflictIssues.Count > 0)
+                {
+                    List<object> allIssues = new List<object>();
+                    allIssues.AddRange(validationIssues);
+                    allIssues.AddRange(conflictIssues);
+                    Dictionary<string, object> details = new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "issues", allIssues },
+                        { "conflicts", conflicts }
+                    };
+                    if (overflowIssues.Count > 0)
+                    {
+                        List<object> withOverflow = new List<object>(overflowIssues);
+                        withOverflow.AddRange(allIssues);
+                        details["issues"] = withOverflow;
+                        throw new ToolException(
+                            ToolErrorCode.FieldOverflow,
+                            "One or more provisioned values exceed their DBF width in system ANSI encoding; no values were written.",
+                            details);
+                    }
+
+                    throw new ToolException(
+                        ToolErrorCode.ValidationFailed,
+                        "Redundant Topology provisioning failed validation or found conflicting existing records; no values were written.",
+                        details);
+                }
+
+                if (overflowIssues.Count > 0)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.FieldOverflow,
+                        "One or more provisioned values exceed their DBF width in system ANSI encoding; no values were written.",
+                        new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            { "issues", overflowIssues },
+                            { "conflicts", conflicts }
+                        });
+                }
+
+                // One snapshot set with a single shared operation_id for
+                // every written table, then atomic swaps + .ndx removal
+                // per written table. Reused tables are never touched.
+                List<RedundantRecordPlan> toCreate = plans.Where(p => p.Existing == null).ToList();
+                string operationId = null;
+                List<string> backups = new List<string>();
+                if (toCreate.Count > 0)
+                {
+                    operationId = Guid.NewGuid().ToString("N");
+                    string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+                    List<LoadedTable> affectedTables = new List<LoadedTable>();
+                    foreach (RedundantRecordPlan plan in toCreate)
+                    {
+                        if (!affectedTables.Contains(plan.Loaded))
+                        {
+                            affectedTables.Add(plan.Loaded);
+                        }
+                    }
+
+                    foreach (LoadedTable affected in affectedTables)
+                    {
+                        backups.Add(BackupTable(projectName, affected, operationId, operationTimestamp));
+                    }
+
+                    foreach (RedundantRecordPlan plan in toCreate)
+                    {
+                        byte[] raw = plan.Loaded.Table.CreateBlankRecordBytes();
+                        foreach (KeyValuePair<string, object> entry in plan.Target)
+                        {
+                            DbfFieldDefinition field = plan.Loaded.Table.FindField(entry.Key);
+                            if (field != null)
+                            {
+                                plan.Loaded.Table.ApplyFieldValue(raw, field, entry.Value);
+                            }
+                        }
+
+                        plan.Loaded.Table.Records.Add(new DbfRecord(plan.Loaded.Table.Records.Count, false, raw, plan.CreationRow));
+                    }
+
+                    foreach (LoadedTable affected in affectedTables)
+                    {
+                        WriteTableAtomically(affected, projectDirectory);
+                        DeleteStaleIndex(projectDirectory, affected.ActualFileName);
+                    }
+                }
+
+                List<object> clusterSummaries = new List<object>();
+                for (int i = 0; i < clusterSpecs.Count; i++)
+                {
+                    clusterSummaries.Add(new Dictionary<string, object>
+                    {
+                        { "name", clusterSpecs[i].Name },
+                        { "action", clusterPlans[i].Existing == null ? "created" : "reused" }
+                    });
+                }
+
+                List<object> computerSummaries = new List<object>();
+                for (int i = 0; i < computerSpecs.Count; i++)
+                {
+                    computerSummaries.Add(new Dictionary<string, object>
+                    {
+                        { "name", computerSpecs[i].Name },
+                        { "dns_name", computerSpecs[i].DnsName },
+                        { "action", computerPlans[i].Existing == null ? "created" : "reused" }
+                    });
+                }
+
+                List<object> serverSummaries = new List<object>();
+                for (int i = 0; i < validServerSpecs.Count; i++)
+                {
+                    RedundantServerSpec spec = validServerSpecs[i];
+                    RedundantRecordPlan plan = serverPlans[i];
+                    string dnsName;
+                    computerDns.TryGetValue(spec.ComputerName, out dnsName);
+                    string portText;
+                    if (plan.Existing != null && !spec.Port.HasValue && spec.Role == "io")
+                    {
+                        portText = FieldString(plan.Existing.Values, "PORT");
+                    }
+                    else
+                    {
+                        portText = FieldString(plan.Target, "PORT");
+                    }
+
+                    serverSummaries.Add(new Dictionary<string, object>
+                    {
+                        { "role", spec.Role },
+                        { "name", spec.Name },
+                        { "cluster", validServerClusters[i] },
+                        { "computer_name", spec.ComputerName },
+                        { "mode", spec.Mode },
+                        { "netaddr", dnsName ?? string.Empty },
+                        { "port", portText },
+                        { "action", plan.Existing == null ? "created" : "reused" }
+                    });
+                }
+
+                int createdCount = plans.Count(p => p.Existing == null);
+                Dictionary<string, object> data = new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "operation_id", operationId },
+                    { "backups", backups.Cast<object>().ToList() },
+                    { "clusters", clusterSummaries },
+                    { "computers", computerSummaries },
+                    { "servers", serverSummaries },
+                    { "io_device_pairs", pairSummaries.Cast<object>().ToList() },
+                    { "created_count", createdCount },
+                    { "reused_count", plans.Count - createdCount }
+                };
+                return ToolResult.Success(data);
+            }
+        }
+
+        private static RedundantRecordPlan MakeRedundantPlan(
+            DomainTableDefinition definition,
+            LoadedTable loaded,
+            Dictionary<string, object> target,
+            Dictionary<string, object> ensured,
+            string category)
+        {
+            Dictionary<string, object> creationRow = loaded.Table.DecodeRecord(loaded.Table.CreateBlankRecordBytes());
+            foreach (KeyValuePair<string, object> entry in target)
+            {
+                DbfFieldDefinition field = loaded.Table.FindField(entry.Key);
+                creationRow[field != null ? field.Name : entry.Key] = entry.Value;
+            }
+
+            return new RedundantRecordPlan
+            {
+                Definition = definition,
+                Loaded = loaded,
+                Target = target,
+                Ensured = ensured,
+                CreationRow = creationRow,
+                Existing = null,
+                Category = category
+            };
+        }
+
+        private static string EffectiveScannerPort(string portText)
+        {
+            string trimmed = (portText ?? string.Empty).Trim();
+            return trimmed.Length == 0 ? "2082" : trimmed;
+        }
+
+        private static string AllocateScannerPort(HashSet<string> usedPorts, string dnsName)
+        {
+            Func<string, bool> isFree = candidate =>
+                !usedPorts.Contains(dnsName + "" + EffectiveScannerPort(candidate));
+            string chosen;
+            if (isFree(string.Empty))
+            {
+                chosen = string.Empty;
+            }
+            else if (isFree("2279"))
+            {
+                chosen = "2279";
+            }
+            else
+            {
+                chosen = "2279";
+                for (int portNumber = 2083; portNumber < 10000; portNumber++)
+                {
+                    string candidate = portNumber.ToString(CultureInfo.InvariantCulture);
+                    if (isFree(candidate))
+                    {
+                        chosen = candidate;
+                        break;
+                    }
+                }
+            }
+
+            usedPorts.Add(dnsName + "" + EffectiveScannerPort(chosen));
+            return chosen;
+        }
+
+        private void ValidateRedundantServerUniqueness(
+            List<RedundantServerSpec> specs,
+            List<string> canonicalClusters,
+            LoadedTable alarmTable,
+            LoadedTable trendTable,
+            LoadedTable reportTable,
+            List<object> validationIssues)
+        {
+            // Within-batch: at most one Primary and one Standby per
+            // (cluster, role) for Alarm/Trend/Report.
+            Dictionary<string, RedundantServerSpec> seen = new Dictionary<string, RedundantServerSpec>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < specs.Count; i++)
+            {
+                RedundantServerSpec spec = specs[i];
+                if (spec.Role == "io")
+                {
+                    continue;
+                }
+
+                string groupKey = spec.Role + "" + canonicalClusters[i] + "" + spec.Mode;
+                if (seen.ContainsKey(groupKey))
+                {
+                    validationIssues.Add(new Dictionary<string, object>
+                    {
+                        { "field", "mode" },
+                        {
+                            "message", "Redundant Topology allows at most one " + spec.Mode + " server per (cluster, role): '"
+                                + spec.Name + "' would be a second " + spec.Mode + " " + spec.Role + " server in Cluster '"
+                                + canonicalClusters[i] + "' (already planned: '" + seen[groupKey].Name + "')."
+                        }
+                    });
+                }
+                else
+                {
+                    seen[groupKey] = spec;
+                }
+            }
+
+            // Combined with live rows: a different-NAME live row with a
+            // non-blank CLUSTER equal to the spec cluster and the same
+            // normalized MODE blocks the plan. The same-NAME reuse
+            // candidate and blank-CLUSTER live rows are exempt.
+            for (int i = 0; i < specs.Count; i++)
+            {
+                RedundantServerSpec spec = specs[i];
+                if (spec.Role == "io")
+                {
+                    continue;
+                }
+
+                LoadedTable loaded = spec.Role == "alarm" ? alarmTable : (spec.Role == "trend" ? trendTable : reportTable);
+                DomainTableDefinition definition = loaded.Definition;
+                foreach (DbfRecord record in loaded.Table.Records)
+                {
+                    if (record.IsDeleted)
+                    {
+                        continue;
+                    }
+
+                    string liveName = FieldString(record.Values, "NAME");
+                    if (string.Equals(liveName, spec.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string liveCluster = FieldString(record.Values, "CLUSTER");
+                    if (liveCluster.Length == 0 || !string.Equals(liveCluster, canonicalClusters[i], StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string liveMode = FieldString(record.Values, "MODE");
+                    if (liveMode.Length == 0)
+                    {
+                        liveMode = "Primary";
+                    }
+
+                    if (string.Equals(liveMode, spec.Mode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        validationIssues.Add(new Dictionary<string, object>
+                        {
+                            { "table", definition.WireName },
+                            { "dbf_file", loaded.ActualFileName },
+                            { "field", "mode" },
+                            { "message", "Server '" + spec.Name + "' would be a second " + spec.Mode + " " + spec.Role
+                                + " server in Cluster '" + canonicalClusters[i] + "': live server '" + liveName
+                                + "' already holds that role in the Cluster." }
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+
+        private void ClassifyRedundantPlan(
+            RedundantRecordPlan plan,
+            List<object> conflicts,
+            List<object> conflictIssues)
+        {
+            List<DbfRecord> matches = FindLiveMatches(plan.Definition, plan.Loaded, plan.Target);
+            if (matches.Count > 1)
+            {
+                Dictionary<string, object> duplicateEntry = new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", KeyDictionary(plan.Definition, plan.Target) },
+                    { "fields", new List<object>() },
+                    { "duplicate_count", matches.Count },
+                    { "record_indexes", matches.Select(r => (object)r.Index).ToList() },
+                    { "message", "Table '" + plan.Definition.WireName + "' already contains duplicate live records for this identity key; provisioning is ambiguous and was refused." }
+                };
+                conflicts.Add(duplicateEntry);
+                conflictIssues.Add(new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", duplicateEntry["key"] },
+                    { "field", plan.Definition.IdentityKeyFields[0] },
+                    { "message", (string)duplicateEntry["message"] }
+                });
+                plan.Existing = matches[0];
+                return;
+            }
+
+            plan.Existing = matches.Count == 1 ? matches[0] : null;
+            if (plan.Existing == null)
+            {
+                return;
+            }
+
+            List<object> fieldConflicts = new List<object>();
+            foreach (KeyValuePair<string, object> ensured in plan.Ensured)
+            {
+                string actual = FieldString(plan.Existing.Values, ensured.Key);
+                string expected = TopologyToolArguments.Stringify(ensured.Value).Trim();
+                bool equal;
+                if (plan.Definition.Table == DomainTable.Scanner
+                    && string.Equals(ensured.Key, "PORT", StringComparison.OrdinalIgnoreCase))
+                {
+                    equal = string.Equals(EffectiveScannerPort(actual), EffectiveScannerPort(expected), StringComparison.OrdinalIgnoreCase);
+                }
+                else
+                {
+                    equal = ValuesEqual(actual, expected);
+                }
+
+                if (!equal)
+                {
+                    fieldConflicts.Add(new Dictionary<string, object>
+                    {
+                        { "field", ensured.Key },
+                        { "expected", expected },
+                        { "actual", actual },
+                        {
+                            "message", "Field '" + ensured.Key + "' on '" + plan.Definition.WireName + "' record '"
+                                + FieldString(plan.Target, "NAME") + "' is '" + actual
+                                + "' but redundant provisioning requires '" + expected + "'."
+                        }
+                    });
+                }
+            }
+
+            if (plan.Category == "server")
+            {
+                // Creation assigns CLUSTER. An existing blank CLUSTER
+                // carries no contrary assignment and reuses unchanged; a
+                // non-blank CLUSTER naming another Cluster conflicts.
+                string actualCluster = FieldString(plan.Existing.Values, "CLUSTER");
+                string expectedCluster = FieldString(plan.Target, "CLUSTER");
+                if (actualCluster.Length > 0 && expectedCluster.Length > 0
+                    && !ValuesEqual(actualCluster, expectedCluster))
+                {
+                    fieldConflicts.Add(new Dictionary<string, object>
+                    {
+                        { "field", "CLUSTER" },
+                        { "expected", expectedCluster },
+                        { "actual", actualCluster },
+                        {
+                            "message", "Field 'CLUSTER' on '" + plan.Definition.WireName + "' record '"
+                                + FieldString(plan.Target, "NAME") + "' is '" + actualCluster
+                                + "' but redundant provisioning requires '" + expectedCluster + "'."
+                        }
+                    });
+                }
+            }
+
+            if (fieldConflicts.Count > 0)
+            {
+                Dictionary<string, object> key = KeyDictionary(plan.Definition, plan.Existing.Values);
+                conflicts.Add(new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", key },
+                    { "fields", fieldConflicts },
+                    { "message", "Existing '" + plan.Definition.WireName + "' record differs from the redundant Topology provisioning values; the whole batch was refused." }
+                });
+                foreach (Dictionary<string, object> fieldConflict in fieldConflicts.Cast<Dictionary<string, object>>())
+                {
+                    conflictIssues.Add(new Dictionary<string, object>
+                    {
+                        { "table", plan.Definition.WireName },
+                        { "dbf_file", plan.Loaded.ActualFileName },
+                        { "key", key },
+                        { "field", fieldConflict["field"] },
+                        { "message", (string)fieldConflict["message"] }
+                    });
+                }
+            }
+        }
+
+        private List<Dictionary<string, object>> PlanRedundantPairs(
+            List<RedundantPairSpec> pairSpecs,
+            Dictionary<string, string> computerDns,
+            bool scannerPresent,
+            LoadedTable scannerTable,
+            List<RedundantRecordPlan> serverPlans,
+            LoadedTable ioLoaded,
+            LoadedTable boardLoaded,
+            bool boardsPresent,
+            LoadedTable portLoaded,
+            bool portsPresent,
+            List<RedundantRecordPlan> plans,
+            List<RedundantRecordPlan> pairUnitPlans,
+            List<object> validationIssues)
+        {
+            List<Dictionary<string, object>> summaries = new List<Dictionary<string, object>>();
+            if (pairSpecs.Count == 0)
+            {
+                return summaries;
+            }
+
+            DomainTableDefinition boardDefinition = DomainTableCatalog.Get(DomainTable.Board);
+            DomainTableDefinition portDefinition = DomainTableCatalog.Get(DomainTable.Port);
+            DomainTableDefinition ioDefinition = DomainTableCatalog.Get(DomainTable.IoDevice);
+
+            // NETADDRs that will have an IO Server row post-batch.
+            HashSet<string> scannerNetaddrs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (scannerPresent)
+            {
+                foreach (DbfRecord record in scannerTable.Table.Records)
+                {
+                    if (!record.IsDeleted)
+                    {
+                        scannerNetaddrs.Add(FieldString(record.Values, "NETADDR"));
+                    }
+                }
+            }
+
+            foreach (RedundantRecordPlan plan in serverPlans)
+            {
+                if (plan.Definition.Table == DomainTable.Scanner)
+                {
+                    scannerNetaddrs.Add(FieldString(plan.Target, "NETADDR"));
+                }
+            }
+
+            Dictionary<string, RedundantRecordPlan> chainPlansByKey =
+                new Dictionary<string, RedundantRecordPlan>(StringComparer.OrdinalIgnoreCase);
+            HashSet<int> allocatedPairNumbers = new HashSet<int>();
+            int nextNumber = NextUnitNumber(ioLoaded);
+
+            foreach (RedundantPairSpec pair in pairSpecs)
+            {
+                IoDevicePresetDefinition preset = null;
+                bool presetKnown = pair.PresetName == null
+                    || IoDevicePresetCatalog.TryGet(pair.PresetName, out preset);
+                if (!presetKnown)
+                {
+                    continue;
+                }
+
+                bool isRaw = preset == null;
+                string presetLabel = preset != null ? preset.Name : "raw";
+                bool chain = false;
+                bool pairValid = true;
+
+                if (preset != null && preset.RequiresBoardPortChain)
+                {
+                    chain = true;
+                    if (pair.PrimaryBoard == null)
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "primary_board",
+                            "Preset '" + preset.Name + "' requires primary_board for IO Device pair '" + pair.Name + "'."));
+                        pairValid = false;
+                    }
+
+                    if (pair.PrimaryPort == null)
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "primary_port",
+                            "Preset '" + preset.Name + "' requires primary_port for IO Device pair '" + pair.Name + "'."));
+                        pairValid = false;
+                    }
+                }
+                else if (preset != null)
+                {
+                    if (pair.PrimaryBoard != null)
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "primary_board",
+                            "Preset '" + preset.Name + "' is boardless; primary_board must not be supplied for IO Device pair '" + pair.Name + "'."));
+                        pairValid = false;
+                    }
+
+                    if (pair.PrimaryPort != null)
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "primary_port",
+                            "Preset '" + preset.Name + "' is portless; primary_port must not be supplied for IO Device pair '" + pair.Name + "'."));
+                        pairValid = false;
+                    }
+
+                    if (pair.PrimaryBoardOverrides != null && pair.PrimaryBoardOverrides.Count > 0)
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "primary_board_overrides",
+                            "Preset '" + preset.Name + "' is boardless; primary_board_overrides must not be supplied for IO Device pair '" + pair.Name + "'."));
+                        pairValid = false;
+                    }
+
+                    if (pair.PrimaryPortOverrides != null && pair.PrimaryPortOverrides.Count > 0)
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "primary_port_overrides",
+                            "Preset '" + preset.Name + "' is portless; primary_port_overrides must not be supplied for IO Device pair '" + pair.Name + "'."));
+                        pairValid = false;
+                    }
+                }
+                else
+                {
+                    if ((pair.PrimaryBoard == null) != (pair.PrimaryPort == null))
+                    {
+                        string missing = pair.PrimaryBoard == null ? "primary_board" : "primary_port";
+                        validationIssues.Add(PairIssue(ioDefinition, pair, missing,
+                            "Raw IO Device pair '" + pair.Name + "' requires both primary_board and primary_port (chain) or neither (unit-only); '" + missing + "' is missing."));
+                        pairValid = false;
+                    }
+
+                    chain = pair.PrimaryBoard != null && pair.PrimaryPort != null;
+                    if (!chain)
+                    {
+                        if ((pair.PrimaryBoardOverrides != null && pair.PrimaryBoardOverrides.Count > 0)
+                            || (pair.PrimaryPortOverrides != null && pair.PrimaryPortOverrides.Count > 0)
+                            || (pair.StandbyBoardOverrides != null && pair.StandbyBoardOverrides.Count > 0)
+                            || (pair.StandbyPortOverrides != null && pair.StandbyPortOverrides.Count > 0))
+                        {
+                            validationIssues.Add(PairIssue(ioDefinition, pair, "primary_board_overrides",
+                                "Raw unit-only IO Device pair '" + pair.Name + "' must not supply board/port overrides; supply primary_board and primary_port for a chain pair."));
+                            pairValid = false;
+                        }
+                    }
+                }
+
+                bool hasStandby = pair.StandbyComputer != null;
+                if (!hasStandby && (pair.StandbyBoard != null || pair.StandbyPort != null
+                    || (pair.StandbyUnitOverrides != null && pair.StandbyUnitOverrides.Count > 0)
+                    || (pair.StandbyBoardOverrides != null && pair.StandbyBoardOverrides.Count > 0)
+                    || (pair.StandbyPortOverrides != null && pair.StandbyPortOverrides.Count > 0)))
+                {
+                    validationIssues.Add(PairIssue(ioDefinition, pair, "standby_computer",
+                        "IO Device pair '" + pair.Name + "' supplies standby_* fields without standby_computer."));
+                    pairValid = false;
+                }
+
+                if (hasStandby && string.Equals(pair.PrimaryComputer, pair.StandbyComputer, StringComparison.OrdinalIgnoreCase))
+                {
+                    validationIssues.Add(PairIssue(ioDefinition, pair, "standby_computer",
+                        "IO Device pair '" + pair.Name + "' primary_computer and standby_computer must be distinct Computers."));
+                    pairValid = false;
+                    hasStandby = false;
+                }
+
+                if (!chain && hasStandby && (pair.StandbyBoard != null || pair.StandbyPort != null))
+                {
+                    validationIssues.Add(PairIssue(ioDefinition, pair, "standby_board",
+                        "IO Device pair '" + pair.Name + "' is not a Board/Port chain; standby_board/standby_port must not be supplied."));
+                    pairValid = false;
+                }
+
+                string standbyBoard = pair.StandbyBoard ?? pair.PrimaryBoard;
+                string standbyPort = pair.StandbyPort ?? pair.PrimaryPort;
+
+                string primaryDns;
+                if (!computerDns.TryGetValue(pair.PrimaryComputer, out primaryDns))
+                {
+                    validationIssues.Add(PairIssue(ioDefinition, pair, "primary_computer",
+                        "IO Device pair '" + pair.Name + "' primary_computer '" + pair.PrimaryComputer
+                        + "' exists neither in computers[] nor in live COMPUTER.DBF."));
+                    pairValid = false;
+                }
+
+                string standbyDns = null;
+                if (hasStandby && !computerDns.TryGetValue(pair.StandbyComputer, out standbyDns))
+                {
+                    validationIssues.Add(PairIssue(ioDefinition, pair, "standby_computer",
+                        "IO Device pair '" + pair.Name + "' standby_computer '" + pair.StandbyComputer
+                        + "' exists neither in computers[] nor in live COMPUTER.DBF."));
+                    pairValid = false;
+                }
+
+                if (!scannerPresent)
+                {
+                    validationIssues.Add(PairIssue(ioDefinition, pair, "io_device_pairs",
+                        "IO Device pair '" + pair.Name + "' requires IO Server (SCANNER) rows, but SCANNER.DBF was not found in the Project."));
+                    pairValid = false;
+                }
+                else
+                {
+                    if (primaryDns != null && !scannerNetaddrs.Contains(primaryDns))
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "primary_computer",
+                            "IO Device pair '" + pair.Name + "' primary_computer '" + pair.PrimaryComputer
+                            + "' has no IO Server (SCANNER) row bound to NETADDR '" + primaryDns + "'."));
+                        pairValid = false;
+                    }
+
+                    if (hasStandby && standbyDns != null && !scannerNetaddrs.Contains(standbyDns))
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "standby_computer",
+                            "IO Device pair '" + pair.Name + "' standby_computer '" + pair.StandbyComputer
+                            + "' has no IO Server (SCANNER) row bound to NETADDR '" + standbyDns + "'."));
+                        pairValid = false;
+                    }
+                }
+
+                if (chain && (!boardsPresent || !portsPresent))
+                {
+                    validationIssues.Add(PairIssue(ioDefinition, pair, "io_device_pairs",
+                        "IO Device pair '" + pair.Name + "' requires a Board/Port chain but "
+                        + (!boardsPresent ? "BOARDS.DBF" : "PORTS.DBF") + " was not found in the Project."));
+                    pairValid = false;
+                }
+
+                if (!pairValid)
+                {
+                    summaries.Add(new Dictionary<string, object>
+                    {
+                        { "name", pair.Name },
+                        { "number", null },
+                        { "primary", null },
+                        { "standby", null }
+                    });
+                    continue;
+                }
+
+                // Existing unit rows (for NUMBER adoption).
+                Dictionary<string, object> primaryKeyProbe = new Dictionary<string, object>
+                {
+                    { "SERVER", pair.PrimaryComputer },
+                    { "NAME", pair.Name }
+                };
+                List<DbfRecord> primaryMatches = FindLiveMatches(ioDefinition, ioLoaded, primaryKeyProbe);
+                DbfRecord primaryExisting = primaryMatches.Count == 1 ? primaryMatches[0] : null;
+                DbfRecord standbyExisting = null;
+                if (hasStandby)
+                {
+                    Dictionary<string, object> standbyKeyProbe = new Dictionary<string, object>
+                    {
+                        { "SERVER", pair.StandbyComputer },
+                        { "NAME", pair.Name }
+                    };
+                    List<DbfRecord> standbyMatches = FindLiveMatches(ioDefinition, ioLoaded, standbyKeyProbe);
+                    standbyExisting = standbyMatches.Count == 1 ? standbyMatches[0] : null;
+                }
+
+                int primaryExistingNumber = 0;
+                bool primaryHasNumber = primaryExisting != null && int.TryParse(
+                    FieldString(primaryExisting.Values, "NUMBER"), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out primaryExistingNumber);
+                int standbyExistingNumber = 0;
+                bool standbyHasNumber = standbyExisting != null && int.TryParse(
+                    FieldString(standbyExisting.Values, "NUMBER"), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out standbyExistingNumber);
+
+                int pairNumber;
+                bool numberEnsuredPrimary;
+                bool numberEnsuredStandby;
+                if (pair.Number.HasValue)
+                {
+                    pairNumber = pair.Number.Value;
+                    numberEnsuredPrimary = true;
+                    numberEnsuredStandby = true;
+                    foreach (DbfRecord record in ioLoaded.Table.Records)
+                    {
+                        if (record.IsDeleted)
+                        {
+                            continue;
+                        }
+
+                        int parsed;
+                        if (!int.TryParse(FieldString(record.Values, "NUMBER"), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)
+                            || parsed != pairNumber)
+                        {
+                            continue;
+                        }
+
+                        bool belongsToPair =
+                            (string.Equals(FieldString(record.Values, "SERVER"), pair.PrimaryComputer, StringComparison.OrdinalIgnoreCase)
+                            || (hasStandby && string.Equals(FieldString(record.Values, "SERVER"), pair.StandbyComputer, StringComparison.OrdinalIgnoreCase)))
+                            && string.Equals(FieldString(record.Values, "NAME"), pair.Name, StringComparison.OrdinalIgnoreCase);
+                        if (!belongsToPair)
+                        {
+                            validationIssues.Add(PairIssue(ioDefinition, pair, "number",
+                                "IO Device pair '" + pair.Name + "' NUMBER " + pairNumber
+                                + " is already used by IO Device '" + FieldString(record.Values, "NAME") + "'."));
+                            break;
+                        }
+                    }
+
+                    if (allocatedPairNumbers.Contains(pairNumber))
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "number",
+                            "IO Device pair '" + pair.Name + "' NUMBER " + pairNumber + " is also assigned to an earlier pair in this batch."));
+                    }
+                }
+                else if (primaryHasNumber || standbyHasNumber)
+                {
+                    pairNumber = primaryHasNumber ? primaryExistingNumber : standbyExistingNumber;
+                    if (primaryHasNumber && standbyHasNumber && primaryExistingNumber != standbyExistingNumber)
+                    {
+                        validationIssues.Add(PairIssue(ioDefinition, pair, "number",
+                            "IO Device pair '" + pair.Name + "' existing Primary NUMBER " + primaryExistingNumber
+                            + " and Standby NUMBER " + standbyExistingNumber + " differ; a redundant pair shares one NUMBER."));
+                    }
+
+                    numberEnsuredPrimary = primaryHasNumber;
+                    numberEnsuredStandby = standbyHasNumber;
+                }
+                else
+                {
+                    pairNumber = nextNumber;
+                    numberEnsuredPrimary = true;
+                    numberEnsuredStandby = true;
+                }
+
+                if (pairNumber >= nextNumber)
+                {
+                    nextNumber = pairNumber + 1;
+                }
+
+                allocatedPairNumbers.Add(pairNumber);
+                string numberText = pairNumber.ToString(CultureInfo.InvariantCulture);
+
+                string[] unitRejected = chain
+                    ? new[] { "SERVER", "NAME", "NUMBER", "PORT", "MODE", "PRIORITY" }
+                    : new[] { "SERVER", "NAME", "NUMBER", "MODE", "PRIORITY" };
+                string unitHint = chain
+                    ? "use primary_computer/standby_computer, name, number, primary_port/standby_port instead; MODE/PRIORITY derive from the Primary/Standby pair role"
+                    : "use primary_computer/standby_computer, name, or number instead; MODE/PRIORITY derive from the Primary/Standby pair role";
+
+                Dictionary<string, object> primaryUnitOverrides = CanonicalizeIoOverrides(
+                    ioLoaded, ioDefinition, pair.PrimaryUnitOverrides, "primary_unit_overrides",
+                    unitRejected, unitHint, validationIssues);
+                Dictionary<string, object> standbyUnitOverrides = CanonicalizeIoOverrides(
+                    ioLoaded, ioDefinition, pair.StandbyUnitOverrides, "standby_unit_overrides",
+                    unitRejected, unitHint, validationIssues);
+
+                Dictionary<string, object> primaryBoardOverrides = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, object> standbyBoardOverrides = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, object> primaryPortOverrides = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, object> standbyPortOverrides = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                if (chain)
+                {
+                    primaryBoardOverrides = CanonicalizeIoOverrides(
+                        boardLoaded, boardDefinition, pair.PrimaryBoardOverrides, "primary_board_overrides",
+                        new[] { "SERVER", "NAME" }, "use primary_computer or primary_board instead", validationIssues);
+                    standbyBoardOverrides = CanonicalizeIoOverrides(
+                        boardLoaded, boardDefinition, pair.StandbyBoardOverrides, "standby_board_overrides",
+                        new[] { "SERVER", "NAME" }, "use standby_computer or standby_board instead", validationIssues);
+                    primaryPortOverrides = CanonicalizeIoOverrides(
+                        portLoaded, portDefinition, pair.PrimaryPortOverrides, "primary_port_overrides",
+                        new[] { "SERVER", "NAME", "BOARD" }, "use primary_computer, primary_port, or primary_board instead", validationIssues);
+                    standbyPortOverrides = CanonicalizeIoOverrides(
+                        portLoaded, portDefinition, pair.StandbyPortOverrides, "standby_port_overrides",
+                        new[] { "SERVER", "NAME", "BOARD" }, "use standby_computer, standby_port, or standby_board instead", validationIssues);
+                }
+
+                IReadOnlyDictionary<string, object> emptyFields = new Dictionary<string, object>();
+
+                RedundantRecordPlan primaryBoardPlan = null;
+                RedundantRecordPlan primaryPortPlan = null;
+                RedundantRecordPlan standbyBoardPlan = null;
+                RedundantRecordPlan standbyPortPlan = null;
+                if (chain)
+                {
+                    primaryBoardPlan = AddChainPlan(
+                        boardDefinition, boardLoaded,
+                        BuildIoTarget(boardLoaded, boardDefinition, preset != null ? preset.BoardFields : emptyFields,
+                            MergeLayeredOverrides(boardLoaded, primaryBoardOverrides, null), presetLabel, validationIssues),
+                        pair.PrimaryComputer, pair.PrimaryBoard, null,
+                        chainPlansByKey, plans, validationIssues, pair);
+                    primaryPortPlan = AddChainPlan(
+                        portDefinition, portLoaded,
+                        BuildIoTarget(portLoaded, portDefinition, preset != null ? preset.PortFields : emptyFields,
+                            MergeLayeredOverrides(portLoaded, primaryPortOverrides, null), presetLabel, validationIssues),
+                        pair.PrimaryComputer, pair.PrimaryPort, pair.PrimaryBoard,
+                        chainPlansByKey, plans, validationIssues, pair);
+                }
+
+                Dictionary<string, object> primaryUnitTarget = BuildIoTarget(
+                    ioLoaded, ioDefinition, preset != null ? preset.UnitFields : emptyFields,
+                    MergeLayeredOverrides(ioLoaded, primaryUnitOverrides, null), presetLabel, validationIssues);
+                primaryUnitTarget[CanonicalFieldName(ioLoaded, "SERVER")] = pair.PrimaryComputer;
+                primaryUnitTarget[CanonicalFieldName(ioLoaded, "NAME")] = pair.Name;
+                primaryUnitTarget[CanonicalFieldName(ioLoaded, "NUMBER")] = numberText;
+                primaryUnitTarget[CanonicalFieldName(ioLoaded, "MODE")] = "Primary";
+                primaryUnitTarget[CanonicalFieldName(ioLoaded, "PRIORITY")] = "1";
+                if (chain)
+                {
+                    primaryUnitTarget[CanonicalFieldName(ioLoaded, "PORT")] = pair.PrimaryPort;
+                }
+
+                Dictionary<string, object> primaryEnsured = new Dictionary<string, object>(primaryUnitTarget);
+                if (!numberEnsuredPrimary)
+                {
+                    primaryEnsured.Remove(CanonicalFieldName(ioLoaded, "NUMBER"));
+                }
+
+                RedundantRecordPlan primaryUnitPlan = MakeRedundantPlan(
+                    ioDefinition, ioLoaded, primaryUnitTarget, primaryEnsured, "io_device");
+                plans.Add(primaryUnitPlan);
+                pairUnitPlans.Add(primaryUnitPlan);
+
+                RedundantRecordPlan standbyUnitPlan = null;
+                if (hasStandby)
+                {
+                    if (chain)
+                    {
+                        standbyBoardPlan = AddChainPlan(
+                            boardDefinition, boardLoaded,
+                            BuildIoTarget(boardLoaded, boardDefinition, preset != null ? preset.BoardFields : emptyFields,
+                                MergeLayeredOverrides(boardLoaded, primaryBoardOverrides, standbyBoardOverrides), presetLabel, validationIssues),
+                            pair.StandbyComputer, standbyBoard, null,
+                            chainPlansByKey, plans, validationIssues, pair);
+                        standbyPortPlan = AddChainPlan(
+                            portDefinition, portLoaded,
+                            BuildIoTarget(portLoaded, portDefinition, preset != null ? preset.PortFields : emptyFields,
+                                MergeLayeredOverrides(portLoaded, primaryPortOverrides, standbyPortOverrides), presetLabel, validationIssues),
+                            pair.StandbyComputer, standbyPort, standbyBoard,
+                            chainPlansByKey, plans, validationIssues, pair);
+                    }
+
+                    Dictionary<string, object> standbyUnitTarget = BuildIoTarget(
+                        ioLoaded, ioDefinition, preset != null ? preset.UnitFields : emptyFields,
+                        MergeLayeredOverrides(ioLoaded, primaryUnitOverrides, standbyUnitOverrides), presetLabel, validationIssues);
+                    standbyUnitTarget[CanonicalFieldName(ioLoaded, "SERVER")] = pair.StandbyComputer;
+                    standbyUnitTarget[CanonicalFieldName(ioLoaded, "NAME")] = pair.Name;
+                    standbyUnitTarget[CanonicalFieldName(ioLoaded, "NUMBER")] = numberText;
+                    standbyUnitTarget[CanonicalFieldName(ioLoaded, "MODE")] = "Standby";
+                    standbyUnitTarget[CanonicalFieldName(ioLoaded, "PRIORITY")] = "2";
+                    if (chain)
+                    {
+                        standbyUnitTarget[CanonicalFieldName(ioLoaded, "PORT")] = standbyPort;
+                    }
+
+                    Dictionary<string, object> standbyEnsured = new Dictionary<string, object>(standbyUnitTarget);
+                    if (!numberEnsuredStandby)
+                    {
+                        standbyEnsured.Remove(CanonicalFieldName(ioLoaded, "NUMBER"));
+                    }
+
+                    standbyUnitPlan = MakeRedundantPlan(
+                        ioDefinition, ioLoaded, standbyUnitTarget, standbyEnsured, "io_device");
+                    plans.Add(standbyUnitPlan);
+                    pairUnitPlans.Add(standbyUnitPlan);
+                }
+
+                if (isRaw)
+                {
+                    ValidateRedundantRawPlan(primaryBoardPlan, "TYPE", pair, validationIssues);
+                    if (standbyBoardPlan != null && !ReferenceEquals(standbyBoardPlan, primaryBoardPlan))
+                    {
+                        ValidateRedundantRawPlan(standbyBoardPlan, "TYPE", pair, validationIssues);
+                    }
+
+                    ValidateRedundantRawPlan(primaryUnitPlan, "PROTOCOL", pair, validationIssues);
+                    if (standbyUnitPlan != null)
+                    {
+                        ValidateRedundantRawPlan(standbyUnitPlan, "PROTOCOL", pair, validationIssues);
+                    }
+                }
+
+                summaries.Add(new Dictionary<string, object>
+                {
+                    { "name", pair.Name },
+                    { "number", numberText },
+                    {
+                        "primary", new Dictionary<string, object>
+                        {
+                            { "computer", pair.PrimaryComputer },
+                            { "board", chain ? (object)pair.PrimaryBoard : null },
+                            { "port", chain ? (object)pair.PrimaryPort : null },
+                            { "mode", "Primary" },
+                            { "priority", "1" },
+                            { "action", "pending" }
+                        }
+                    },
+                    {
+                        "standby", hasStandby
+                            ? (object)new Dictionary<string, object>
+                            {
+                                { "computer", pair.StandbyComputer },
+                                { "board", chain ? (object)standbyBoard : null },
+                                { "port", chain ? (object)standbyPort : null },
+                                { "mode", "Standby" },
+                                { "priority", "2" },
+                                { "action", "pending" }
+                            }
+                            : null
+                    },
+                    { "_primary_unit_plan", primaryUnitPlan },
+                    { "_standby_unit_plan", standbyUnitPlan }
+                });
+            }
+
+            // Fill pair summary actions now that classification has run
+            // (the caller invokes classification after planning; actions
+            // are finalized in FinalizeRedundantPairSummaries).
+            return summaries;
+        }
+
+        private static Dictionary<string, object> PairIssue(
+            DomainTableDefinition definition, RedundantPairSpec pair, string field, string message)
+        {
+            return new Dictionary<string, object>
+            {
+                { "table", definition.WireName },
+                { "dbf_file", definition.CanonicalDbfFileName },
+                { "field", field },
+                { "message", message }
+            };
+        }
+
+        private static Dictionary<string, object> MergeLayeredOverrides(
+            LoadedTable loaded,
+            Dictionary<string, object> primaryOverrides,
+            Dictionary<string, object> sideOverrides)
+        {
+            Dictionary<string, object> merged = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            if (primaryOverrides != null)
+            {
+                foreach (KeyValuePair<string, object> entry in primaryOverrides)
+                {
+                    merged[entry.Key] = entry.Value;
+                }
+            }
+
+            if (sideOverrides != null)
+            {
+                foreach (KeyValuePair<string, object> entry in sideOverrides)
+                {
+                    merged[entry.Key] = entry.Value;
+                }
+            }
+
+            return merged;
+        }
+
+        private RedundantRecordPlan AddChainPlan(
+            DomainTableDefinition definition,
+            LoadedTable loaded,
+            Dictionary<string, object> target,
+            string computerName,
+            string name,
+            string boardName,
+            Dictionary<string, RedundantRecordPlan> chainPlansByKey,
+            List<RedundantRecordPlan> plans,
+            List<object> validationIssues,
+            RedundantPairSpec pair)
+        {
+            target[CanonicalFieldName(loaded, "SERVER")] = computerName;
+            target[CanonicalFieldName(loaded, "NAME")] = name;
+            if (boardName != null)
+            {
+                target[CanonicalFieldName(loaded, "BOARD")] = boardName;
+            }
+
+            string key = definition.WireName + "" + KeyTupleFromValues(definition, target);
+            RedundantRecordPlan existingPlan;
+            if (chainPlansByKey.TryGetValue(key, out existingPlan))
+            {
+                if (!TargetsEqual(existingPlan.Target, target))
+                {
+                    validationIssues.Add(PairIssue(definition, pair, "NAME",
+                        "IO Device pair '" + pair.Name + "' plans conflicting '" + definition.WireName
+                        + "' rows for the same identity key; the batch was refused."));
+                }
+
+                return existingPlan;
+            }
+
+            RedundantRecordPlan plan = MakeRedundantPlan(
+                definition, loaded, target, new Dictionary<string, object>(target),
+                definition.Table == DomainTable.Board ? "board" : "port");
+            chainPlansByKey[key] = plan;
+            plans.Add(plan);
+            return plan;
+        }
+
+        private static bool TargetsEqual(Dictionary<string, object> left, Dictionary<string, object> right)
+        {
+            HashSet<string> keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string k in left.Keys)
+            {
+                keys.Add(k);
+            }
+
+            foreach (string k in right.Keys)
+            {
+                keys.Add(k);
+            }
+
+            foreach (string k in keys)
+            {
+                if (!ValuesEqual(FieldString(left, k), FieldString(right, k)))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static void ValidateRedundantRawPlan(
+            RedundantRecordPlan plan, string requiredField, RedundantPairSpec pair, List<object> issues)
+        {
+            if (plan == null)
+            {
+                return;
+            }
+
+            string value = FieldString(plan.Target, requiredField);
+            if (value.Length == 0)
+            {
+                List<DbfRecord> matches = FindLiveMatches(plan.Definition, plan.Loaded, plan.Target);
+                if (matches.Count == 1)
+                {
+                    value = FieldString(matches[0].Values, requiredField);
+                }
+            }
+
+            if (value.Length == 0)
+            {
+                issues.Add(new Dictionary<string, object>
+                {
+                    { "table", plan.Definition.WireName },
+                    { "dbf_file", plan.Loaded.ActualFileName },
+                    { "key", KeyDictionary(plan.Definition, plan.Target) },
+                    { "field", requiredField },
+                    {
+                        "message", "Field '" + requiredField + "' is required in raw provisioning for '"
+                            + plan.Definition.WireName + "' record '" + FieldString(plan.Target, "NAME")
+                            + "' of IO Device pair '" + pair.Name + "'."
+                    }
+                });
+            }
+        }
+
+        private static void FinalizeRedundantPairSummaries(List<Dictionary<string, object>> summaries)
+        {
+            foreach (Dictionary<string, object> summary in summaries)
+            {
+                object primaryRaw;
+                if (summary.TryGetValue("_primary_unit_plan", out primaryRaw))
+                {
+                    RedundantRecordPlan plan = primaryRaw as RedundantRecordPlan;
+                    Dictionary<string, object> primary = summary["primary"] as Dictionary<string, object>;
+                    if (plan != null && primary != null)
+                    {
+                        primary["action"] = plan.Existing == null ? "created" : "reused";
+                    }
+
+                    summary.Remove("_primary_unit_plan");
+                }
+
+                object standbyRaw;
+                if (summary.TryGetValue("_standby_unit_plan", out standbyRaw))
+                {
+                    RedundantRecordPlan plan = standbyRaw as RedundantRecordPlan;
+                    Dictionary<string, object> standby = summary["standby"] as Dictionary<string, object>;
+                    if (plan != null && standby != null)
+                    {
+                        standby["action"] = plan.Existing == null ? "created" : "reused";
+                    }
+
+                    summary.Remove("_standby_unit_plan");
+                }
+            }
+        }
+
+        // Argument parsing --------------------------------------------------
+
+        private static List<object> AsArgumentList(object value)
+        {
+            if (value == null || value is string)
+            {
+                return null;
+            }
+
+            IEnumerable enumerable = value as IEnumerable;
+            if (enumerable == null)
+            {
+                return null;
+            }
+
+            List<object> items = new List<object>();
+            foreach (object item in enumerable)
+            {
+                items.Add(item);
+            }
+
+            return items;
+        }
+
+        private static string EntryOptionalString(
+            Dictionary<string, object> entry, string key, List<object> issues, string label)
+        {
+            object value;
+            if (!entry.TryGetValue(key, out value) || value == null)
+            {
+                return null;
+            }
+
+            string text = value as string;
+            if (text == null)
+            {
+                issues.Add(TopologyToolArguments.Issue("Argument '" + label + "' must be a string.", key));
+                return null;
+            }
+
+            return text.Trim();
+        }
+
+        private static string EntryRequiredString(
+            Dictionary<string, object> entry, string key, List<object> issues, string label)
+        {
+            string value = EntryOptionalString(entry, key, issues, label);
+            if (string.IsNullOrEmpty(value))
+            {
+                issues.Add(TopologyToolArguments.Issue("Argument '" + label + "' is required and must not be empty.", key));
+                return null;
+            }
+
+            return value;
+        }
+
+        private static Dictionary<string, object> EntryOptionalDictionary(
+            Dictionary<string, object> entry, string key, List<object> issues, string label)
+        {
+            object value;
+            if (!entry.TryGetValue(key, out value) || value == null)
+            {
+                return null;
+            }
+
+            Dictionary<string, object> dictionary = TopologyToolArguments.AsDictionary(value);
+            if (dictionary == null)
+            {
+                issues.Add(TopologyToolArguments.Issue("Argument '" + label + "' must be an object.", key));
+                return null;
+            }
+
+            return dictionary;
+        }
+
+        private static List<Dictionary<string, object>> RequiredEntryArray(
+            IReadOnlyDictionary<string, object> arguments, string name, List<object> argumentIssues)
+        {
+            List<Dictionary<string, object>> entries = new List<Dictionary<string, object>>();
+            object raw;
+            if (!arguments.TryGetValue(name, out raw) || raw == null)
+            {
+                argumentIssues.Add(TopologyToolArguments.Issue("Argument '" + name + "' is required and must be a non-empty array.", name));
+                return entries;
+            }
+
+            List<object> items = AsArgumentList(raw);
+            if (items == null)
+            {
+                argumentIssues.Add(TopologyToolArguments.Issue("Argument '" + name + "' must be an array of objects.", name));
+                return entries;
+            }
+
+            if (items.Count == 0)
+            {
+                argumentIssues.Add(TopologyToolArguments.Issue("Argument '" + name + "' must not be empty.", name));
+                return entries;
+            }
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                Dictionary<string, object> entry = TopologyToolArguments.AsDictionary(items[i]);
+                if (entry == null)
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument '" + name + "[" + i + "]' must be an object.", name));
+                }
+                else
+                {
+                    entries.Add(entry);
+                }
+            }
+
+            return entries;
+        }
+
+        private static List<RedundantClusterSpec> ParseRedundantClusters(
+            IReadOnlyDictionary<string, object> arguments, List<object> argumentIssues)
+        {
+            List<RedundantClusterSpec> specs = new List<RedundantClusterSpec>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Dictionary<string, object> entry in RequiredEntryArray(arguments, "clusters", argumentIssues))
+            {
+                string name = EntryRequiredString(entry, "name", argumentIssues, "clusters[].name");
+                string comment = EntryOptionalString(entry, "comment", argumentIssues, "clusters[].comment");
+                if (name == null)
+                {
+                    continue;
+                }
+
+                if (!seen.Add(name))
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'clusters[]' contains duplicate Cluster name '" + name + "'.", "clusters"));
+                    continue;
+                }
+
+                specs.Add(new RedundantClusterSpec { Name = name, Comment = comment });
+            }
+
+            return specs;
+        }
+
+        private static List<RedundantComputerSpec> ParseRedundantComputers(
+            IReadOnlyDictionary<string, object> arguments, List<object> argumentIssues)
+        {
+            List<RedundantComputerSpec> specs = new List<RedundantComputerSpec>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Dictionary<string, object> entry in RequiredEntryArray(arguments, "computers", argumentIssues))
+            {
+                string name = EntryRequiredString(entry, "name", argumentIssues, "computers[].name");
+                string dnsName = EntryRequiredString(entry, "dns_name", argumentIssues, "computers[].dns_name");
+                string comment = EntryOptionalString(entry, "comment", argumentIssues, "computers[].comment");
+                if (name == null)
+                {
+                    continue;
+                }
+
+                if (!seen.Add(name))
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'computers[]' contains duplicate Computer name '" + name + "'.", "computers"));
+                    continue;
+                }
+
+                specs.Add(new RedundantComputerSpec { Name = name, DnsName = dnsName, Comment = comment });
+            }
+
+            return specs;
+        }
+
+        private static List<RedundantServerSpec> ParseRedundantServers(
+            IReadOnlyDictionary<string, object> arguments, List<object> argumentIssues)
+        {
+            List<RedundantServerSpec> specs = new List<RedundantServerSpec>();
+            foreach (Dictionary<string, object> entry in RequiredEntryArray(arguments, "servers", argumentIssues))
+            {
+                string roleRaw = EntryRequiredString(entry, "role", argumentIssues, "servers[].role");
+                string role = null;
+                if (roleRaw != null)
+                {
+                    string lowered = roleRaw.ToLowerInvariant();
+                    if (lowered == "io" || lowered == "alarm" || lowered == "trend" || lowered == "report")
+                    {
+                        role = lowered;
+                    }
+                    else
+                    {
+                        argumentIssues.Add(TopologyToolArguments.Issue(
+                            "Argument 'servers[].role' must be one of \"io\", \"alarm\", \"trend\", \"report\"; got '" + roleRaw + "'.", "role"));
+                    }
+                }
+
+                string cluster = EntryRequiredString(entry, "cluster", argumentIssues, "servers[].cluster");
+                string name = EntryRequiredString(entry, "name", argumentIssues, "servers[].name");
+                string computerName = EntryRequiredString(entry, "computer_name", argumentIssues, "servers[].computer_name");
+                string comment = EntryOptionalString(entry, "comment", argumentIssues, "servers[].comment");
+
+                string mode = "Primary";
+                string modeRaw = EntryOptionalString(entry, "mode", argumentIssues, "servers[].mode");
+                if (modeRaw != null)
+                {
+                    if (string.Equals(modeRaw, "Primary", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mode = "Primary";
+                    }
+                    else if (string.Equals(modeRaw, "Standby", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mode = "Standby";
+                    }
+                    else
+                    {
+                        argumentIssues.Add(TopologyToolArguments.Issue(
+                            "Argument 'servers[].mode' must be \"Primary\" or \"Standby\"; got '" + modeRaw + "'.", "mode"));
+                    }
+                }
+
+                int? port = null;
+                object portRaw;
+                if (entry.TryGetValue("port", out portRaw) && portRaw != null)
+                {
+                    int parsedPort;
+                    if (!TopologyToolArguments.TryToInt(portRaw, out parsedPort))
+                    {
+                        argumentIssues.Add(TopologyToolArguments.Issue("Argument 'servers[].port' must be an integer.", "port"));
+                    }
+                    else if (parsedPort < 1 || parsedPort > 65535)
+                    {
+                        argumentIssues.Add(TopologyToolArguments.Issue("Argument 'servers[].port' must be between 1 and 65535.", "port"));
+                    }
+                    else
+                    {
+                        port = parsedPort;
+                    }
+                }
+
+                bool? allowRpc = null;
+                object allowRaw;
+                if (entry.TryGetValue("allow_rpc", out allowRaw) && allowRaw != null)
+                {
+                    try
+                    {
+                        allowRpc = TopologyToolArguments.GetBool(entry, "allow_rpc", false);
+                    }
+                    catch (ToolException)
+                    {
+                        argumentIssues.Add(TopologyToolArguments.Issue("Argument 'servers[].allow_rpc' must be a boolean.", "allow_rpc"));
+                    }
+                }
+
+                if (role == null || cluster == null || name == null || computerName == null)
+                {
+                    continue;
+                }
+
+                specs.Add(new RedundantServerSpec
+                {
+                    Role = role,
+                    Cluster = cluster,
+                    Name = name,
+                    ComputerName = computerName,
+                    Mode = mode,
+                    Port = port,
+                    AllowRpc = allowRpc,
+                    Comment = comment
+                });
+            }
+
+            return specs;
+        }
+
+        private static List<RedundantPairSpec> ParseRedundantPairs(
+            IReadOnlyDictionary<string, object> arguments, List<object> argumentIssues)
+        {
+            List<RedundantPairSpec> specs = new List<RedundantPairSpec>();
+            object raw;
+            if (!arguments.TryGetValue("io_device_pairs", out raw) || raw == null)
+            {
+                return specs;
+            }
+
+            List<object> items = AsArgumentList(raw);
+            if (items == null)
+            {
+                argumentIssues.Add(TopologyToolArguments.Issue("Argument 'io_device_pairs' must be an array of objects.", "io_device_pairs"));
+                return specs;
+            }
+
+            HashSet<string> seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < items.Count; i++)
+            {
+                Dictionary<string, object> entry = TopologyToolArguments.AsDictionary(items[i]);
+                if (entry == null)
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'io_device_pairs[" + i + "]' must be an object.", "io_device_pairs"));
+                    continue;
+                }
+
+                string name = EntryRequiredString(entry, "name", argumentIssues, "io_device_pairs[].name");
+                string presetName = EntryOptionalString(entry, "preset", argumentIssues, "io_device_pairs[].preset");
+                if (presetName != null && presetName.Length == 0)
+                {
+                    presetName = null;
+                }
+
+                if (presetName != null)
+                {
+                    IoDevicePresetDefinition ignored;
+                    if (!IoDevicePresetCatalog.TryGet(presetName, out ignored))
+                    {
+                        argumentIssues.Add(TopologyToolArguments.Issue(
+                            "Unknown preset '" + presetName + "' for io_device_pairs[]; available presets are: "
+                            + string.Join(", ", IoDevicePresetCatalog.Names) + ".", "preset"));
+                        presetName = null;
+                    }
+                }
+
+                string primaryComputer = EntryRequiredString(entry, "primary_computer", argumentIssues, "io_device_pairs[].primary_computer");
+                string primaryBoard = OptionalTrimmedEntryName(entry, "primary_board", argumentIssues, "io_device_pairs[].primary_board");
+                string primaryPort = OptionalTrimmedEntryName(entry, "primary_port", argumentIssues, "io_device_pairs[].primary_port");
+                string standbyComputer = OptionalTrimmedEntryName(entry, "standby_computer", argumentIssues, "io_device_pairs[].standby_computer");
+                string standbyBoard = OptionalTrimmedEntryName(entry, "standby_board", argumentIssues, "io_device_pairs[].standby_board");
+                string standbyPort = OptionalTrimmedEntryName(entry, "standby_port", argumentIssues, "io_device_pairs[].standby_port");
+
+                int? number = null;
+                object numberRaw;
+                if (entry.TryGetValue("number", out numberRaw) && numberRaw != null)
+                {
+                    int parsedNumber;
+                    if (!TopologyToolArguments.TryToInt(numberRaw, out parsedNumber))
+                    {
+                        argumentIssues.Add(TopologyToolArguments.Issue("Argument 'io_device_pairs[].number' must be an integer.", "number"));
+                    }
+                    else if (parsedNumber < 1)
+                    {
+                        argumentIssues.Add(TopologyToolArguments.Issue("Argument 'io_device_pairs[].number' must be at least 1.", "number"));
+                    }
+                    else
+                    {
+                        number = parsedNumber;
+                    }
+                }
+
+                if (name != null && !seenNames.Add(name))
+                {
+                    argumentIssues.Add(TopologyToolArguments.Issue(
+                        "Argument 'io_device_pairs[]' contains duplicate IO Device pair name '" + name + "'.", "io_device_pairs"));
+                }
+
+                specs.Add(new RedundantPairSpec
+                {
+                    Name = name,
+                    PresetName = presetName,
+                    PrimaryComputer = primaryComputer,
+                    PrimaryBoard = primaryBoard,
+                    PrimaryPort = primaryPort,
+                    StandbyComputer = standbyComputer,
+                    StandbyBoard = standbyBoard,
+                    StandbyPort = standbyPort,
+                    Number = number,
+                    PrimaryUnitOverrides = EntryOptionalDictionary(entry, "primary_unit_overrides", argumentIssues, "io_device_pairs[].primary_unit_overrides"),
+                    StandbyUnitOverrides = EntryOptionalDictionary(entry, "standby_unit_overrides", argumentIssues, "io_device_pairs[].standby_unit_overrides"),
+                    PrimaryBoardOverrides = EntryOptionalDictionary(entry, "primary_board_overrides", argumentIssues, "io_device_pairs[].primary_board_overrides"),
+                    StandbyBoardOverrides = EntryOptionalDictionary(entry, "standby_board_overrides", argumentIssues, "io_device_pairs[].standby_board_overrides"),
+                    PrimaryPortOverrides = EntryOptionalDictionary(entry, "primary_port_overrides", argumentIssues, "io_device_pairs[].primary_port_overrides"),
+                    StandbyPortOverrides = EntryOptionalDictionary(entry, "standby_port_overrides", argumentIssues, "io_device_pairs[].standby_port_overrides")
+                });
+            }
+
+            return specs;
+        }
+
+        private static string OptionalTrimmedEntryName(
+            Dictionary<string, object> entry, string key, List<object> issues, string label)
+        {
+            string value = EntryOptionalString(entry, key, issues, label);
+            return string.IsNullOrEmpty(value) ? null : value;
         }
 
         private static StandaloneRecordPlan RoleServerPlan(
