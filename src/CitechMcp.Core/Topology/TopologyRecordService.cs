@@ -1189,10 +1189,11 @@ namespace CitechMcp.Core.Topology
 
                 // IO Device pairs.
                 List<RedundantRecordPlan> pairUnitPlans = new List<RedundantRecordPlan>();
+                List<string> pairWarnings = new List<string>();
                 List<Dictionary<string, object>> pairSummaries = PlanRedundantPairs(
                     pairSpecs, computerDns, scannerPresent, scannerTable, serverPlans,
                     ioLoaded, boardLoaded, boardsPresent, portLoaded, portsPresent,
-                    plans, pairUnitPlans, validationIssues);
+                    plans, pairUnitPlans, validationIssues, pairWarnings);
 
                 // Encode validation for every planned row before any write.
                 foreach (RedundantRecordPlan plan in plans)
@@ -1359,9 +1360,10 @@ namespace CitechMcp.Core.Topology
                     { "servers", serverSummaries },
                     { "io_device_pairs", pairSummaries.Cast<object>().ToList() },
                     { "created_count", createdCount },
-                    { "reused_count", plans.Count - createdCount }
+                    { "reused_count", plans.Count - createdCount },
+                    { "warnings", pairWarnings.Cast<object>().ToList() }
                 };
-                return ToolResult.Success(data);
+                return ToolResult.Success(data, pairWarnings);
             }
         }
 
@@ -1653,9 +1655,11 @@ namespace CitechMcp.Core.Topology
             bool portsPresent,
             List<RedundantRecordPlan> plans,
             List<RedundantRecordPlan> pairUnitPlans,
-            List<object> validationIssues)
+            List<object> validationIssues,
+            List<string> pairWarnings)
         {
             List<Dictionary<string, object>> summaries = new List<Dictionary<string, object>>();
+            List<string> plannedTcpIpBoards = new List<string>();
             if (pairSpecs.Count == 0)
             {
                 return summaries;
@@ -2022,6 +2026,10 @@ namespace CitechMcp.Core.Topology
                             MergeLayeredOverrides(portLoaded, primaryPortOverrides, null), presetLabel, validationIssues),
                         pair.PrimaryComputer, pair.PrimaryPort, pair.PrimaryBoard,
                         chainPlansByKey, plans, validationIssues, pair);
+                    CollectTcpIpBoardWarning(
+                        boardDefinition, boardLoaded, pair.PrimaryComputer, pair.PrimaryBoard,
+                        primaryBoardPlan != null ? primaryBoardPlan.Target : null,
+                        plannedTcpIpBoards, pairWarnings);
                 }
 
                 Dictionary<string, object> primaryUnitTarget = BuildIoTarget(
@@ -2065,6 +2073,10 @@ namespace CitechMcp.Core.Topology
                                 MergeLayeredOverrides(portLoaded, primaryPortOverrides, standbyPortOverrides), presetLabel, validationIssues),
                             pair.StandbyComputer, standbyPort, standbyBoard,
                             chainPlansByKey, plans, validationIssues, pair);
+                        CollectTcpIpBoardWarning(
+                            boardDefinition, boardLoaded, pair.StandbyComputer, standbyBoard,
+                            standbyBoardPlan != null ? standbyBoardPlan.Target : null,
+                            plannedTcpIpBoards, pairWarnings);
                     }
 
                     Dictionary<string, object> standbyUnitTarget = BuildIoTarget(
@@ -2628,7 +2640,8 @@ namespace CitechMcp.Core.Topology
                     {
                         argumentIssues.Add(TopologyToolArguments.Issue(
                             "Unknown preset '" + presetName + "' for io_device_pairs[]; available presets are: "
-                            + string.Join(", ", IoDevicePresetCatalog.Names) + ".", "preset"));
+                            + string.Join(", ", IoDevicePresetCatalog.Names)
+                            + ". Omit 'preset' to use raw mode for third-party or add-on drivers such as IEC61850, which is not installed in this Citect SCADA PROTDIR.DBF.", "preset"));
                         presetName = null;
                     }
                 }
@@ -3140,7 +3153,8 @@ namespace CitechMcp.Core.Topology
             {
                 argumentIssues.Add(TopologyToolArguments.Issue(
                     "Unknown preset '" + presetName + "' for provision_io_device; available presets are: "
-                    + string.Join(", ", IoDevicePresetCatalog.Names) + ".", "preset"));
+                    + string.Join(", ", IoDevicePresetCatalog.Names)
+                    + ". Omit 'preset' to use raw mode for third-party or add-on drivers such as IEC61850, which is not installed in this Citect SCADA PROTDIR.DBF.", "preset"));
             }
 
             // Absent/null/empty preset selects raw mode (result preset
@@ -3555,6 +3569,24 @@ namespace CitechMcp.Core.Topology
                 object portReference = portValue.Length == 0 ? null : (object)portValue;
                 object boardReference = requiresBoardPortChain ? (object)chainBoardName : null;
                 object portNameReference = requiresBoardPortChain ? (object)chainPortName : null;
+
+                // TCPIP single-board safety (ADR-0025 Probe 1/4): a new
+                // TYPE=TCPIP, ADDR=0 board beside a different-named
+                // TCPIP/0 board on the same server compiles but modal-fails
+                // at runtime ("Address 0 already used"). Non-blocking
+                // warning only: reusing the same board_name (boardPlan
+                // reused) or a custom board ADDR never warns.
+                List<string> ioDeviceWarnings = new List<string>();
+                if (boardPlan != null && boardPlan.Existing == null && boardLoaded != null)
+                {
+                    string tcpIpWarning = TcpIpZeroBoardWarning(
+                        boardLoaded, computerName, chainBoardName, boardTarget, null);
+                    if (tcpIpWarning != null)
+                    {
+                        ioDeviceWarnings.Add(tcpIpWarning);
+                    }
+                }
+
                 Dictionary<string, object> data = new Dictionary<string, object>
                 {
                     { "project_name", projectName },
@@ -3582,9 +3614,155 @@ namespace CitechMcp.Core.Topology
                     { "created", created },
                     { "reused", reused },
                     { "operation_id", operationId },
-                    { "backups", backups.Cast<object>().ToList() }
+                    { "backups", backups.Cast<object>().ToList() },
+                    { "warnings", ioDeviceWarnings.Cast<object>().ToList() }
                 };
-                return ToolResult.Success(data);
+                return ToolResult.Success(data, ioDeviceWarnings);
+            }
+        }
+
+        /// <summary>
+        /// Builds the non-blocking TCPIP/0 board warning when a planned new
+        /// <c>TYPE=TCPIP</c>, <c>ADDR=0</c> board would sit beside a
+        /// different-named live (or already batch-planned) TCPIP/0 board on
+        /// the same server. Returns null when the board is not TCPIP/0, is
+        /// being reused under the same name, or no conflicting board exists.
+        /// </summary>
+        private static string TcpIpZeroBoardWarning(
+            LoadedTable boardLoaded,
+            string serverName,
+            string boardName,
+            Dictionary<string, object> boardTarget,
+            List<string> plannedTcpIpBoards)
+        {
+            if (boardTarget == null || string.IsNullOrEmpty(boardName))
+            {
+                return null;
+            }
+
+            if (!ValuesEqual(FieldString(boardTarget, "TYPE"), "TCPIP")
+                || !ValuesEqual(FieldString(boardTarget, "ADDR"), "0"))
+            {
+                return null;
+            }
+
+            string existingName = null;
+
+            if (plannedTcpIpBoards != null)
+            {
+                foreach (string planned in plannedTcpIpBoards)
+                {
+                    int separator = planned.IndexOf('|');
+                    if (separator <= 0)
+                    {
+                        continue;
+                    }
+
+                    string plannedServer = planned.Substring(0, separator);
+                    string plannedName = planned.Substring(separator + 1);
+                    if (ValuesEqual(plannedServer, serverName) && !ValuesEqual(plannedName, boardName))
+                    {
+                        existingName = plannedName;
+                        break;
+                    }
+                }
+            }
+
+            if (existingName == null && boardLoaded != null)
+            {
+                foreach (DbfRecord record in boardLoaded.Table.Records)
+                {
+                    if (record.IsDeleted)
+                    {
+                        continue;
+                    }
+
+                    if (ValuesEqual(FieldString(record.Values, "SERVER"), serverName)
+                        && ValuesEqual(FieldString(record.Values, "TYPE"), "TCPIP")
+                        && ValuesEqual(FieldString(record.Values, "ADDR"), "0")
+                        && !ValuesEqual(FieldString(record.Values, "NAME"), boardName))
+                    {
+                        existingName = FieldString(record.Values, "NAME");
+                        break;
+                    }
+                }
+            }
+
+            if (existingName == null)
+            {
+                return null;
+            }
+
+            return "tcpip_board_address_conflict: Board '" + boardName
+                + "' is a new TYPE=TCPIP ADDR=0 board on server '" + serverName
+                + "', which already has TCPIP board '" + existingName
+                + "' with ADDR=0. Multiple TCPIP boards with Address 0 on one IO Server compile but fail at runtime ('Address 0 already used'); reuse board '"
+                + existingName + "' (the same board_name) on this server, or set a distinct board ADDR through board_overrides.";
+        }
+
+        /// <summary>
+        /// Redundant-pair form of the TCPIP/0 warning: only a board that is
+        /// actually being created (no live same-name row and not already
+        /// planned in this batch under the same name) can warn, and every
+        /// planned TCPIP/0 board is tracked so later pairs in the same
+        /// batch see earlier planned boards as conflicts.
+        /// </summary>
+        private static void CollectTcpIpBoardWarning(
+            DomainTableDefinition boardDefinition,
+            LoadedTable boardLoaded,
+            string serverName,
+            string boardName,
+            Dictionary<string, object> boardTarget,
+            List<string> plannedTcpIpBoards,
+            List<string> warnings)
+        {
+            if (boardTarget == null || string.IsNullOrEmpty(boardName))
+            {
+                return;
+            }
+
+            if (!ValuesEqual(FieldString(boardTarget, "TYPE"), "TCPIP")
+                || !ValuesEqual(FieldString(boardTarget, "ADDR"), "0"))
+            {
+                return;
+            }
+
+            bool alreadyPlannedSame = false;
+            foreach (string planned in plannedTcpIpBoards)
+            {
+                int separator = planned.IndexOf('|');
+                if (separator > 0
+                    && ValuesEqual(planned.Substring(0, separator), serverName)
+                    && ValuesEqual(planned.Substring(separator + 1), boardName))
+                {
+                    alreadyPlannedSame = true;
+                    break;
+                }
+            }
+
+            bool liveSame = false;
+            if (boardLoaded != null)
+            {
+                Dictionary<string, object> probe = new Dictionary<string, object>
+                {
+                    { "SERVER", serverName },
+                    { "NAME", boardName }
+                };
+                liveSame = FindLiveMatches(boardDefinition, boardLoaded, probe).Count > 0;
+            }
+
+            if (!alreadyPlannedSame && !liveSame)
+            {
+                string warning = TcpIpZeroBoardWarning(boardLoaded, serverName, boardName, boardTarget, plannedTcpIpBoards);
+                if (warning != null && !warnings.Contains(warning))
+                {
+                    warnings.Add(warning);
+                }
+            }
+
+            if (!alreadyPlannedSame)
+            {
+                plannedTcpIpBoards.Add(serverName + "|" + boardName);
             }
         }
 

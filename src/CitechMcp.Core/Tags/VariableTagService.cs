@@ -715,6 +715,32 @@ namespace CitechMcp.Core.Tags
                         BulkDetails(chain.Own.Name, own, validationIssues, null));
                 }
 
+                // Issue #81: non-blocking protocol address warnings. Each
+                // merged tag's UNIT resolves to a PROTOCOL across the own
+                // Project + Include chain; mismatches warn but never block
+                // the write (ADR-0004).
+                List<string> protocolWarnings = new List<string>();
+                foreach (TagPlan plan in plans)
+                {
+                    string protocolUnit = FieldString(plan.Merged, "UNIT");
+                    string protocol;
+                    if (protocolUnit.Length == 0
+                        || !references.ProtocolByUnitUpper.TryGetValue(protocolUnit.ToUpperInvariant(), out protocol)
+                        || protocol.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    string protocolType = FieldString(plan.Merged, "TYPE");
+                    foreach (string warning in ProtocolAddressValidator.Validate(
+                        protocol, FieldString(plan.Merged, "ADDR"), protocolType))
+                    {
+                        protocolWarnings.Add("protocol_address_warning: Variable Tag '" + plan.Name
+                            + "' on IO Device '" + protocolUnit + "' (PROTOCOL=" + protocol
+                            + ", TYPE=" + protocolType + "): " + warning);
+                    }
+                }
+
                 string operationId = Guid.NewGuid().ToString("N");
                 string operationTimestamp = DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
                 List<string> backups = new List<string>
@@ -766,9 +792,12 @@ namespace CitechMcp.Core.Tags
                     { "updated", updated },
                     { "created_count", created.Count },
                     { "updated_count", updated.Count },
-                    { "backups", backups.Cast<object>().ToList() }
+                    { "backups", backups.Cast<object>().ToList() },
+                    { "warnings", protocolWarnings.Cast<object>().ToList() }
                 };
-                return ToolResult.Success(data, chain.Warnings);
+                List<string> combinedWarnings = new List<string>(chain.Warnings);
+                combinedWarnings.AddRange(protocolWarnings);
+                return ToolResult.Success(data, combinedWarnings);
             }
         }
 
@@ -1311,6 +1340,8 @@ namespace CitechMcp.Core.Tags
         private sealed class ReferenceSets
         {
             public readonly HashSet<string> UnitNamesUpper = new HashSet<string>(StringComparer.Ordinal);
+            public readonly Dictionary<string, string> ProtocolByUnitUpper =
+                new Dictionary<string, string>(StringComparer.Ordinal);
             public readonly HashSet<string> ClusterNamesUpper = new HashSet<string>(StringComparer.Ordinal);
             public readonly HashSet<string> EquipmentNamesUpper = new HashSet<string>(StringComparer.Ordinal);
         }
@@ -1326,6 +1357,7 @@ namespace CitechMcp.Core.Tags
                 if (TryLoadTable(project.Directory, DomainTableCatalog.Get(DomainTable.IoDevice), out units, out found, out parseError))
                 {
                     AddLiveNames(units, references.UnitNamesUpper);
+                    AddLiveUnitProtocols(units, references.ProtocolByUnitUpper);
                 }
 
                 LoadedTable clusterTable;
@@ -1357,6 +1389,30 @@ namespace CitechMcp.Core.Tags
                 if (name.Length > 0)
                 {
                     target.Add(name.ToUpperInvariant());
+                }
+            }
+        }
+
+        /// <summary>First live PROTOCOL per unit NAME (upper-cased) across the chain; own Project wins (chain order).</summary>
+        private static void AddLiveUnitProtocols(LoadedTable loaded, Dictionary<string, string> target)
+        {
+            foreach (DbfRecord record in loaded.Table.Records)
+            {
+                if (record.IsDeleted)
+                {
+                    continue;
+                }
+
+                string name = FieldString(record.Values, "NAME");
+                if (name.Length == 0)
+                {
+                    continue;
+                }
+
+                string key = name.ToUpperInvariant();
+                if (!target.ContainsKey(key))
+                {
+                    target[key] = FieldString(record.Values, "PROTOCOL").ToUpperInvariant();
                 }
             }
         }

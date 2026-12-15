@@ -10,6 +10,7 @@ using CitechMcp.Core.Environment;
 using CitechMcp.Core.Graphics;
 using CitechMcp.Core.Seams;
 using CitechMcp.Core.Tools;
+using CitechMcp.Core.Topology;
 
 namespace CitechMcp.Core.Audit
 {
@@ -50,7 +51,8 @@ namespace CitechMcp.Core.Audit
         private static readonly string[] RuleOrder =
         {
             "duplicate_io_address", "dangling_tag_reference", "orphan_variable_tag",
-            "broken_topology_link", "startup_page_missing", "broken_include_chain"
+            "broken_topology_link", "startup_page_missing", "broken_include_chain",
+            "protocol_address_warning"
         };
 
         private readonly ToolContext _context;
@@ -229,7 +231,8 @@ namespace CitechMcp.Core.Audit
         /// Runs the deterministic pre-compile **Cross-Reference Audit**:
         /// <c>duplicate_io_address</c>, <c>dangling_tag_reference</c>,
         /// <c>orphan_variable_tag</c>, <c>broken_topology_link</c>,
-        /// <c>startup_page_missing</c> and <c>broken_include_chain</c>.
+        /// <c>startup_page_missing</c>, <c>broken_include_chain</c> and the
+        /// non-blocking <c>protocol_address_warning</c> (Issue #81).
         /// <c>include_chain</c> defaults to true (the full chain is the
         /// compile-time namespace); <c>include_graphics_pages</c> defaults
         /// to false.
@@ -247,6 +250,7 @@ namespace CitechMcp.Core.Audit
             findings.AddRange(FindDanglingTagReferences(snapshot));
             findings.AddRange(FindOrphanVariableTags(snapshot));
             findings.AddRange(FindBrokenTopologyLinks(snapshot));
+            findings.AddRange(FindProtocolAddressWarnings(snapshot));
             findings.AddRange(FindMissingStartupPages(snapshot));
             if (includeChain)
             {
@@ -341,6 +345,50 @@ namespace CitechMcp.Core.Audit
                         + "('" + symbol + "'): " + tags + ".",
                     Remediation = "Assign a unique address per IO Device, or remove the duplicate Variable Tag(s)."
                 });
+            }
+
+            return findings;
+        }
+
+        /// <summary>
+        /// Issue #81: non-blocking protocol address warnings for every OWN
+        /// Project Variable Tag whose UNIT resolves (own + Include chain) to
+        /// an IO Device with a known PROTOCOL. Unknown/blank protocols and
+        /// the permissive GENERIC protocol produce no findings.
+        /// </summary>
+        private static List<AuditFinding> FindProtocolAddressWarnings(AuditSnapshot snapshot)
+        {
+            List<AuditFinding> findings = new List<AuditFinding>();
+            foreach (VariableInfo variable in snapshot.Variables)
+            {
+                if (!variable.Slot.IsOwn || string.IsNullOrWhiteSpace(variable.Unit))
+                {
+                    continue;
+                }
+
+                string protocol;
+                if (!snapshot.UnitProtocols.TryGetValue(variable.Unit.Trim(), out protocol)
+                    || string.IsNullOrWhiteSpace(protocol))
+                {
+                    continue;
+                }
+
+                string normalizedProtocol = protocol.Trim().ToUpperInvariant();
+                foreach (string warning in ProtocolAddressValidator.Validate(protocol, variable.Address, variable.Type))
+                {
+                    findings.Add(new AuditFinding
+                    {
+                        Severity = "warning",
+                        RuleId = "protocol_address_warning",
+                        Location = "VARIABLE.DBF:" + variable.Name,
+                        Symbol = variable.Name,
+                        Message = "Variable Tag '" + variable.Name + "' on IO Device '" + variable.Unit
+                            + "' (PROTOCOL=" + normalizedProtocol + ", TYPE=" + (variable.Type ?? string.Empty)
+                            + ") address '" + variable.Address + "': " + warning,
+                        Remediation = "Correct the Variable Tag address to a form valid for PROTOCOL '"
+                            + normalizedProtocol + "', or change the IO Device PROTOCOL if the address form is intended for a different driver."
+                    });
+                }
             }
 
             return findings;
@@ -934,6 +982,7 @@ namespace CitechMcp.Core.Audit
                     TableFileName = variables.ActualFileName,
                     Index = record.Index,
                     Name = name,
+                    Type = FieldString(record, "TYPE"),
                     Unit = FieldString(record, "UNIT"),
                     Address = FieldString(record, "ADDR"),
                     Cluster = FieldString(record, "CLUSTER"),
@@ -1024,6 +1073,10 @@ namespace CitechMcp.Core.Audit
                 if (name.Length > 0)
                 {
                     snapshot.Units.Add(name);
+                    if (!snapshot.UnitProtocols.ContainsKey(name))
+                    {
+                        snapshot.UnitProtocols[name] = FieldString(record, "PROTOCOL");
+                    }
                 }
             }
 
@@ -2154,6 +2207,7 @@ namespace CitechMcp.Core.Audit
             public string TableFileName;
             public int Index;
             public string Name;
+            public string Type;
             public string Unit;
             public string Address;
             public string Cluster;
@@ -2300,6 +2354,7 @@ namespace CitechMcp.Core.Audit
                 Equipment = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 Clusters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 Units = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                UnitProtocols = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 Categories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 Parameters = new List<ParameterInfo>();
                 Pages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2324,6 +2379,7 @@ namespace CitechMcp.Core.Audit
             public HashSet<string> Equipment;
             public HashSet<string> Clusters;
             public HashSet<string> Units;
+            public Dictionary<string, string> UnitProtocols;
             public HashSet<string> Categories;
             public bool ClusterTablePresent;
             public bool UnitTablePresent;

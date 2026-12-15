@@ -83,6 +83,20 @@ namespace CitechMcp.Core.Engineering
 
         public static bool TryConvertAddress(string logicalAddress, string citectType, out string converted)
         {
+            return TryConvertAddress(logicalAddress, citectType, false, out converted);
+        }
+
+        /// <summary>
+        /// Converts one TIA logical address. When <paramref name="s7NtSyntax"/>
+        /// is true (target IO Device protocol is the S7NT family, Issue #81 /
+        /// ADR-0025 Probe 1) DB addresses use the locked
+        /// <c>DB&lt;db&gt;,&lt;byte&gt;[.&lt;bit&gt;]</c> form with no type suffix
+        /// (<c>DB10,0.0</c>, <c>DB10,2</c>, <c>DB10,4</c>) instead of the
+        /// generic S7TCP forms (<c>DB10,X0.0</c>, <c>DB10,INT2</c>,
+        /// <c>DB10,REAL4</c>).
+        /// </summary>
+        public static bool TryConvertAddress(string logicalAddress, string citectType, bool s7NtSyntax, out string converted)
+        {
             converted = null;
             string raw = (logicalAddress ?? string.Empty).Trim();
             if (raw.Length == 0)
@@ -106,6 +120,22 @@ namespace CitechMcp.Core.Engineering
             Match citectDb = Regex.Match(value, "^DB(\\d+),(.+)$", RegexOptions.IgnoreCase);
             if (citectDb.Success)
             {
+                if (s7NtSyntax)
+                {
+                    // Strip any type-suffix letters (X/B/W/D/INT/REAL/...):
+                    // S7NT is DB<db>,<byte>[.<bit>] only (E2014 otherwise).
+                    Match inner = Regex.Match(
+                        citectDb.Groups[2].Value.Trim(),
+                        "^([A-Za-z]*)(\\d+)(?:\\.(\\d+))?$",
+                        RegexOptions.CultureInvariant);
+                    if (inner.Success)
+                    {
+                        converted = "DB" + citectDb.Groups[1].Value + "," + inner.Groups[2].Value
+                            + (inner.Groups[3].Success ? "." + inner.Groups[3].Value : string.Empty);
+                        return true;
+                    }
+                }
+
                 converted = "DB" + citectDb.Groups[1].Value + "," + citectDb.Groups[2].Value.Trim();
                 return true;
             }
@@ -124,21 +154,24 @@ namespace CitechMcp.Core.Engineering
             Match dbBit = Regex.Match(value, "^DB(\\d+)\\.DBX(\\d+)\\.(\\d+)$", RegexOptions.IgnoreCase);
             if (dbBit.Success)
             {
-                converted = "DB" + dbBit.Groups[1].Value + ",X" + dbBit.Groups[2].Value + "." + dbBit.Groups[3].Value;
+                converted = "DB" + dbBit.Groups[1].Value + "," + (s7NtSyntax ? string.Empty : "X")
+                    + dbBit.Groups[2].Value + "." + dbBit.Groups[3].Value;
                 return true;
             }
 
             Match dbByte = Regex.Match(value, "^DB(\\d+)\\.DBB(\\d+)$", RegexOptions.IgnoreCase);
             if (dbByte.Success)
             {
-                converted = "DB" + dbByte.Groups[1].Value + ",B" + dbByte.Groups[2].Value;
+                converted = "DB" + dbByte.Groups[1].Value + "," + (s7NtSyntax ? string.Empty : "B") + dbByte.Groups[2].Value;
                 return true;
             }
 
             Match dbWord = Regex.Match(value, "^DB(\\d+)\\.DBW(\\d+)$", RegexOptions.IgnoreCase);
             if (dbWord.Success)
             {
-                string prefix = string.Equals(citectType, "INT", StringComparison.OrdinalIgnoreCase) ? "INT" : "W";
+                string prefix = s7NtSyntax
+                    ? string.Empty
+                    : (string.Equals(citectType, "INT", StringComparison.OrdinalIgnoreCase) ? "INT" : "W");
                 converted = "DB" + dbWord.Groups[1].Value + "," + prefix + dbWord.Groups[2].Value;
                 return true;
             }
@@ -146,7 +179,9 @@ namespace CitechMcp.Core.Engineering
             Match dbDword = Regex.Match(value, "^DB(\\d+)\\.DBD(\\d+)$", RegexOptions.IgnoreCase);
             if (dbDword.Success)
             {
-                string prefix = string.Equals(citectType, "REAL", StringComparison.OrdinalIgnoreCase) ? "REAL" : "D";
+                string prefix = s7NtSyntax
+                    ? string.Empty
+                    : (string.Equals(citectType, "REAL", StringComparison.OrdinalIgnoreCase) ? "REAL" : "D");
                 converted = "DB" + dbDword.Groups[1].Value + "," + prefix + dbDword.Groups[2].Value;
                 return true;
             }
@@ -154,7 +189,8 @@ namespace CitechMcp.Core.Engineering
             Match dbGenericBit = Regex.Match(value, "^DB(\\d+)\\.DB(\\d+)\\.(\\d+)$", RegexOptions.IgnoreCase);
             if (dbGenericBit.Success)
             {
-                converted = "DB" + dbGenericBit.Groups[1].Value + ",X" + dbGenericBit.Groups[2].Value + "." + dbGenericBit.Groups[3].Value;
+                converted = "DB" + dbGenericBit.Groups[1].Value + "," + (s7NtSyntax ? string.Empty : "X")
+                    + dbGenericBit.Groups[2].Value + "." + dbGenericBit.Groups[3].Value;
                 return true;
             }
 
@@ -236,6 +272,11 @@ namespace CitechMcp.Core.Engineering
 
         public static VendorParseResult ParseCsv(string content, string defaultUnit, string tagPrefix)
         {
+            return ParseCsv(content, defaultUnit, tagPrefix, false);
+        }
+
+        public static VendorParseResult ParseCsv(string content, string defaultUnit, string tagPrefix, bool s7NtSyntax)
+        {
             if (string.IsNullOrWhiteSpace(content))
             {
                 throw new VendorPlcParseException("TIA CSV content must not be empty.");
@@ -309,7 +350,7 @@ namespace CitechMcp.Core.Engineering
 
                 string logicalAddress = GetCell(record, addressIndex).Trim();
                 string converted;
-                if (!TryConvertAddress(logicalAddress, citectType, out converted))
+                if (!TryConvertAddress(logicalAddress, citectType, s7NtSyntax, out converted))
                 {
                     result.AddSkipped(
                         name,
@@ -538,6 +579,11 @@ namespace CitechMcp.Core.Engineering
 
         public static VendorParseResult ParseXml(string xml, string defaultUnit, string tagPrefix)
         {
+            return ParseXml(xml, defaultUnit, tagPrefix, false);
+        }
+
+        public static VendorParseResult ParseXml(string xml, string defaultUnit, string tagPrefix, bool s7NtSyntax)
+        {
             XDocument document = VendorXml.LoadSecure(xml, "TIA XML");
             XElement root = document.Root;
             if (root == null)
@@ -555,13 +601,13 @@ namespace CitechMcp.Core.Engineering
             List<XElement> plcTags = VendorXml.DescendantsAndSelf(root, "SW.Tags.PlcTag");
             foreach (XElement plcTag in plcTags)
             {
-                ParsePlcTag(result, plcTag, defaultUnit ?? string.Empty, tagPrefix ?? string.Empty);
+                ParsePlcTag(result, plcTag, defaultUnit ?? string.Empty, tagPrefix ?? string.Empty, s7NtSyntax);
             }
 
             List<XElement> globalDbs = VendorXml.DescendantsAndSelf(root, "SW.Blocks.GlobalDB");
             foreach (XElement globalDb in globalDbs)
             {
-                ParseGlobalDb(result, globalDb, defaultUnit ?? string.Empty, tagPrefix ?? string.Empty);
+                ParseGlobalDb(result, globalDb, defaultUnit ?? string.Empty, tagPrefix ?? string.Empty, s7NtSyntax);
             }
 
             if (plcTags.Count == 0 && globalDbs.Count == 0)
@@ -610,7 +656,7 @@ namespace CitechMcp.Core.Engineering
             return string.Empty;
         }
 
-        private static void ParsePlcTag(VendorParseResult result, XElement element, string defaultUnit, string tagPrefix)
+        private static void ParsePlcTag(VendorParseResult result, XElement element, string defaultUnit, string tagPrefix, bool s7NtSyntax)
         {
             string name = AttrOrDescendantText(element, new[] { "Name" }, new[] { "Name" });
             if (string.IsNullOrWhiteSpace(name))
@@ -645,7 +691,7 @@ namespace CitechMcp.Core.Engineering
                 new[] { "LogicalAddress" });
 
             string converted;
-            if (!TryConvertAddress(logicalAddress, citectType, out converted))
+            if (!TryConvertAddress(logicalAddress, citectType, s7NtSyntax, out converted))
             {
                 result.AddSkipped(
                     name,
@@ -660,7 +706,7 @@ namespace CitechMcp.Core.Engineering
             result.Rows.Add(VendorPlcNaming.MakeRow(tagName, citectType, defaultUnit, converted, comment));
         }
 
-        private static void ParseGlobalDb(VendorParseResult result, XElement globalDb, string defaultUnit, string tagPrefix)
+        private static void ParseGlobalDb(VendorParseResult result, XElement globalDb, string defaultUnit, string tagPrefix, bool s7NtSyntax)
         {
             int? dbNumber = ExtractDbNumber(globalDb);
             List<XElement> members = ExtractStaticMembers(globalDb);
@@ -715,7 +761,7 @@ namespace CitechMcp.Core.Engineering
 
                 string addr;
                 string offsetError;
-                if (!TryBuildDbAddress(dbNumber.Value, citectType, offsetRaw, out addr, out offsetError))
+                if (!TryBuildDbAddress(dbNumber.Value, citectType, offsetRaw, s7NtSyntax, out addr, out offsetError))
                 {
                     result.AddSkipped(
                         name,
@@ -848,7 +894,7 @@ namespace CitechMcp.Core.Engineering
             return string.Empty;
         }
 
-        private static bool TryBuildDbAddress(int dbNumber, string citectType, string offsetRaw, out string addr, out string error)
+        private static bool TryBuildDbAddress(int dbNumber, string citectType, string offsetRaw, bool s7NtSyntax, out string addr, out string error)
         {
             addr = null;
             error = null;
@@ -881,7 +927,8 @@ namespace CitechMcp.Core.Engineering
             string db = "DB" + dbNumber.ToString(CultureInfo.InvariantCulture) + ",";
             if (citectType == "DIGITAL")
             {
-                addr = db + "X" + byteOffset.ToString(CultureInfo.InvariantCulture) + "." + bitOffset.ToString(CultureInfo.InvariantCulture);
+                addr = db + (s7NtSyntax ? string.Empty : "X")
+                    + byteOffset.ToString(CultureInfo.InvariantCulture) + "." + bitOffset.ToString(CultureInfo.InvariantCulture);
                 return true;
             }
 
@@ -890,6 +937,14 @@ namespace CitechMcp.Core.Engineering
                 // A non-zero bit offset on a word/dword member is not a byte-aligned DB layout.
                 error = "has a non-zero bit part for a non-Bool member.";
                 return false;
+            }
+
+            if (s7NtSyntax)
+            {
+                // S7NT locked form: DB<db>,<byte> carries INT/REAL/etc. in the
+                // Citect TYPE - never a DB10,INT2 / DB10,REAL4 type suffix.
+                addr = db + byteOffset.ToString(CultureInfo.InvariantCulture);
+                return true;
             }
 
             if (citectType == "BYTE")

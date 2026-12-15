@@ -274,6 +274,216 @@ namespace CitechMcp.Core.Topology
                             { "PRIORITY", "1" },
                             { "ADDR", string.Empty }
                         })
+                },
+                // ------------------------------------------------------
+                // V4.1 Track 1 presets (Issue #81), locked verbatim by the
+                // Phase-0 Spike (ADR-0025 Probe 1, 2026-12-15): every tuple
+                // below compiled clean (0-row Errlog) on Citect SCADA 2018
+                // R2 with MODE=Primary, PRIORITY=1, board ADDR=0 and port
+                // PORT="" unless overridden. UNITS.DBF carries PROTOCOLID
+                // in every live header, so it is set for every preset.
+                // ------------------------------------------------------
+                {
+                    "opc_ua",
+                    new IoDevicePresetDefinition(
+                        "opc_ua",
+                        requiresBoardPortChain: true,
+                        boardFields: new Dictionary<string, object>
+                        {
+                            // EXPRBRD OPCUA row; EXPRWIZ 1600 (OPCUA board,
+                            // placeholder Enter_OPC_UA_SERVER_URL_here).
+                            { "TYPE", "OPCUA" },
+                            { "ADDR", "0" },
+                            { "OPTIONS", string.Empty }
+                        },
+                        portFields: new Dictionary<string, object>
+                        {
+                            { "OPTIONS", string.Empty }
+                        },
+                        unitFields: new Dictionary<string, object>
+                        {
+                            // ADDR is the server URL (e.g.
+                            // opc.tcp://127.0.0.1:4840), supplied by the
+                            // caller through unit_overrides.ADDR.
+                            { "PROTOCOL", "OPCUA" },
+                            { "PROTOCOLID", "1600" },
+                            { "MODE", "Primary" },
+                            { "PRIORITY", "1" },
+                            { "ADDR", string.Empty }
+                        })
+                },
+                {
+                    "siemens_s7",
+                    new IoDevicePresetDefinition(
+                        "siemens_s7",
+                        requiresBoardPortChain: true,
+                        boardFields: new Dictionary<string, object>
+                        {
+                            // EXPRBRD S7NT row carries OPTIONS=S7ONLINE.
+                            { "TYPE", "S7NT" },
+                            { "ADDR", "0" },
+                            { "OPTIONS", "S7ONLINE" }
+                        },
+                        portFields: new Dictionary<string, object>
+                        {
+                            // EXPRWIZ 1001 port OPTIONS=VFD1.
+                            { "OPTIONS", "VFD1" }
+                        },
+                        unitFields: new Dictionary<string, object>
+                        {
+                            // Default S7NT/1001. The S7NT300 (1003) and
+                            // S7NT400 (1006) variants share this board/port
+                            // and stay reachable through unit_overrides
+                            // (PROTOCOL + PROTOCOLID); ADDR is the SoftNet
+                            // connection name from unit_overrides.
+                            { "PROTOCOL", "S7NT" },
+                            { "PROTOCOLID", "1001" },
+                            { "MODE", "Primary" },
+                            { "PRIORITY", "1" },
+                            { "ADDR", string.Empty }
+                        })
+                },
+                {
+                    "siemens_s7_tcp",
+                    new IoDevicePresetDefinition(
+                        "siemens_s7_tcp",
+                        requiresBoardPortChain: true,
+                        boardFields: new Dictionary<string, object>
+                        {
+                            { "TYPE", "S7TCP" },
+                            { "ADDR", "0" },
+                            { "OPTIONS", string.Empty }
+                        },
+                        portFields: new Dictionary<string, object>
+                        {
+                            { "OPTIONS", string.Empty }
+                        },
+                        unitFields: new Dictionary<string, object>
+                        {
+                            // EXPRWIZ 9998; ADDR is the PLC IP supplied
+                            // through unit_overrides.ADDR.
+                            { "PROTOCOL", "S7TCP" },
+                            { "PROTOCOLID", "9998" },
+                            { "MODE", "Primary" },
+                            { "PRIORITY", "1" },
+                            { "ADDR", string.Empty }
+                        })
+                },
+                {
+                    "ab_controllogix",
+                    new IoDevicePresetDefinition(
+                        "ab_controllogix",
+                        requiresBoardPortChain: true,
+                        boardFields: new Dictionary<string, object>
+                        {
+                            { "TYPE", "ABCLX" },
+                            { "ADDR", "0" },
+                            { "OPTIONS", string.Empty }
+                        },
+                        portFields: new Dictionary<string, object>
+                        {
+                            // Blank exactly like EXPRWIZ 1316. Port/board
+                            // names are used as supplied (never case-folded):
+                            // mixed-case ABCLX port names once caused
+                            // "no variables detected" (ADR-0025 Probe 1).
+                            { "OPTIONS", string.Empty }
+                        },
+                        unitFields: new Dictionary<string, object>
+                        {
+                            { "PROTOCOL", "ABCLX" },
+                            { "PROTOCOLID", "1316" },
+                            { "MODE", "Primary" },
+                            { "PRIORITY", "1" },
+                            { "ADDR", string.Empty }
+                        })
+                },
+                {
+                    "ab_slc",
+                    new IoDevicePresetDefinition(
+                        "ab_slc",
+                        requiresBoardPortChain: true,
+                        boardFields: new Dictionary<string, object>
+                        {
+                            // ABTCP500 rides the generic TCPIP board
+                            // (EXPRWIZ 23, BOARD=TCPIP).
+                            { "TYPE", "TCPIP" },
+                            { "ADDR", "0" },
+                            { "OPTIONS", string.Empty }
+                        },
+                        portFields: new Dictionary<string, object>
+                        {
+                            // Frozen blank (deployment IP, mirroring
+                            // modbus_tcp): caller sets "-I<ip> -P<port> -T"
+                            // through port_overrides.OPTIONS.
+                            { "OPTIONS", string.Empty }
+                        },
+                        unitFields: new Dictionary<string, object>
+                        {
+                            { "PROTOCOL", "ABTCP500" },
+                            { "PROTOCOLID", "23" },
+                            { "MODE", "Primary" },
+                            { "PRIORITY", "1" },
+                            { "ADDR", string.Empty }
+                        })
+                },
+                {
+                    "dnp3",
+                    new IoDevicePresetDefinition(
+                        "dnp3",
+                        requiresBoardPortChain: true,
+                        boardFields: new Dictionary<string, object>
+                        {
+                            // Ethernet default per Probe 1 (EXPRWIZ 1303,
+                            // BOARD=TCPIP); the Serial COMX/1117 form stays
+                            // reachable through board/port overrides.
+                            { "TYPE", "TCPIP" },
+                            { "ADDR", "0" },
+                            { "OPTIONS", string.Empty }
+                        },
+                        portFields: new Dictionary<string, object>
+                        {
+                            // Frozen blank: caller sets "-I<ip> -P<port> -T"
+                            // through port_overrides.OPTIONS.
+                            { "OPTIONS", string.Empty }
+                        },
+                        unitFields: new Dictionary<string, object>
+                        {
+                            // ADDR is the numeric DNP3 station address,
+                            // supplied through unit_overrides.ADDR.
+                            { "PROTOCOL", "DNPR" },
+                            { "PROTOCOLID", "1303" },
+                            { "MODE", "Primary" },
+                            { "PRIORITY", "1" },
+                            { "ADDR", string.Empty }
+                        })
+                },
+                {
+                    "snmp",
+                    new IoDevicePresetDefinition(
+                        "snmp",
+                        requiresBoardPortChain: true,
+                        boardFields: new Dictionary<string, object>
+                        {
+                            { "TYPE", "SNMPII" },
+                            { "ADDR", "0" },
+                            { "OPTIONS", string.Empty }
+                        },
+                        portFields: new Dictionary<string, object>
+                        {
+                            // Verbatim EXPRWIZ 1180.
+                            { "OPTIONS", "snmpvars.dbf" }
+                        },
+                        unitFields: new Dictionary<string, object>
+                        {
+                            // ADDR is "<ip> <community>" (e.g.
+                            // "127.0.0.1 public") supplied through
+                            // unit_overrides.ADDR.
+                            { "PROTOCOL", "SNMPII" },
+                            { "PROTOCOLID", "1180" },
+                            { "MODE", "Primary" },
+                            { "PRIORITY", "1" },
+                            { "ADDR", string.Empty }
+                        })
                 }
             };
 

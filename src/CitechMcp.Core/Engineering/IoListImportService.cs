@@ -242,8 +242,17 @@ namespace CitechMcp.Core.Engineering
             defaultUnit = string.IsNullOrWhiteSpace(defaultUnit) ? null : defaultUnit.Trim();
             string tagPrefix = TopologyToolArguments.OptionalString(arguments, "tag_prefix");
 
+            // Issue #81: when the target IO Device is an S7NT-family unit,
+            // TIA imports must emit the Probe-1-locked S7NT DB syntax
+            // (DB10,0.0 / DB10,2 / DB10,4) instead of the generic S7TCP
+            // type-suffix forms. Resolution is best-effort here (the import
+            // pipeline reports a missing unit honestly later); S7TCP and
+            // unknown protocols keep the historical forms.
+            string defaultUnitProtocol = ResolveUnitProtocol(projectName, defaultUnit);
+            bool s7NtSyntax = ProtocolAddressValidator.IsS7NtProtocol(defaultUnitProtocol);
+
             ParsedInput parsed = ParseInput(
-                arguments, projectName, explicitFormat, defaultUnit, tagPrefix, maxArrayElements);
+                arguments, projectName, explicitFormat, defaultUnit, tagPrefix, maxArrayElements, s7NtSyntax);
 
             if (!string.Equals(parsed.DetectedFormat, "canonical", StringComparison.OrdinalIgnoreCase)
                 && string.IsNullOrWhiteSpace(defaultUnit))
@@ -287,6 +296,57 @@ namespace CitechMcp.Core.Engineering
                     skippedRows: parsed.SkippedObjects,
                     vendorWarnings: parsed.VendorWarnings);
             }
+        }
+
+        /// <summary>
+        /// Best-effort PROTOCOL lookup for one IO Device name across the
+        /// Project + Include chain (own Project first). Returns null when
+        /// the unit or its protocol cannot be resolved; the import pipeline
+        /// then reports missing units honestly during validation. Read-only:
+        /// safe for dry runs while Studio/Runtime are running.
+        /// </summary>
+        private string ResolveUnitProtocol(string projectName, string defaultUnit)
+        {
+            if (string.IsNullOrWhiteSpace(defaultUnit))
+            {
+                return null;
+            }
+
+            try
+            {
+                ChainResult chain = BuildChain(projectName);
+                foreach (ChainProject project in chain.Projects)
+                {
+                    LoadedTable units;
+                    bool found;
+                    string parseError;
+                    if (!TryLoadTable(project.Directory, DomainTableCatalog.Get(DomainTable.IoDevice), out units, out found, out parseError))
+                    {
+                        continue;
+                    }
+
+                    foreach (DbfRecord record in units.Table.Records)
+                    {
+                        if (record.IsDeleted)
+                        {
+                            continue;
+                        }
+
+                        if (string.Equals(FieldString(record.Values, "NAME"), defaultUnit.Trim(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            string protocol = FieldString(record.Values, "PROTOCOL");
+                            return protocol.Length == 0 ? null : protocol;
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Best-effort pre-parse resolution only; ExecuteImport
+                // rebuilds the chain and fails honestly for bad projects.
+            }
+
+            return null;
         }
 
         private static ToolException VendorValidation(
@@ -494,6 +554,33 @@ namespace CitechMcp.Core.Engineering
                     issues, duplicateEntries);
             }
 
+            // Issue #81: non-blocking protocol address warnings for every
+            // imported row (canonical and vendor), resolved through the
+            // target unit's PROTOCOL across the Include chain. Warnings
+            // ride both dry-run and live responses and never block writes.
+            List<string> protocolWarnings = new List<string>();
+            foreach (RowPlan plan in plans)
+            {
+                if (plan.Unit.Length == 0)
+                {
+                    continue;
+                }
+
+                string protocol;
+                if (!references.ProtocolByUnitUpper.TryGetValue(plan.Unit.ToUpperInvariant(), out protocol)
+                    || protocol.Length == 0)
+                {
+                    continue;
+                }
+
+                foreach (string warning in ProtocolAddressValidator.Validate(protocol, plan.Addr, plan.Type))
+                {
+                    protocolWarnings.Add("protocol_address_warning: Variable Tag '" + plan.Name
+                        + "' on IO Device '" + plan.Unit + "' (PROTOCOL=" + protocol
+                        + ", TYPE=" + plan.Type + "): " + warning);
+                }
+            }
+
             CollectIntraBatchDuplicates(plans, issues, duplicateEntries);
             CollectExistingAddressCollisions(plans, ownAddressIndex, issues, duplicateEntries);
             ResolveConflictActions(plans, conflictPolicy, issues, conflictEntries);
@@ -507,6 +594,7 @@ namespace CitechMcp.Core.Engineering
                 }
 
                 mergedWarnings.AddRange(chain.Warnings);
+                mergedWarnings.AddRange(protocolWarnings);
                 Dictionary<string, object> details = new Dictionary<string, object>
                 {
                     { "project_name", chain.Own.Name },
@@ -541,6 +629,7 @@ namespace CitechMcp.Core.Engineering
             }
 
             warnings.AddRange(chain.Warnings);
+            warnings.AddRange(protocolWarnings);
 
             if (dryRun)
             {
@@ -2283,13 +2372,14 @@ namespace CitechMcp.Core.Engineering
             string field,
             string defaultUnit,
             string tagPrefix,
-            int maxArrayElements)
+            int maxArrayElements,
+            bool s7NtSyntax)
         {
             try
             {
                 VendorParseResult result = string.Equals(detectedFormat, "l5x", StringComparison.OrdinalIgnoreCase)
                     ? RockwellL5xParser.Parse(xml, defaultUnit, tagPrefix, maxArrayElements)
-                    : SiemensTiaParser.ParseXml(xml, defaultUnit, tagPrefix);
+                    : SiemensTiaParser.ParseXml(xml, defaultUnit, tagPrefix, s7NtSyntax);
                 return VendorParsed(result);
             }
             catch (VendorPlcParseException ex)
@@ -2309,11 +2399,12 @@ namespace CitechMcp.Core.Engineering
             string projectName,
             string field,
             string defaultUnit,
-            string tagPrefix)
+            string tagPrefix,
+            bool s7NtSyntax)
         {
             try
             {
-                return VendorParsed(SiemensTiaParser.ParseCsv(content, defaultUnit, tagPrefix));
+                return VendorParsed(SiemensTiaParser.ParseCsv(content, defaultUnit, tagPrefix, s7NtSyntax));
             }
             catch (VendorPlcParseException ex)
             {
@@ -2333,13 +2424,14 @@ namespace CitechMcp.Core.Engineering
             string field,
             string explicitFormat,
             string defaultUnit,
-            string tagPrefix)
+            string tagPrefix,
+            bool s7NtSyntax)
         {
             string candidate = SiemensTiaParser.IsTiaCsvContent(content) ? "tia_csv" : "canonical";
             EnsureExplicitFormatMatches(projectName, explicitFormat, candidate, field);
             if (string.Equals(candidate, "tia_csv", StringComparison.OrdinalIgnoreCase))
             {
-                return ParseVendorCsv(content, projectName, field, defaultUnit, tagPrefix);
+                return ParseVendorCsv(content, projectName, field, defaultUnit, tagPrefix, s7NtSyntax);
             }
 
             return CanonicalParsed(ParseCsv(content, projectName));
@@ -2351,7 +2443,8 @@ namespace CitechMcp.Core.Engineering
             string explicitFormat,
             string defaultUnit,
             string tagPrefix,
-            int maxArrayElements)
+            int maxArrayElements,
+            bool s7NtSyntax)
         {
             bool hasRows = HasArgument(arguments, "rows");
             bool hasCsv = HasArgument(arguments, "csv_content");
@@ -2403,7 +2496,7 @@ namespace CitechMcp.Core.Engineering
 
                 string candidate = DetectXmlFormat(text, projectName, "xml_content");
                 EnsureExplicitFormatMatches(projectName, explicitFormat, candidate, "xml_content");
-                return ParseVendorXml(text, candidate, projectName, "xml_content", defaultUnit, tagPrefix, maxArrayElements);
+                return ParseVendorXml(text, candidate, projectName, "xml_content", defaultUnit, tagPrefix, maxArrayElements, s7NtSyntax);
             }
 
             if (hasCsv)
@@ -2415,7 +2508,7 @@ namespace CitechMcp.Core.Engineering
                     throw InputValidation(projectName, "Argument 'csv_content' must be a string.", "csv_content");
                 }
 
-                return ParseCsvContent(text, projectName, "csv_content", explicitFormat, defaultUnit, tagPrefix);
+                return ParseCsvContent(text, projectName, "csv_content", explicitFormat, defaultUnit, tagPrefix, s7NtSyntax);
             }
 
             // file_path.
@@ -2474,13 +2567,13 @@ namespace CitechMcp.Core.Engineering
 
             if (string.Equals(extension, ".csv", StringComparison.OrdinalIgnoreCase))
             {
-                return ParseCsvContent(content, projectName, "file_path", explicitFormat, defaultUnit, tagPrefix);
+                return ParseCsvContent(content, projectName, "file_path", explicitFormat, defaultUnit, tagPrefix, s7NtSyntax);
             }
 
             // .l5x / .xml: inspect the root element for auto-detection.
             string xmlCandidate = DetectXmlFormat(content, projectName, "file_path");
             EnsureExplicitFormatMatches(projectName, explicitFormat, xmlCandidate, "file_path");
-            return ParseVendorXml(content, xmlCandidate, projectName, "file_path", defaultUnit, tagPrefix, maxArrayElements);
+            return ParseVendorXml(content, xmlCandidate, projectName, "file_path", defaultUnit, tagPrefix, maxArrayElements, s7NtSyntax);
         }
 
         private static ToolException InputValidation(string projectName, string message, string field)
@@ -2815,6 +2908,8 @@ namespace CitechMcp.Core.Engineering
         private sealed class ReferenceSets
         {
             public readonly HashSet<string> UnitNamesUpper = new HashSet<string>(StringComparer.Ordinal);
+            public readonly Dictionary<string, string> ProtocolByUnitUpper =
+                new Dictionary<string, string>(StringComparer.Ordinal);
             public readonly HashSet<string> ClusterNamesUpper = new HashSet<string>(StringComparer.Ordinal);
             public readonly Dictionary<string, string> ClusterDisplayByUpper =
                 new Dictionary<string, string>(StringComparer.Ordinal);
@@ -2831,6 +2926,7 @@ namespace CitechMcp.Core.Engineering
                 if (TryLoadTable(project.Directory, DomainTableCatalog.Get(DomainTable.IoDevice), out units, out found, out parseError))
                 {
                     AddLiveNames(units, "NAME", references.UnitNamesUpper, null);
+                    AddLiveUnitProtocols(units, references.ProtocolByUnitUpper);
                 }
 
                 LoadedTable clusterTable;
@@ -2877,6 +2973,30 @@ namespace CitechMcp.Core.Engineering
                     {
                         displayByUpper[upper] = name;
                     }
+                }
+            }
+        }
+
+        /// <summary>First live PROTOCOL per unit NAME (upper-cased) across the chain; own Project wins (chain order).</summary>
+        private static void AddLiveUnitProtocols(LoadedTable loaded, Dictionary<string, string> target)
+        {
+            foreach (DbfRecord record in loaded.Table.Records)
+            {
+                if (record.IsDeleted)
+                {
+                    continue;
+                }
+
+                string name = FieldString(record.Values, "NAME");
+                if (name.Length == 0)
+                {
+                    continue;
+                }
+
+                string key = name.ToUpperInvariant();
+                if (!target.ContainsKey(key))
+                {
+                    target[key] = FieldString(record.Values, "PROTOCOL").ToUpperInvariant();
                 }
             }
         }
