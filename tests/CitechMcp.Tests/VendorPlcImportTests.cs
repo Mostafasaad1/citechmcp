@@ -1107,5 +1107,45 @@ namespace CitechMcp.Tests
             Assert.Equal(66, registry.Definitions.Count);
             Assert.Contains(registry.Definitions, d => d.Name == "import_io_list");
         }
+
+        [Fact]
+        public void ImportIoList_TiaXmlGlobalDb_NestedStructSkippedWithoutEmittingMisAddressedInnerFields()
+        {
+            const string xml =
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                + "<Document>"
+                + "  <SW.Blocks.GlobalDB ID=\"0\">"
+                + "    <AttributeList>"
+                + "      <Name>DB_Plant</Name>"
+                + "      <Number>10</Number>"
+                + "      <Interface><Sections><Section Name=\"Static\">"
+                + "        <Member Name=\"TopTemp\" Datatype=\"Real\"><AttributeList><Offset>4</Offset></AttributeList></Member>"
+                + "        <Member Name=\"NestedMotor\" Datatype=\"Struct\">"
+                + "          <AttributeList><Offset>20</Offset></AttributeList>"
+                + "          <Member Name=\"InnerRun\" Datatype=\"Bool\"><AttributeList><Offset>0</Offset></AttributeList></Member>"
+                + "        </Member>"
+                + "      </Section></Sections></Interface>"
+                + "    </AttributeList>"
+                + "  </SW.Blocks.GlobalDB>"
+                + "</Document>";
+
+            Dictionary<string, object> data = DataOf(Call(Args(
+                "project_name", MainProject,
+                "format", "tia_xml",
+                "xml_content", xml,
+                "default_unit", "DISK_PLC",
+                "dry_run", true)));
+
+            Assert.Equal(1, IntOf(data, "rows_parsed"));
+            Assert.Equal(1, IntOf(data, "tags_to_create"));
+            List<Dictionary<string, object>> planned = PlannedOf(data);
+            Assert.Single(planned);
+            Assert.Equal("TopTemp", Convert.ToString(planned[0]["name"]));
+            Assert.Equal("DB10,REAL4", Convert.ToString(planned[0]["addr"]));
+            List<Dictionary<string, object>> skipped = SkippedOf(data);
+            Assert.Single(skipped);
+            Assert.Equal("NestedMotor", Convert.ToString(skipped[0]["source_name"]));
+            Assert.Equal("unsupported_datatype", Convert.ToString(skipped[0]["reason"]));
+        }
     }
 }

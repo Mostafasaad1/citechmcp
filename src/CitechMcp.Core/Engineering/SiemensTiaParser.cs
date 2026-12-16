@@ -824,15 +824,37 @@ namespace CitechMcp.Core.Engineering
                 }
 
                 foundStaticSection = true;
-                members.AddRange(VendorXml.Descendants(section, "Member"));
+                members.AddRange(VendorXml.Children(section, "Member"));
             }
 
             if (!foundStaticSection)
             {
-                members.AddRange(VendorXml.Descendants(globalDb, "Member"));
+                foreach (XElement candidate in VendorXml.Descendants(globalDb, "Member"))
+                {
+                    if (!HasMemberAncestor(candidate))
+                    {
+                        members.Add(candidate);
+                    }
+                }
             }
 
             return members;
+        }
+
+        private static bool HasMemberAncestor(XElement element)
+        {
+            XElement current = element.Parent;
+            while (current != null)
+            {
+                if (string.Equals(current.Name.LocalName, "Member", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                current = current.Parent;
+            }
+
+            return false;
         }
 
         private static string ExtractOffset(XElement member)

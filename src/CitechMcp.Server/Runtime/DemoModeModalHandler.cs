@@ -38,8 +38,6 @@ namespace CitechMcp.Server.Runtime
         private static readonly TimeSpan CloseVerifyTimeout = TimeSpan.FromSeconds(10);
         private const int CloseVerifyPollMs = 100;
 
-        private bool _demoModeClickPosted;
-
         private sealed class DialogCapture
         {
             public IntPtr Hwnd;
@@ -56,10 +54,6 @@ namespace CitechMcp.Server.Runtime
             }
 
             var owned = new HashSet<int>(ownedPids);
-            if (_demoModeClickPosted)
-            {
-                result.DemoModeAccepted = true;
-            }
 
             // Bounded passes: click a verified Demo modal, then
             // re-enumerate so any remaining owned dialog (a second
@@ -104,20 +98,18 @@ namespace CitechMcp.Server.Runtime
                     demo.DemoOkButtonHwnd, BmClick, IntPtr.Zero, IntPtr.Zero,
                     SmtoAbortIfHung, 5000, out sendResult);
                 int sendError = Marshal.GetLastWin32Error();
-                bool sent = sendError != 1460 && sendError != 1400;
-                if (sendReturn == IntPtr.Zero && !sent)
+                if (sendReturn == IntPtr.Zero && sendError != 1400)
                 {
                     NativeMethods.PostMessage(demo.DemoOkButtonHwnd, BmClick, IntPtr.Zero, IntPtr.Zero);
                 }
 
-                _demoModeClickPosted = true;
                 result.DemoModeAccepted = true;
                 if (!WaitForWindowGone(demo.Hwnd))
                 {
-                    // Slow close (Issue #83): the click is posted and
-                    // accept is sticky; return without FailureReason so
-                    // the adapter keeps polling (re-clicking on later
-                    // passes if the modal persists) until its deadline.
+                    // Slow close (Issue #83): the click is posted; return
+                    // without FailureReason so CtApiRuntimeAdapter's per-call
+                    // PollForStart preserves demoModeAccepted across poll
+                    // iterations until its own deadline.
                     return result;
                 }
             }
@@ -232,7 +224,7 @@ namespace CitechMcp.Server.Runtime
             [DllImport("user32.dll", CharSet = CharSet.Unicode)]
             public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
-            [DllImport("user32.dll", SetLastError = true)]
+            [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
             public static extern IntPtr SendMessageTimeout(
                 IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out IntPtr result);
 

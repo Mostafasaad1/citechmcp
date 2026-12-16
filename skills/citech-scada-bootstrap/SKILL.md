@@ -71,7 +71,7 @@ recipes you can paste.
     with one of `memory_disk`, `modbus_tcp`, `opc`, `opc_ua`,
     `siemens_s7`, `siemens_s7_tcp`, `ab_controllogix`, `ab_slc`,
     `dnp3`, `snmp`. Share ONE `TCPIP` board per IO server across
-    `ab_slc`/`dnp3` (same `board_name`) — a second `TCPIP` address-0
+    `modbus_tcp`/`ab_slc`/`dnp3` (same `board_name`) — a second `TCPIP` address-0
     board fails at Runtime. `S7NT` addresses are `DB<db>,<byte>`
     (`DB10,2`), never `DB10,REAL4` (that form is `S7TCP` only);
     treat `protocol_address_warning` audit findings as fix-first.

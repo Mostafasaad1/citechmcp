@@ -1373,6 +1373,28 @@ namespace CitechMcp.Tests
             Assert.Contains("computers", required.Select(r => Convert.ToString(r)).ToList());
             Assert.Contains("servers", required.Select(r => Convert.ToString(r)).ToList());
 
+            // Strict JSON Schema check: every array item schema with
+            // additionalProperties:false must declare explicit properties
+            // covering all of its required keys (review finding #2).
+            Dictionary<string, object> redundantProps =
+                Assert.IsType<Dictionary<string, object>>(schema["properties"]);
+            foreach (string arrayKey in new[] { "clusters", "computers", "servers", "io_device_pairs" })
+            {
+                Dictionary<string, object> arraySchema =
+                    Assert.IsType<Dictionary<string, object>>(redundantProps[arrayKey]);
+                Dictionary<string, object> itemSchema =
+                    Assert.IsType<Dictionary<string, object>>(arraySchema["items"]);
+                Dictionary<string, object> itemProps =
+                    Assert.IsType<Dictionary<string, object>>(itemSchema["properties"]);
+                Assert.NotEmpty(itemProps);
+                List<object> itemRequired = Assert.IsType<List<object>>(itemSchema["required"]);
+                foreach (object reqKey in itemRequired)
+                {
+                    Assert.True(itemProps.ContainsKey(Convert.ToString(reqKey)),
+                        "Item schema '" + arrayKey + "' missing required property '" + reqKey + "'.");
+                }
+            }
+
             ToolDefinition configure = ConfigureComputerSetupTool.CreateDefinition();
             Dictionary<string, object> configureSchema = Assert.IsType<Dictionary<string, object>>(configure.InputSchema);
             Dictionary<string, object> properties =

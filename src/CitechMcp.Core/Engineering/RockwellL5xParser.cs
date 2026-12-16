@@ -17,6 +17,7 @@ namespace CitechMcp.Core.Engineering
     internal static class RockwellL5xParser
     {
         private const int MaxExpansionDepth = 32;
+        private const int MaxTotalExpandedRows = 50000;
 
         private sealed class MemberDef
         {
@@ -113,6 +114,7 @@ namespace CitechMcp.Core.Engineering
             public string TagPrefix;
             public int MaxArrayElements;
             public VendorParseResult Result;
+            public bool RowCapWarned;
         }
 
         private static Dictionary<string, DataTypeDef> ParseDataTypes(XElement root)
@@ -253,6 +255,21 @@ namespace CitechMcp.Core.Engineering
             List<string> stack,
             List<MemberDef> siblings)
         {
+            if (context.Result.Rows.Count >= MaxTotalExpandedRows)
+            {
+                if (!context.RowCapWarned)
+                {
+                    context.RowCapWarned = true;
+                    context.Result.AddSkipped(
+                        addrPath,
+                        "max_expanded_rows_exceeded",
+                        "L5X expansion exceeded the maximum total row cap (" + MaxTotalExpandedRows + "); remaining members were skipped.",
+                        "Rockwell L5X");
+                }
+
+                return;
+            }
+
             string type = (dataType ?? string.Empty).Trim();
 
             // BIT members need sibling context to resolve their host member.

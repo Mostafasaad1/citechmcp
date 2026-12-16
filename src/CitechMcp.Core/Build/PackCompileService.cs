@@ -99,34 +99,25 @@ namespace CitechMcp.Core.Build
             bool forceFull = TopologyToolArguments.GetBool(arguments, "force_full", false);
 
             ThrowIfSystemProject(projectName);
-            if (packFirst || forceFull)
+            if (packFirst)
             {
-                // Studio Lockout and Runtime Lockout guard the Pack phase
-                // (ticket #19: runtime_lockout) and, for force_full, the
-                // *.RDB deletion below (Issue #82: deleting compiled
-                // binaries under a live Studio/Runtime would race it),
-                // in the order system-block -> studio_lockout ->
-                // runtime_lockout -> write lock; a plain Compile itself
-                // is never lockout-blocked.
-                //
-                // Issue #83 live-gate hardening: the lockout probe here
-                // is companion-aware AND verified-Builder-aware.
-                // Compile dispatches through the resident Graphics
-                // Builder: in the standalone shape its CitectIDE
-                // Project Editor companion is a CtDraw32 child (not an
-                // independent Studio, ticket #61 probe), and in the
-                // Studio-first shape the IDE is the Builder's parent
-                // host — the very session whose Builder COM dispatch
-                // compiles (live-proven lane). With the plain probe,
-                // pack_first/force_full could run in neither shape
-                // live. So: companion IDE passes outright, and an
-                // IDE-parented Builder passes only when the bridge
-                // bind-only verification proves that resident Builder
-                // has THIS Project selected (checked before any pack
-                // or .RDB deletion). Any other Studio still blocks;
-                // pack_project keeps the plain probe (its DBF rewrites
-                // must never race a resident Builder session).
-                ThrowIfStudioRunningForCompile(projectName);
+                // Pack rewrites *.dbf tables and rebuilds *.ndx indexes —
+                // Studio Lockout and Runtime Lockout are unconditional
+                // (never bypassed even when an independent Citect Studio
+                // has the target Project selected).
+                ThrowIfStudioRunning(projectName);
+                ThrowIfRuntimeRunning(projectName);
+            }
+            else if (forceFull)
+            {
+                // force_full deletes only compiled root *.RDB binaries
+                // (never .DBF/.NDX configuration tables); companion IDE
+                // passes outright and a Studio-first resident Builder
+                // passes only when bind-only verification proves THIS
+                // exact Project is selected (checked before any .RDB
+                // deletion). Any other Studio or any running Runtime
+                // still blocks.
+                ThrowIfStudioRunningForForceFull(projectName);
                 ThrowIfRuntimeRunning(projectName);
             }
 
@@ -662,15 +653,18 @@ namespace CitechMcp.Core.Build
         /// <summary>
         /// Studio Lockout for the compile lane only (Issue #83):
         /// passes when no independent Studio runs (companion-aware
-        /// probe), and also when the resident Graphics Builder is
-        /// bind-only-verified to have THIS Project selected — the
-        /// Studio-first host session the compile dispatches through.
-        /// Verification never launches Builder and runs before any
-        /// pack/.RDB side effect. Mirrors
-        /// <see cref="ThrowIfStudioRunning"/>'s fail-closed
-        /// host-missing behaviour and error shape.
+        /// <summary>
+        /// Companion-aware and verified-Builder-aware Studio Lockout
+        /// guard for <c>compile_project(force_full:true)</c> ONLY (when
+        /// <c>pack_first:false</c>, so only compiled root <c>*.RDB</c>
+        /// files are removed, never <c>*.DBF</c>/<c>*.NDX</c>). Passes
+        /// when no independent Studio runs (Builder's own Project Editor
+        /// companion is a CtDraw32 child), and when a resident Studio-
+        /// first Builder is bind-only-verified to have THIS Project
+        /// selected. <c>pack_first:true</c> and <c>pack_project</c>
+        /// always use unconditional <see cref="ThrowIfStudioRunning"/>.
         /// </summary>
-        private void ThrowIfStudioRunningForCompile(string projectName)
+        private void ThrowIfStudioRunningForForceFull(string projectName)
         {
             if (_context == null || _context.HostEnvironment == null)
             {
@@ -702,7 +696,7 @@ namespace CitechMcp.Core.Build
 
             throw new ToolException(
                 ToolErrorCode.StudioLockout,
-                "Citect Studio is running; Pack rewrites configuration tables and is blocked (Studio Lockout).",
+                "Citect Studio is running; force_full compile removes compiled .RDB binaries and is blocked (Studio Lockout).",
                 new Dictionary<string, object>
                 {
                     { "project_name", projectName },

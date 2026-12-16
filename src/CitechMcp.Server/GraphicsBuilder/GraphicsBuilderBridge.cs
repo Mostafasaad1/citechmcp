@@ -2177,7 +2177,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                     summaryAdvanced = false;
                 }
 
-                if (!sawCompiler || (forceFull && !summaryAdvanced))
+                if (!summaryAdvanced && (!sawCompiler || forceFull))
                 {
                     // Issue #83 live-gate hardening: in the standalone
                     // Builder shape (CtDraw32 /I<ini> /e without a
@@ -2187,15 +2187,17 @@ namespace CitechMcp.Server.GraphicsBuilder
                     // without emitting binaries or advancing
                     // compilersummary.xml (live evidence: ~4s attempts,
                     // raw_text empty, zero .RDB, summary unchanged).
-                    // On force_full such a dispatch is provably hollow
-                    // (deleted .RDBs must regenerate, which advances the
-                    // summary), so fall back to the ADR-0024-proven
-                    // direct lane (CtCmp32 /I<ini> <Project>, cwd =
-                    // Project directory) under the same modal tick; the
-                    // Errlog/RDB verdict upstream stays the judge.
-                    // Missing exe/ini/project simply skips (offline
-                    // fakes keep their historical behaviour).
-                    TryDirectCtCmp32Fallback(projectName, compilerModalTick);
+                    // Only fall back when compilersummary.xml did not
+                    // advance (so a fast incremental compile that already
+                    // succeeded is never re-invoked).
+                    int? fallbackExitCode = TryDirectCtCmp32Fallback(projectName, compilerModalTick);
+                    if (fallbackExitCode.HasValue && fallbackExitCode.Value != 0)
+                    {
+                        passed = false;
+                        string exitMsg = "Direct CtCmp32 fallback exited with code "
+                            + fallbackExitCode.Value.ToString(CultureInfo.InvariantCulture) + ".";
+                        failureText = CombineRawText(failureText, exitMsg);
+                    }
                 }
             }
 
@@ -2234,7 +2236,7 @@ namespace CitechMcp.Server.GraphicsBuilder
         /// fallback launch failure is logged, never thrown: the
         /// caller's Errlog/RDB verdict remains the judge.
         /// </summary>
-        private void TryDirectCtCmp32Fallback(string projectName, Action compilerModalTick)
+        private int? TryDirectCtCmp32Fallback(string projectName, Action compilerModalTick)
         {
             Process launched = null;
             try
@@ -2270,13 +2272,13 @@ namespace CitechMcp.Server.GraphicsBuilder
                         "Direct CtCmp32 fallback skipped for Project '" + projectName
                         + "' (exe='" + (exe ?? "(null)") + "', ini='" + (iniPath ?? "(null)")
                         + "', projectDir='" + (projectDirectory ?? "(null)") + "').");
-                    return;
+                    return null;
                 }
 
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = exe,
-                    Arguments = "/I\"" + iniPath + "\" " + projectName,
+                    Arguments = "/I\"" + iniPath + "\" \"" + projectName + "\"",
                     WorkingDirectory = projectDirectory,
                     UseShellExecute = false,
                     CreateNoWindow = true
@@ -2320,6 +2322,28 @@ namespace CitechMcp.Server.GraphicsBuilder
                         "Direct CtCmp32 fallback for Project '" + projectName
                         + "' exited without an observed compiler window; the Errlog/.RDB verdict upstream decides success.");
                 }
+
+                if (launched != null)
+                {
+                    try
+                    {
+                        if (!launched.HasExited)
+                        {
+                            launched.WaitForExit(2000);
+                        }
+
+                        if (launched.HasExited)
+                        {
+                            return launched.ExitCode;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // Ignore exit-code inspection errors on already-disposed handles.
+                    }
+                }
+
+                return null;
             }
             catch (ToolException)
             {
@@ -2330,6 +2354,7 @@ namespace CitechMcp.Server.GraphicsBuilder
                 LogWarning(
                     "Direct CtCmp32 fallback for Project '" + projectName + "' failed: "
                     + ex.GetType().Name + ": " + ex.Message);
+                return null;
             }
             finally
             {

@@ -10690,9 +10690,11 @@ namespace CitechMcp.Tests
                 // Page/compile lanes stay in the Studio-first session
                 // above: Builder-dispatched CtCmp32 only really compiles
                 // in this shape (standalone-shape dispatch is hollow —
-                // live runs 6-8), and compile_project's guard now allows
-                // pack_first/force_full here via companion-aware +
-                // verified-selected Builder probes (Issue #83 fix).
+                // live runs 6-8). Pack already ran while Studio was
+                // closed (Studio Lockout is unconditional for Pack), and
+                // compile_project(pack_first:false, force_full:true) uses
+                // the companion-/verified-Builder-aware guard for .RDB
+                // cleanup only.
 
                 // Minimal startup page on the clone (resident session).
                 JObject templateData = V41RequireData(V41Call(client, "search_graphics_library", Args(
@@ -10778,8 +10780,8 @@ namespace CitechMcp.Tests
                 {
                     var compileWatch = Stopwatch.StartNew();
                     compileEnv = V41Call(client, "compile_project", Args(
-                        "project_name", V41CloneProject, "pack_first", true, "force_full", true),
-                        "compile_project(clone,pack_first+force_full) attempt " + compileAttempt);
+                        "project_name", V41CloneProject, "pack_first", false, "force_full", true),
+                        "compile_project(clone,force_full) attempt " + compileAttempt);
                     compileWatch.Stop();
                     if (!V31IsOk(compileEnv))
                     {
@@ -10893,8 +10895,12 @@ namespace CitechMcp.Tests
                             "delete_record(" + unit + ",pre-runtime)"), "delete_record(" + unit + ",pre-runtime)");
                     }
 
+                    V41RequireData(V41Call(client, "pack_project", Args(
+                        "project_name", V41CloneProject),
+                        "pack_project(clone,pre-phase2)"), "pack_project(clone,pre-phase2)");
+
                     _output.WriteLine(
-                        "V41 external-protocol devices removed from clone for Runtime lane (no physical endpoints on this machine; "
+                        "V41 external-protocol devices removed from clone and packed offline for Runtime lane (no physical endpoints on this machine; "
                         + "phase-1 compile already proved every family clean). Relaunching session for phase-2 compile.");
                     _fixture.RelaunchStudioFirstSession();
                     Assert.True(_fixture.LaunchPairedBuilderAndPoll(),

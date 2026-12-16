@@ -41,6 +41,13 @@ namespace CitechMcp.Core.Tools
                                         "items", new Dictionary<string, object>
                                         {
                                             { "type", "object" },
+                                            {
+                                                "properties", new Dictionary<string, object>
+                                                {
+                                                    { "name", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "comment", new Dictionary<string, object> { { "type", "string" } } }
+                                                }
+                                            },
                                             { "required", new List<object> { "name" } },
                                             { "additionalProperties", false }
                                         }
@@ -55,6 +62,14 @@ namespace CitechMcp.Core.Tools
                                         "items", new Dictionary<string, object>
                                         {
                                             { "type", "object" },
+                                            {
+                                                "properties", new Dictionary<string, object>
+                                                {
+                                                    { "name", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "dns_name", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "comment", new Dictionary<string, object> { { "type", "string" } } }
+                                                }
+                                            },
                                             { "required", new List<object> { "name", "dns_name" } },
                                             { "additionalProperties", false }
                                         }
@@ -69,6 +84,19 @@ namespace CitechMcp.Core.Tools
                                         "items", new Dictionary<string, object>
                                         {
                                             { "type", "object" },
+                                            {
+                                                "properties", new Dictionary<string, object>
+                                                {
+                                                    { "role", new Dictionary<string, object> { { "type", "string" }, { "enum", new List<object> { "io", "alarm", "trend", "report" } } } },
+                                                    { "cluster", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "name", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "computer_name", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "mode", new Dictionary<string, object> { { "type", "string" }, { "enum", new List<object> { "Primary", "Standby" } } } },
+                                                    { "port", new Dictionary<string, object> { { "type", "integer" } } },
+                                                    { "allow_rpc", new Dictionary<string, object> { { "type", "boolean" } } },
+                                                    { "comment", new Dictionary<string, object> { { "type", "string" } } }
+                                                }
+                                            },
                                             { "required", new List<object> { "role", "cluster", "name", "computer_name" } },
                                             { "additionalProperties", false }
                                         }
@@ -83,6 +111,26 @@ namespace CitechMcp.Core.Tools
                                         "items", new Dictionary<string, object>
                                         {
                                             { "type", "object" },
+                                            {
+                                                "properties", new Dictionary<string, object>
+                                                {
+                                                    { "name", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "preset", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "primary_computer", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "primary_board", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "primary_port", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "standby_computer", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "standby_board", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "standby_port", new Dictionary<string, object> { { "type", "string" } } },
+                                                    { "number", new Dictionary<string, object> { { "type", "integer" } } },
+                                                    { "primary_unit_overrides", new Dictionary<string, object> { { "type", "object" } } },
+                                                    { "standby_unit_overrides", new Dictionary<string, object> { { "type", "object" } } },
+                                                    { "primary_board_overrides", new Dictionary<string, object> { { "type", "object" } } },
+                                                    { "standby_board_overrides", new Dictionary<string, object> { { "type", "object" } } },
+                                                    { "primary_port_overrides", new Dictionary<string, object> { { "type", "object" } } },
+                                                    { "standby_port_overrides", new Dictionary<string, object> { { "type", "object" } } }
+                                                }
+                                            },
                                             { "required", new List<object> { "name", "primary_computer" } },
                                             { "additionalProperties", false }
                                         }

@@ -210,7 +210,7 @@ blank page instead:
 - **`provision_io_device` Driver Presets (10):** `memory_disk`,
   `modbus_tcp`, `opc`, `opc_ua`, `siemens_s7`, `siemens_s7_tcp`,
   `ab_controllogix`, `ab_slc`, `dnp3`, `snmp`. Presets that ride the
-  `TCPIP` board (`ab_slc`, `dnp3`) share a **single shared `TCPIP`
+  `TCPIP` board (`modbus_tcp`, `ab_slc`, `dnp3`) share a **single shared `TCPIP`
   board per IO server** — reuse one board name across those devices;
   a second `TCPIP` board at address 0 fails at Runtime ("Address 0
   already used"). PLC addresses ride `unit_overrides` (OPC UA server

@@ -341,6 +341,24 @@ namespace CitechMcp.Tests
         }
 
         [Fact]
+        public void Compile_PackFirstTrue_StudioFirstBuilderVerifiedSelected_StillBlocksStudioLockout()
+        {
+            _host.StudioRunning = true;
+            _host.StudioIsGraphicsBuilderCompanion = false;
+            _host.GraphicsBuilderRunning = true;
+            _graphics.ActiveProject = Project;
+            File.WriteAllBytes(Path.Combine(_projectDirectory, "_VARIABLE.RDB"), new byte[] { 1 });
+
+            ToolResult result = Dispatch("compile_project",
+                new Dictionary<string, object> { { "project_name", Project }, { "pack_first", true }, { "force_full", true } });
+
+            Assert.False(result.Ok);
+            Assert.Equal("studio_lockout", result.Error.WireCode);
+            Assert.Empty(_graphics.CallLog);
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "_VARIABLE.RDB")));
+        }
+
+        [Fact]
         public void Compile_ForceFullTrue_BlockingErrlogDiagnostics_StillFailsEvenWithRdb()
         {
             string errlogPath = Path.Combine(_projectDirectory, "errlog.DBF");
