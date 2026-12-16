@@ -233,6 +233,113 @@ namespace CitechMcp.Tests
             Assert.True(File.Exists(Path.Combine(_projectDirectory, "_VARIABLE.RDB")));
         }
 
+        // Issue #83 live-gate hardening: Compile dispatches through the
+        // resident Graphics Builder, whose CitectIDE Project Editor
+        // companion must not read as an independent Studio (plain
+        // IsCitectStudioRunning probe made pack_first/force_full
+        // unreachable live). Independent Studio still blocks.
+
+        [Fact]
+        public void Compile_ForceFullTrue_BuilderCompanionStudio_DoesNotBlock()
+        {
+            _host.StudioRunning = true;
+            _host.StudioIsGraphicsBuilderCompanion = true;
+            _host.GraphicsBuilderRunning = true;
+            File.WriteAllBytes(Path.Combine(_projectDirectory, "_VARIABLE.RDB"), new byte[] { 1 });
+            _graphics.OnProjectCompile = delegate
+            {
+                File.WriteAllBytes(Path.Combine(_projectDirectory, "_VARIABLE.RDB"), new byte[] { 2, 2 });
+            };
+            _graphics.CompileReportToReturn = new CompileReport
+            {
+                Passed = true,
+                Diagnostics = new List<CompileDiagnostic>(),
+                RawOutput = string.Empty
+            };
+
+            ToolResult result = Dispatch("compile_project",
+                new Dictionary<string, object> { { "project_name", Project }, { "force_full", true } });
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(true, data["success"]);
+            Assert.Equal(true, data["force_full_applied"]);
+            Assert.Equal(1, data["deleted_rdb_count"]);
+            Assert.Equal(1, data["rdb_count"]);
+            Assert.True(_graphics.LastCompileForceFull);
+        }
+
+        // Issue #83 follow-on (live run 5/6 evidence): in the
+        // Studio-first shape the CitectIDE is the Builder's parent, so
+        // the companion probe alone still counts it independent — but
+        // that resident Builder is the very session the compile
+        // dispatches through. Verified-selected Builder passes
+        // (before any pack/.RDB side effect); any other selected
+        // project blocks.
+
+        [Fact]
+        public void Compile_ForceFullTrue_StudioFirstBuilderVerifiedSelected_DoesNotBlock()
+        {
+            _host.StudioRunning = true;
+            _host.StudioIsGraphicsBuilderCompanion = false;
+            _host.GraphicsBuilderRunning = true;
+            _graphics.ActiveProject = Project;
+            File.WriteAllBytes(Path.Combine(_projectDirectory, "_VARIABLE.RDB"), new byte[] { 1 });
+            _graphics.OnProjectCompile = delegate
+            {
+                File.WriteAllBytes(Path.Combine(_projectDirectory, "_VARIABLE.RDB"), new byte[] { 2, 2 });
+            };
+            _graphics.CompileReportToReturn = new CompileReport
+            {
+                Passed = true,
+                Diagnostics = new List<CompileDiagnostic>(),
+                RawOutput = string.Empty
+            };
+
+            ToolResult result = Dispatch("compile_project",
+                new Dictionary<string, object> { { "project_name", Project }, { "force_full", true } });
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = DataOf(result);
+            Assert.Equal(true, data["success"]);
+            Assert.Equal(1, data["deleted_rdb_count"]);
+            Assert.Equal(1, data["rdb_count"]);
+        }
+
+        [Fact]
+        public void Compile_ForceFullTrue_StudioRunningBuilderOnOtherProject_StillBlocks()
+        {
+            _host.StudioRunning = true;
+            _host.StudioIsGraphicsBuilderCompanion = false;
+            _host.GraphicsBuilderRunning = true;
+            _graphics.ActiveProject = "OtherProj";
+            File.WriteAllBytes(Path.Combine(_projectDirectory, "_VARIABLE.RDB"), new byte[] { 1 });
+
+            ToolResult result = Dispatch("compile_project",
+                new Dictionary<string, object> { { "project_name", Project }, { "force_full", true } });
+
+            Assert.False(result.Ok);
+            Assert.Equal("studio_lockout", result.Error.WireCode);
+            Assert.Empty(_graphics.CallLog);
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "_VARIABLE.RDB")));
+        }
+
+        [Fact]
+        public void Compile_PackFirstTrue_IndependentStudio_StillBlocksBeforeBridge()
+        {
+            _host.StudioRunning = true;
+            _host.StudioIsGraphicsBuilderCompanion = false;
+            File.WriteAllBytes(Path.Combine(_projectDirectory, "_VARIABLE.RDB"), new byte[] { 1 });
+
+            ToolResult result = Dispatch("compile_project",
+                new Dictionary<string, object> { { "project_name", Project }, { "pack_first", true }, { "force_full", true } });
+
+            Assert.False(result.Ok);
+            Assert.Equal("studio_lockout", result.Error.WireCode);
+            Assert.Empty(_graphics.CallLog);
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "_VARIABLE.RDB")));
+        }
+
         [Fact]
         public void Compile_ForceFullTrue_BlockingErrlogDiagnostics_StillFailsEvenWithRdb()
         {

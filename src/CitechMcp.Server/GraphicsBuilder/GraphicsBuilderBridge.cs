@@ -2049,6 +2049,30 @@ namespace CitechMcp.Server.GraphicsBuilder
             RequireProjectName(projectName);
             ThrowIfModalDialog();
 
+            // Issue #83: capture compilersummary.xml age before dispatch
+            // so a hollow force_full dispatch (CtCmp32 spawned but the
+            // standalone-shape compile emitted nothing and advanced no
+            // summary — live evidence) can fall back to direct CtCmp32.
+            string summaryPath = null;
+            DateTime? summaryMtimeBefore = null;
+            try
+            {
+                string dir = _host.ResolveProjectDirectory(projectName);
+                if (!string.IsNullOrWhiteSpace(dir))
+                {
+                    summaryPath = Path.Combine(dir, "compilersummary.xml");
+                    if (File.Exists(summaryPath))
+                    {
+                        summaryMtimeBefore = File.GetLastWriteTimeUtc(summaryPath);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                summaryPath = null;
+                summaryMtimeBefore = null;
+            }
+
             string failureText = null;
             RunSta<bool>("ProjectCompile", _compileTimeout, delegate
             {
@@ -2068,37 +2092,45 @@ namespace CitechMcp.Server.GraphicsBuilder
             bool passed = failureText == null;
             if (passed)
             {
+                Action compilerModalTick = delegate
+                {
+                    ThrowIfModalDialog();
+                    // Issue #82 (Probe 2): on force_full the
+                    // "Nothing to compile" compiler modal gets the
+                    // strict Yes (ctrl 6) fallback click first;
+                    // any other compiler modal still fails fast.
+                    if (forceFull && _watchdog.TryDismissNothingToCompileDialog())
+                    {
+                        return;
+                    }
+
+                    ModalDialogInfo compilerModal = _watchdog.ProbeCompilerModalNow();
+                    if (compilerModal != null)
+                    {
+                        throw new ToolException(
+                            ToolErrorCode.BuilderModalDialog,
+                            "CtCmp32 is showing a blocking dialog while compiling Project '" + projectName + "'.",
+                            new Dictionary<string, object>
+                            {
+                                { "process", ModalDialogWatchdog.CompilerProcessName },
+                                { "title", compilerModal.Title },
+                                { "text", compilerModal.Text }
+                            });
+                    }
+                };
+                bool sawCompiler = false;
+                Func<bool> compilerProbe = delegate
+                {
+                    bool running = CompilerProcessRunning();
+                    if (running) sawCompiler = true;
+                    return running;
+                };
                 bool compilerCompleted = WaitForCompilerExit(
                     _compileTimeout,
-                    delegate { return CompilerProcessRunning(); },
+                    compilerProbe,
                     delegate { return DateTime.UtcNow; },
                     delegate { Thread.Sleep(250); },
-                    delegate
-                    {
-                        ThrowIfModalDialog();
-                        // Issue #82 (Probe 2): on force_full the
-                        // "Nothing to compile" compiler modal gets the
-                        // strict Yes (ctrl 6) fallback click first;
-                        // any other compiler modal still fails fast.
-                        if (forceFull && _watchdog.TryDismissNothingToCompileDialog())
-                        {
-                            return;
-                        }
-
-                        ModalDialogInfo compilerModal = _watchdog.ProbeCompilerModalNow();
-                        if (compilerModal != null)
-                        {
-                            throw new ToolException(
-                                ToolErrorCode.BuilderModalDialog,
-                                "CtCmp32 is showing a blocking dialog while compiling Project '" + projectName + "'.",
-                                new Dictionary<string, object>
-                                {
-                                    { "process", ModalDialogWatchdog.CompilerProcessName },
-                                    { "title", compilerModal.Title },
-                                    { "text", compilerModal.Text }
-                                });
-                        }
-                    });
+                    compilerModalTick);
                 if (!compilerCompleted)
                 {
                     // Never report a compile result from a possibly-incomplete
@@ -2130,6 +2162,41 @@ namespace CitechMcp.Server.GraphicsBuilder
                             }
                         });
                 }
+
+                bool summaryAdvanced = false;
+                try
+                {
+                    if (summaryPath != null && File.Exists(summaryPath))
+                    {
+                        DateTime after = File.GetLastWriteTimeUtc(summaryPath);
+                        summaryAdvanced = !summaryMtimeBefore.HasValue || after > summaryMtimeBefore.Value;
+                    }
+                }
+                catch (Exception)
+                {
+                    summaryAdvanced = false;
+                }
+
+                if (!sawCompiler || (forceFull && !summaryAdvanced))
+                {
+                    // Issue #83 live-gate hardening: in the standalone
+                    // Builder shape (CtDraw32 /I<ini> /e without a
+                    // Studio-first Project Editor host) the
+                    // ProjectCompile COM dispatch can return S_OK as a
+                    // hollow Passed report — CtCmp32 spawned but exited
+                    // without emitting binaries or advancing
+                    // compilersummary.xml (live evidence: ~4s attempts,
+                    // raw_text empty, zero .RDB, summary unchanged).
+                    // On force_full such a dispatch is provably hollow
+                    // (deleted .RDBs must regenerate, which advances the
+                    // summary), so fall back to the ADR-0024-proven
+                    // direct lane (CtCmp32 /I<ini> <Project>, cwd =
+                    // Project directory) under the same modal tick; the
+                    // Errlog/RDB verdict upstream stays the judge.
+                    // Missing exe/ini/project simply skips (offline
+                    // fakes keep their historical behaviour).
+                    TryDirectCtCmp32Fallback(projectName, compilerModalTick);
+                }
             }
 
             string raw;
@@ -2153,6 +2220,124 @@ namespace CitechMcp.Server.GraphicsBuilder
                 Diagnostics = ParseDiagnostics(raw),
                 RawOutput = raw
             };
+        }
+
+        /// <summary>
+        /// Direct CtCmp32 fallback for hollow ProjectCompile dispatches
+        /// (Issue #83; ADR-0024 spike form): launches
+        /// `CtCmp32.exe /I"&lt;resolver ini&gt;" &lt;Project&gt;` with cwd =
+        /// the Project directory, then waits under the same compiler
+        /// modal tick (strict Yes fallback on force_full lives in the
+        /// tick). Skips cleanly when the exe, ini, or Project directory
+        /// cannot be resolved on disk — offline fakes and hosts without
+        /// a vendor install keep the historical no-op behaviour. A
+        /// fallback launch failure is logged, never thrown: the
+        /// caller's Errlog/RDB verdict remains the judge.
+        /// </summary>
+        private void TryDirectCtCmp32Fallback(string projectName, Action compilerModalTick)
+        {
+            Process launched = null;
+            try
+            {
+                string home = null;
+                try
+                {
+                    ResolvedPath homePath = _host.ResolveCitectHomePath();
+                    home = homePath != null ? homePath.Path : null;
+                }
+                catch (Exception)
+                {
+                    home = null;
+                }
+
+                string exe = string.IsNullOrWhiteSpace(home) ? null : Path.Combine(home, "Bin", "CtCmp32.exe");
+                string iniPath = CitectIniPathResolver.ResolveDefaultIniPath(_host);
+                string projectDirectory = null;
+                try
+                {
+                    projectDirectory = _host.ResolveProjectDirectory(projectName);
+                }
+                catch (Exception)
+                {
+                    projectDirectory = null;
+                }
+
+                if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe)
+                    || string.IsNullOrWhiteSpace(iniPath) || !File.Exists(iniPath)
+                    || string.IsNullOrWhiteSpace(projectDirectory) || !Directory.Exists(projectDirectory))
+                {
+                    LogInfo(
+                        "Direct CtCmp32 fallback skipped for Project '" + projectName
+                        + "' (exe='" + (exe ?? "(null)") + "', ini='" + (iniPath ?? "(null)")
+                        + "', projectDir='" + (projectDirectory ?? "(null)") + "').");
+                    return;
+                }
+
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = "/I\"" + iniPath + "\" " + projectName,
+                    WorkingDirectory = projectDirectory,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                launched = Process.Start(startInfo);
+                LogInfo(
+                    "ProjectCompile dispatch produced no CtCmp32 process; launched direct CtCmp32 fallback (PID "
+                    + (launched != null ? launched.Id.ToString() : "(unknown)") + ") for Project '" + projectName + "'.");
+
+                bool sawCompiler = false;
+                Func<bool> compilerProbe = delegate
+                {
+                    bool running = CompilerProcessRunning();
+                    if (running) sawCompiler = true;
+                    return running;
+                };
+                bool completed = WaitForCompilerExit(
+                    _compileTimeout,
+                    compilerProbe,
+                    delegate { return DateTime.UtcNow; },
+                    delegate { Thread.Sleep(250); },
+                    compilerModalTick);
+                if (!completed)
+                {
+                    throw new ToolException(
+                        ToolErrorCode.InternalError,
+                        "Timed out waiting for direct CtCmp32 fallback to finish compiling Project '" + projectName
+                        + "'; compile may still be running. Errlog.dbf was not read.",
+                        new Dictionary<string, object>
+                        {
+                            { "operation", "ProjectCompileDirectFallback" },
+                            { "reason", "compiler_wait_timeout" },
+                            { "timeout_seconds", (int)_compileTimeout.TotalSeconds },
+                            { "studio_running", StudioProcessRunning() }
+                        });
+                }
+
+                if (!sawCompiler)
+                {
+                    LogWarning(
+                        "Direct CtCmp32 fallback for Project '" + projectName
+                        + "' exited without an observed compiler window; the Errlog/.RDB verdict upstream decides success.");
+                }
+            }
+            catch (ToolException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                LogWarning(
+                    "Direct CtCmp32 fallback for Project '" + projectName + "' failed: "
+                    + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                if (launched != null)
+                {
+                    launched.Dispose();
+                }
+            }
         }
 
         /// <summary>

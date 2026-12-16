@@ -65,6 +65,35 @@ recipes you can paste.
     restores into a **brand-new Project name only** (never overwrites)
     with zip-slip guards and non-blocking missing-Include warnings.
 
+### V4.1 engineering steps — multi-protocol, redundant, ergonomics
+
+14. **Multi-protocol wiring:** `provision_io_device(preset: ...)`
+    with one of `memory_disk`, `modbus_tcp`, `opc`, `opc_ua`,
+    `siemens_s7`, `siemens_s7_tcp`, `ab_controllogix`, `ab_slc`,
+    `dnp3`, `snmp`. Share ONE `TCPIP` board per IO server across
+    `ab_slc`/`dnp3` (same `board_name`) — a second `TCPIP` address-0
+    board fails at Runtime. `S7NT` addresses are `DB<db>,<byte>`
+    (`DB10,2`), never `DB10,REAL4` (that form is `S7TCP` only);
+    treat `protocol_address_warning` audit findings as fix-first.
+15. **Vendor PLC onboarding:** `import_io_list(format: "l5x" |
+    "tia_csv" | "tia_xml" | "auto", xml_content/csv_content,
+    default_unit: "<IO Device>", dry_run: true)` previews Rockwell
+    `.L5X` / Siemens TIA exports with `skipped_rows[]` for
+    unsupported types; import live only after the preview.
+16. **Redundant plants:** `provision_redundant_topology` (Clusters,
+    Computers, Primary/Standby server + IO Device pairs), then
+    per-host `configure_computer_setup(topology_mode: "networked",
+    computer_role: ..., local_computer: ..., dry_run: true)` —
+    Primary host sections only on the Primary host, Standby only on
+    Standby, `[Client]ComputerRole=1` + no server sections on a
+    control client. Standalone remains the default.
+17. **Keyless/CI loops:** `compile_project(force_full: true)` after
+    `.ctz` import (assert `rdb_count > 0`); `select_builder_project`
+    only when readback verifies (expect honest
+    `builder_project_mismatch` in Studio-embedded Builder);
+    `runtime_start(accept_demo_mode: true)` only on keyless dev
+    machines (fail-closed default `false`).
+
 ### Copy-paste recipe — clean dark startup page shell
 
 ```json
@@ -104,6 +133,17 @@ Create that page with `template_name: "standard.blank"` first (guide
 - **If you see** `import_project_archive` refusing a name → **do**
   import under a brand-new Project name; existing Projects are never
   overwritten by archive import.
+- **If you see** a `protocol_address_warning` (or compile E2014) on
+  an S7NT tag → **do** rewrite `DB1,INT2`-style addresses to the
+  `DB<db>,<byte>` form (`DB10,2`); `DB10,REAL4` is valid only on
+  `S7TCP`.
+- **If you see** "Address 0 already used" at Runtime → **do** merge
+  the `TCPIP`-board devices (`ab_slc`/`dnp3`) onto one shared board
+  per IO server; never mint a second `TCPIP`/0 board.
+- **If you see** `builder_project_mismatch` from
+  `select_builder_project` → **do** accept it as the honest
+  Studio-embedded verdict (readback never moved); do not retry as a
+  silent switch inside other Builder tools.
 
 ## Anti-Pattern Table (Bad vs Good)
 
@@ -116,6 +156,9 @@ Create that page with `template_name: "standard.blank"` first (guide
 | BAD: unnamed Cluster1 servers | Compile passes, Runtime servers never start | Name IO/Alarm/Trend/Report computers explicitly |
 | BAD: live `import_io_list` with no `dry_run` preview | Typoed rows land half-checked; conflicts discovered after writes | `import_io_list(dry_run: true)` first, then live import with an explicit `conflict_policy` |
 | BAD: `import_project_archive` over an existing Project name | Destructive overwrite of active engineering work | Brand-new Project name only; export clean `.ctz` first, fix audit findings before compile |
+| BAD: `DB10,REAL4` address on an `S7NT` device | Compile E2014; `S7NT` takes `DB<db>,<byte>` only | `DB10,2` on `S7NT`; `DB10,REAL4` only on `S7TCP` |
+| BAD: one `TCPIP` board per device on one IO server | Second address-0 board: "Address 0 already used" at Runtime | One shared `TCPIP` board_name for `ab_slc` + `dnp3` |
+| BAD: `runtime_start(accept_demo_mode: true)` on licensed stations | Masks a broken dongle/licence server as Demo Mode | Opt in only on keyless dev/CI; default stays fail-closed |
 
 See the golden layout in `examples/operator-hmi-v34/` for the target
 shape of a bootstrapped Project's startup page.

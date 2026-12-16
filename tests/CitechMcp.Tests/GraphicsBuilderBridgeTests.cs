@@ -724,6 +724,32 @@ namespace CitechMcp.Tests
             }
         }
 
+        // Issue #83: a hollow dispatch (no CtCmp32 ever observed) falls
+        // back to direct CtCmp32 only when exe+ini+project resolve on
+        // disk; with none present it must skip cleanly and still return
+        // the Passed report (offline fakes keep historical behaviour).
+        [Fact]
+        public void ProjectCompileHollowDispatch_FallbackSkipsCleanlyWhenCtCmp32Missing()
+        {
+            string directory = CreateTempProjectDir("dummy.txt");
+            try
+            {
+                _host.Projects["qq"] = directory;
+                _host.CitectHome = directory;
+                _host.UserRoot = directory;
+                _invoker.OnReturns("ProjectSelected", "qq");
+                _invoker.OnReturns("ProjectCompile", null);
+                using (GraphicsBuilderBridge bridge = CreateBridge())
+                {
+                    CompileReport report = bridge.ProjectCompile("qq");
+
+                    Assert.True(report.Passed);
+                    Assert.Equal(1, _invoker.CallCount("ProjectCompile"));
+                }
+            }
+            finally { Directory.Delete(directory, true); }
+        }
+
         [Fact]
         public void ProjectCompileFailureReturnsRawTextAndDiagnostics()
         {

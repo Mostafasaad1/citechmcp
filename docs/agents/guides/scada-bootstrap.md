@@ -204,3 +204,50 @@ blank page instead:
   **brand-new Project name only** — it refuses existing Projects and
   existing folders, guards against zip-slip entry paths, and surfaces
   missing local Includes as non-blocking warnings.
+
+## 12. V4.1 multi-protocol, redundancy & ergonomics
+
+- **`provision_io_device` Driver Presets (10):** `memory_disk`,
+  `modbus_tcp`, `opc`, `opc_ua`, `siemens_s7`, `siemens_s7_tcp`,
+  `ab_controllogix`, `ab_slc`, `dnp3`, `snmp`. Presets that ride the
+  `TCPIP` board (`ab_slc`, `dnp3`) share a **single shared `TCPIP`
+  board per IO server** — reuse one board name across those devices;
+  a second `TCPIP` board at address 0 fails at Runtime ("Address 0
+  already used"). PLC addresses ride `unit_overrides` (OPC UA server
+  URL, S7 TCP IP, S7NT connection name, SNMP `<ip> <community>`) or
+  `port_overrides` (`-I<ip> -P<port> -T`) for TCPIP-board devices.
+  **`S7NT` tag addresses are `DB<db>,<byte>[.<bit>]`** (e.g.
+  `DB10,2`, `DB10,0.0`) — **never** `DB10,REAL4`/`DB1,INT2` (compile
+  error E2014); the `DBn,REAL4`/`DBn,INT2` forms belong to
+  `S7TCP` only. Protocol address mismatches are non-blocking
+  `protocol_address_warning` findings (`audit_project`), so fix them
+  from the audit, not from a failed compile.
+- **Native vendor imports in `import_io_list`:** `format: "auto" |
+  "canonical" | "l5x" | "tia_csv" | "tia_xml"` with inline
+  `xml_content`, `default_unit` (target IO Device for vendor
+  formats), `tag_prefix`, and `max_array_elements`. Rockwell `.L5X`
+  and Siemens TIA Portal CSV/XML exports import through the same
+  `dry_run` / `conflict_policy` / all-or-nothing pipeline as the
+  Canonical I/O Map; unsupported types land in `skipped_rows[]`.
+  TIA addresses convert per target protocol (`DB10,2` on `S7NT`,
+  `DB10,REAL4` on `S7TCP`).
+- **Redundant topologies:** `provision_redundant_topology` authors
+  multiple **Clusters**, named Computers, Primary/Standby
+  IO/Alarm/Trend/Report Server pairs, and Primary/Standby IO Device
+  pairs (`PRIORITY=1`/`2`) in one guarded batch. Host-specific setup
+  is `configure_computer_setup(topology_mode: "networked",
+  computer_role: "server_and_client" | "control_client" |
+  "view_only", local_computer / local_netaddr)` — dry-run it first:
+  a Primary host emits only its own server sections, a Standby host
+  only its own, and a control client emits `[Client]` only
+  (`[LAN]TCPIP=1`). The standalone default is unchanged.
+- **Compile/Builder/Runtime ergonomics:** after a `.ctz` import use
+  `compile_project(force_full: true)` (deletes root `*.RDB` first,
+  so binaries regenerate from zero; check `rdb_count > 0`).
+  `select_builder_project` switches a running Graphics Builder only
+  when the `ProjectSelected` readback verifies — Studio-embedded
+  Builder ignores the switch and fails honestly
+  (`builder_project_mismatch`); every other Builder tool stays
+  fail-closed. On keyless machines only, `runtime_start(
+  accept_demo_mode: true)` accepts the exact Demo Mode licence
+  prompt on owned processes (default `false`, fail-closed elsewhere).

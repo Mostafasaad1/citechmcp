@@ -9828,6 +9828,1363 @@ namespace CitechMcp.Tests
             _output.WriteLine("V40 gate complete: 66 tools, canonical I/O import dry-run+live, find_tag_references, audit clean with induced defect caught & fixed, .ctz export/import round-trip + duplicate guard, 0-error compile, live alarms (list/ack/disable/enable), trend query, FAT suite with auto-restore + out-of-Project reports — all proved.");
         }
 
+        // ------------------------------------------------------------------
+        // Ticket #83 (V4.1 Live Hardening & Done Gate):
+        // Live_V41_MultiProtocolRedundancyAndErgonomicsDoneGate drives the
+        // REAL CitechMcp.Server.exe over stdio JSON-RPC with
+        // --user-root <temp> and ZERO external Python watchdog: Part A
+        // provisions a redundant 2-Cluster topology and dry-runs
+        // networked Computer Setup for Primary / Standby / control
+        // client hosts; Part B provisions all new multi-protocol
+        // Driver Presets (ab_slc + dnp3 sharing ONE TCPIP board),
+        // imports Rockwell .L5X + Siemens TIA CSV (S7NT DB10,2 /
+        // S7TCP DB10,REAL4), proves the protocol audit warning lane,
+        // round-trips a .ctz into a zero-.RDB clone, exercises
+        // select_builder_project, compiles the clone with
+        // pack_first+force_full, then keylessly runtime-starts it
+        // with accept_demo_mode:true and reads a MemDev tag via CtAPI.
+        // ------------------------------------------------------------------
+
+        private const string V41RedundantProject = "V41Redundant";
+        private const string V41GateProject = "V41LiveGate";
+        private const string V41CloneProject = "V41LiveClone";
+        private const string V41Cluster = "Cluster1";
+        private const string V41Page = "Main";
+        private const string V41StandaloneComputer = "V41Server";
+        private const string V41MemTag = "MemLive";
+        private const string V41BadS7Tag = "BadS7NtTag";
+
+        private JObject V41Call(LiveStdioClient client, string tool, Dictionary<string, object> args, string step)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool(tool, args, out image);
+            _output.WriteLine(
+                "V41 " + step + " (" + tool + "): ok=" + V31IsOk(envelope)
+                + (V31IsOk(envelope) ? string.Empty : " verbatim=" + V31ErrText(envelope))
+                + (image != null ? ", image_bytes=" + image.Length : string.Empty) + ".");
+            return envelope;
+        }
+
+        private JObject V41RequireData(JObject envelope, string step)
+        {
+            Assert.True(V31IsOk(envelope), "V41 step '" + step + "' FAILED verbatim: " + V31ErrText(envelope) + ".");
+            JObject data = envelope["data"] as JObject;
+            Assert.NotNull(data);
+            return data;
+        }
+
+        private static string V41ErrCode(JObject envelope)
+        {
+            JObject err = V31Obj(envelope, "error");
+            return V31Str(err, "code") ?? "(no code)";
+        }
+
+        private static JObject V41ErrDetails(JObject envelope)
+        {
+            return V31Obj(V31Obj(envelope, "error"), "details");
+        }
+
+        private static List<string> V41WarningsOf(JObject container)
+        {
+            var warnings = new List<string>();
+            JArray arr = V31Arr(container, "warnings");
+            if (arr == null) return warnings;
+            foreach (JToken token in arr)
+            {
+                warnings.Add(token == null ? string.Empty : token.ToString(Formatting.None));
+            }
+
+            return warnings;
+        }
+
+        private static Dictionary<string, object> V41ClusterSpec(string name)
+        {
+            return new Dictionary<string, object> { { "name", name } };
+        }
+
+        private static Dictionary<string, object> V41ComputerSpec(string name, string dnsName)
+        {
+            return new Dictionary<string, object> { { "name", name }, { "dns_name", dnsName } };
+        }
+
+        private static Dictionary<string, object> V41ServerSpec(string role, string cluster, string name, string computer, string mode)
+        {
+            var spec = new Dictionary<string, object>
+            {
+                { "role", role }, { "cluster", cluster }, { "name", name }, { "computer_name", computer }
+            };
+            if (mode != null) spec["mode"] = mode;
+            return spec;
+        }
+
+        private static List<string> V41NamesOf(JArray rows)
+        {
+            var names = new List<string>();
+            if (rows == null) return names;
+            foreach (JToken token in rows)
+            {
+                var row = token as JObject;
+                if (row != null) names.Add(V31Str(row, "name"));
+            }
+
+            return names;
+        }
+
+        private static JObject V41FindChange(JArray changes, string section, string key)
+        {
+            if (changes == null) return null;
+            foreach (JToken token in changes)
+            {
+                var change = token as JObject;
+                if (change != null
+                    && string.Equals(V31Str(change, "section"), section, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(V31Str(change, "key"), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    return change;
+                }
+            }
+
+            return null;
+        }
+
+        private static bool V41ChangeSectionBelongsTo(JObject change, string serverName)
+        {
+            string section = change == null ? null : V31Str(change, "section");
+            if (string.IsNullOrEmpty(section)) return false;
+            string[] parts = section.Split('.');
+            return string.Equals(parts[parts.Length - 1], serverName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool V41AnyChangeBelongsTo(JArray changes, IEnumerable<string> serverNames)
+        {
+            if (changes == null) return false;
+            foreach (JToken token in changes)
+            {
+                var change = token as JObject;
+                foreach (string name in serverNames)
+                {
+                    if (V41ChangeSectionBelongsTo(change, name)) return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Direct temp-copy DBF read (test-side proof only; all
+        /// mutations under test go through the real stdio server).</summary>
+        private static List<Dictionary<string, string>> V41ReadRows(string projectDirectory, string fileName)
+        {
+            var rows = new List<Dictionary<string, string>>();
+            DbfTableFile table = DbfTableFile.ReadFromFile(Path.Combine(projectDirectory, fileName));
+            foreach (DbfRecord record in table.Records)
+            {
+                if (record.IsDeleted) continue;
+                var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<string, object> pair in record.Values)
+                {
+                    row[pair.Key] = pair.Value == null ? string.Empty : Convert.ToString(pair.Value).Trim();
+                }
+
+                rows.Add(row);
+            }
+
+            return rows;
+        }
+
+        private static string V41Field(Dictionary<string, string> row, string field)
+        {
+            string value;
+            return row != null && row.TryGetValue(field, out value) ? value : string.Empty;
+        }
+
+        private Dictionary<string, string> V41TryReadMemTag(LiveStdioClient client)
+        {
+            byte[] image;
+            JObject envelope = client.CallTool("runtime_read_tags", Args(
+                "project_name", V41CloneProject,
+                "tag_names", new List<object> { V41MemTag }), out image);
+            if (!V31IsOk(envelope)) return null;
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            JArray tags = V31Arr(V31Obj(envelope, "data"), "tags");
+            if (tags == null) return values;
+            foreach (JToken token in tags)
+            {
+                var entry = token as JObject;
+                if (entry == null || !V31Bool(entry, "ok")) continue;
+                string name = V31Str(entry, "name");
+                JToken valueToken = entry["value"];
+                string value = valueToken == null || valueToken.Type == JTokenType.Null
+                    ? null
+                    : valueToken.Type == JTokenType.String ? (string)valueToken : valueToken.ToString(Formatting.None);
+                if (name != null) values[name] = value;
+            }
+
+            return values;
+        }
+
+        [LiveFact]
+        public void Live_V41_MultiProtocolRedundancyAndErgonomicsDoneGate()
+        {
+            LiveGuard.EnsureLive();
+
+            var hostProbe = new CitectHostEnvironment();
+            string realUserRoot = hostProbe.ResolveUserRootPath().Path;
+            string realDataRoot = Path.GetDirectoryName(realUserRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            string realMasterPath = Path.Combine(realUserRoot, "MASTER.DBF");
+            string realIniPath = Path.Combine(realDataRoot, "Config", "citect.ini");
+            string masterHashBefore = FileSha256(realMasterPath);
+            string iniHashBefore = FileSha256(realIniPath);
+            _output.WriteLine("V41 real MASTER.DBF sha256(before)=" + masterHashBefore + " (" + realMasterPath + ").");
+            _output.WriteLine("V41 real citect.ini sha256(before)=" + iniHashBefore + " (" + realIniPath + ").");
+
+            List<string> citectBefore = V32SnapshotCitectPids();
+            _output.WriteLine("V41 Citect processes before: [" + string.Join(", ", citectBefore.ToArray()) + "].");
+            Assert.Empty(citectBefore);
+            int pumpSimPid = 9904;
+            string pumpSimNameBefore = null;
+            DateTime pumpSimStartBefore = DateTime.MinValue;
+            try
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    pumpSimNameBefore = pumpSim.ProcessName;
+                    pumpSimStartBefore = pumpSim.StartTime;
+                }
+
+                _output.WriteLine(
+                    "V41 pump simulator before: pid=9904 name=" + pumpSimNameBefore
+                    + " start=" + pumpSimStartBefore.ToString("o") + " (must remain untouched).");
+            }
+            catch (Exception ex)
+            {
+                _output.WriteLine("V41 pump simulator pid 9904 not present before: " + ex.GetType().Name + ": " + ex.Message);
+            }
+
+            // Fixture EffectiveProjectName is the CLONE: its temp ini
+            // (PrepareAltIni) points LASTDATABASE/RUN at the clone
+            // directory the .ctz import creates in Part B (import
+            // restamps PROJECT.CIT to the clone name, Issue #83).
+            _fixture = new LiveFixture(_output, RegistryVariant.DesignDemoV32, V41CloneProject);
+            _fixture.V3StarterStyle = "situational_awareness";
+            string tempIni = _fixture.PrepareTempIniOnly();
+            _output.WriteLine("V41 temp ini prepared (no Studio launched yet): '" + tempIni + "'.");
+
+            using (var client = LiveStdioClient.StartIsolated(_fixture.UserRootPath))
+            {
+                client.CallTimeoutMs = 600000;
+                _output.WriteLine(
+                    "V41 stdio server started isolated: --user-root " + _fixture.UserRootPath
+                    + " (initialize handshake OK in StartIsolated).");
+
+                // ---------- Protocol gate: exactly 66 tools ----------
+                JArray tools = client.ListTools();
+                var toolNames = new List<string>();
+                foreach (JToken token in tools)
+                {
+                    var t = token as JObject;
+                    if (t != null && t["name"] != null) toolNames.Add((string)t["name"]);
+                }
+
+                _output.WriteLine("V41 tools/list count=" + tools.Count + " (expected exactly 66).");
+                Assert.Equal(66, tools.Count);
+                foreach (string expected in new[]
+                {
+                    "provision_redundant_topology", "select_builder_project",
+                    "provision_io_device", "import_io_list", "configure_computer_setup",
+                    "compile_project", "runtime_start", "runtime_read_tags",
+                    "audit_project", "export_project_archive", "import_project_archive"
+                })
+                {
+                    Assert.Contains(expected, toolNames);
+                }
+
+                _output.WriteLine("V41 all V4.1 tool names present in tools/list.");
+
+                // =====================================================
+                // Part A — redundant topology + networked setup
+                // =====================================================
+                JObject createRedundant = V41RequireData(V41Call(client, "create_project", Args(
+                    "project_name", V41RedundantProject, "starter_style", "situational_awareness"),
+                    "create_project(V41Redundant,SA)"), "create_project(V41Redundant,SA)");
+                string redundantDir = Path.Combine(_fixture.UserRootPath, V41RedundantProject);
+                _output.WriteLine("V41 create redundant project: directory='" + V31Str(createRedundant, "directory") + "'.");
+
+                // Fixture prep (temp copy only, logged): clear any
+                // starter-seeded topology rows so the redundant batch
+                // authors the full Primary/Standby shape deterministically
+                // (a seeded Primary alarm would otherwise collide with
+                // the gate's Primary pairs by design of the tool).
+                foreach (string stem in new[]
+                {
+                    "cluster.DBF", "computer.DBF", "scanner.DBF", "almsrv.DBF",
+                    "trnsrv.DBF", "repsrv.DBF", "units.DBF", "BOARDS.DBF", "ports.DBF"
+                })
+                {
+                    string tablePath = Path.Combine(redundantDir, stem);
+                    if (!File.Exists(tablePath)) continue;
+                    DbfTableFile table = DbfTableFile.ReadFromFile(tablePath);
+                    int seeded = table.Records.Count(r => !r.IsDeleted);
+                    table.Records.Clear();
+                    File.WriteAllBytes(tablePath, table.ToBytes());
+                    string ndxPath = Path.ChangeExtension(tablePath, ".NDX");
+                    if (File.Exists(ndxPath)) File.Delete(ndxPath);
+                    _output.WriteLine("V41 Part A fixture prep: cleared " + seeded + " seeded row(s) from " + stem + " (temp copy).");
+                }
+
+                var redundantServers = new List<object>();
+                foreach (string cluster in new[] { "Cluster1", "Cluster2" })
+                {
+                    string suffix = cluster == "Cluster1" ? "C1" : "C2";
+                    redundantServers.Add(V41ServerSpec("io", cluster, "IoPri" + suffix, "PriSrv", null));
+                    redundantServers.Add(V41ServerSpec("io", cluster, "IoStb" + suffix, "StbSrv", null));
+                    redundantServers.Add(V41ServerSpec("alarm", cluster, "AlmPri" + suffix, "PriSrv", "Primary"));
+                    redundantServers.Add(V41ServerSpec("alarm", cluster, "AlmStb" + suffix, "StbSrv", "Standby"));
+                    redundantServers.Add(V41ServerSpec("trend", cluster, "TrdPri" + suffix, "PriSrv", "Primary"));
+                    redundantServers.Add(V41ServerSpec("trend", cluster, "TrdStb" + suffix, "StbSrv", "Standby"));
+                    redundantServers.Add(V41ServerSpec("report", cluster, "RepPri" + suffix, "PriSrv", "Primary"));
+                    redundantServers.Add(V41ServerSpec("report", cluster, "RepStb" + suffix, "StbSrv", "Standby"));
+                }
+
+                var priNames = new List<string>
+                {
+                    "IoPriC1", "AlmPriC1", "TrdPriC1", "RepPriC1",
+                    "IoPriC2", "AlmPriC2", "TrdPriC2", "RepPriC2"
+                };
+                var stbNames = new List<string>
+                {
+                    "IoStbC1", "AlmStbC1", "TrdStbC1", "RepStbC1",
+                    "IoStbC2", "AlmStbC2", "TrdStbC2", "RepStbC2"
+                };
+
+                JObject redundantData = V41RequireData(V41Call(client, "provision_redundant_topology", Args(
+                    "project_name", V41RedundantProject,
+                    "clusters", new List<object> { V41ClusterSpec("Cluster1"), V41ClusterSpec("Cluster2") },
+                    "computers", new List<object>
+                    {
+                        V41ComputerSpec("PriSrv", "10.10.1.10"),
+                        V41ComputerSpec("StbSrv", "10.10.1.11")
+                    },
+                    "servers", redundantServers,
+                    "io_device_pairs", new List<object>
+                    {
+                        new Dictionary<string, object>
+                        {
+                            { "name", "RedPairDev" },
+                            { "preset", "memory_disk" },
+                            { "primary_computer", "PriSrv" },
+                            { "standby_computer", "StbSrv" }
+                        }
+                    }), "provision_redundant_topology"), "provision_redundant_topology");
+                _output.WriteLine(
+                    "V41 provision_redundant_topology: created_count=" + V31Int(redundantData, "created_count")
+                    + " reused_count=" + V31Int(redundantData, "reused_count")
+                    + " operation_id='" + V31Str(redundantData, "operation_id") + "' servers="
+                    + V41NamesOf(V31Arr(redundantData, "servers")).Count + ".");
+                Assert.True(V31Int(redundantData, "created_count") > 0,
+                    "Redundant provisioning must create rows. Data: " + redundantData.ToString(Formatting.None));
+
+                List<Dictionary<string, string>> pairUnits = V41ReadRows(redundantDir, "units.DBF")
+                    .Where(u => string.Equals(V41Field(u, "NAME"), "RedPairDev", StringComparison.OrdinalIgnoreCase)).ToList();
+                Assert.Equal(2, pairUnits.Count);
+                var priUnit = pairUnits.First(u => string.Equals(V41Field(u, "SERVER"), "PriSrv", StringComparison.OrdinalIgnoreCase));
+                var stbUnit = pairUnits.First(u => string.Equals(V41Field(u, "SERVER"), "StbSrv", StringComparison.OrdinalIgnoreCase));
+                Assert.Equal("Primary", V41Field(priUnit, "MODE"));
+                Assert.Equal("1", V41Field(priUnit, "PRIORITY"));
+                Assert.Equal("Standby", V41Field(stbUnit, "MODE"));
+                Assert.Equal("2", V41Field(stbUnit, "PRIORITY"));
+                Assert.Equal(V41Field(priUnit, "NUMBER"), V41Field(stbUnit, "NUMBER"));
+                _output.WriteLine(
+                    "V41 IO Device pair PROVED in units.DBF: PriSrv(MODE=Primary,PRIORITY=1) + StbSrv(MODE=Standby,PRIORITY=2), shared NUMBER="
+                    + V41Field(priUnit, "NUMBER") + ".");
+
+                // Normalize the temp ini copy so the dry-run diffs are
+                // deterministic (real-ini values preserved elsewhere):
+                // [LAN]TCPIP=0 and [Client]ComputerRole=0/no Clusters.
+                V41NormalizeTempIni(tempIni);
+                string iniHashBeforeDry = FileSha256(tempIni);
+
+                // --- Dry-run 1: Primary host ---
+                JObject priData = V41RequireData(V41Call(client, "configure_computer_setup", Args(
+                    "project_name", V41RedundantProject,
+                    "topology_mode", "networked",
+                    "computer_role", "server_and_client",
+                    "local_computer", "PriSrv",
+                    "dry_run", true), "configure_computer_setup(networked,PriSrv,dry)"),
+                    "configure_computer_setup(networked,PriSrv,dry)");
+                Assert.Equal("networked", V31Str(priData, "topology_mode"));
+                Assert.Equal("server_and_client", V31Str(priData, "computer_role"));
+                Assert.Equal("10.10.1.10", V31Str(priData, "local_netaddr"));
+                JArray priChanges = V31Arr(priData, "changes");
+                JObject priTcpip = V41FindChange(priChanges, "LAN", "TCPIP");
+                Assert.True(priTcpip != null && V31Str(priTcpip, "after") == "1",
+                    "[LAN]TCPIP must plan to 1 for the Primary host. Changes: "
+                    + (priChanges == null ? "(null)" : priChanges.ToString(Formatting.None)));
+                JObject priClusters = V41FindChange(priChanges, "Client", "Clusters");
+                Assert.True(priClusters != null && V31Str(priClusters, "after") == "Cluster1,Cluster2",
+                    "[Client]Clusters must plan to Cluster1,Cluster2. Changes: "
+                    + (priChanges == null ? "(null)" : priChanges.ToString(Formatting.None)));
+                List<string> priServers = V41NamesOf(V31Arr(priData, "servers"));
+                Assert.True(priServers.Count > 0 && priServers.All(n => priNames.Contains(n, StringComparer.OrdinalIgnoreCase)),
+                    "Primary dry-run servers[] must list only PriSrv servers. Got: [" + string.Join(", ", priServers.ToArray()) + "].");
+                Assert.Contains("AlmPriC1", priServers);
+                Assert.True(V41AnyChangeBelongsTo(priChanges, new[] { "AlmPriC1" }),
+                    "Primary dry-run changes must emit [Alarm.Cluster1.AlmPriC1] sections. Changes: "
+                    + (priChanges == null ? "(null)" : priChanges.ToString(Formatting.None)));
+                Assert.False(V41AnyChangeBelongsTo(priChanges, stbNames),
+                    "Primary dry-run must NOT emit any Standby server sections. Changes: "
+                    + (priChanges == null ? "(null)" : priChanges.ToString(Formatting.None)));
+                _output.WriteLine(
+                    "V41 networked Primary dry-run PROVED: [LAN]TCPIP=1, [Client]Clusters=Cluster1,Cluster2, servers=["
+                    + string.Join(", ", priServers.ToArray()) + "], Standby sections absent.");
+
+                // --- Dry-run 2: Standby host ---
+                JObject stbData = V41RequireData(V41Call(client, "configure_computer_setup", Args(
+                    "project_name", V41RedundantProject,
+                    "topology_mode", "networked",
+                    "computer_role", "server_and_client",
+                    "local_computer", "StbSrv",
+                    "dry_run", true), "configure_computer_setup(networked,StbSrv,dry)"),
+                    "configure_computer_setup(networked,StbSrv,dry)");
+                Assert.Equal("10.10.1.11", V31Str(stbData, "local_netaddr"));
+                JArray stbChanges = V31Arr(stbData, "changes");
+                List<string> stbServers = V41NamesOf(V31Arr(stbData, "servers"));
+                Assert.True(stbServers.Count > 0 && stbServers.All(n => stbNames.Contains(n, StringComparer.OrdinalIgnoreCase)),
+                    "Standby dry-run servers[] must list only StbSrv servers. Got: [" + string.Join(", ", stbServers.ToArray()) + "].");
+                Assert.True(V41AnyChangeBelongsTo(stbChanges, new[] { "AlmStbC1" }),
+                    "Standby dry-run changes must emit [Alarm.Cluster1.AlmStbC1] sections. Changes: "
+                    + (stbChanges == null ? "(null)" : stbChanges.ToString(Formatting.None)));
+                Assert.False(V41AnyChangeBelongsTo(stbChanges, priNames),
+                    "Standby dry-run must NOT emit any Primary server sections. Changes: "
+                    + (stbChanges == null ? "(null)" : stbChanges.ToString(Formatting.None)));
+                _output.WriteLine(
+                    "V41 networked Standby dry-run PROVED: servers=["
+                    + string.Join(", ", stbServers.ToArray()) + "], Primary sections absent.");
+
+                // --- Dry-run 3: control client ---
+                JObject clientData = V41RequireData(V41Call(client, "configure_computer_setup", Args(
+                    "project_name", V41RedundantProject,
+                    "topology_mode", "networked",
+                    "computer_role", "control_client",
+                    "dry_run", true), "configure_computer_setup(networked,control_client,dry)"),
+                    "configure_computer_setup(networked,control_client,dry)");
+                Assert.Equal("control_client", V31Str(clientData, "computer_role"));
+                Assert.Empty(V41NamesOf(V31Arr(clientData, "servers")));
+                JArray clientChanges = V31Arr(clientData, "changes");
+                JObject roleChange = V41FindChange(clientChanges, "Client", "ComputerRole");
+                Assert.True(roleChange != null && V31Str(roleChange, "after") == "1",
+                    "[Client]ComputerRole must plan to 1 for control_client. Changes: "
+                    + (clientChanges == null ? "(null)" : clientChanges.ToString(Formatting.None)));
+                Assert.False(V41AnyChangeBelongsTo(clientChanges, priNames),
+                    "Control client must emit zero Primary server sections. Changes: "
+                    + (clientChanges == null ? "(null)" : clientChanges.ToString(Formatting.None)));
+                Assert.False(V41AnyChangeBelongsTo(clientChanges, stbNames),
+                    "Control client must emit zero Standby server sections. Changes: "
+                    + (clientChanges == null ? "(null)" : clientChanges.ToString(Formatting.None)));
+                _output.WriteLine("V41 networked control-client dry-run PROVED: ComputerRole=1, servers=[], zero local server sections.");
+
+                Assert.Equal(iniHashBeforeDry, FileSha256(tempIni));
+                _output.WriteLine("V41 Part A dry-runs left temp ini bytes UNCHANGED (sha256 identical).");
+
+                // =====================================================
+                // Part B — multi-protocol presets + vendor imports
+                // =====================================================
+                JObject createGate = V41RequireData(V41Call(client, "create_project", Args(
+                    "project_name", V41GateProject, "starter_style", "situational_awareness"),
+                    "create_project(V41LiveGate,SA)"), "create_project(V41LiveGate,SA)");
+                string gateDir = Path.Combine(_fixture.UserRootPath, V41GateProject);
+                _output.WriteLine("V41 create gate project: directory='" + V31Str(createGate, "directory") + "'.");
+
+                V41RequireData(V41Call(client, "provision_standalone_topology", Args(
+                    "project_name", V41GateProject, "cluster_name", V41Cluster,
+                    "computer_name", V41StandaloneComputer, "dns_name", "localhost"),
+                    "provision_standalone_topology"), "provision_standalone_topology");
+
+                // memory_disk is boardless/portless by contract (no
+                // board_name/port_name; PORT only via unit_overrides
+                // for classic disk devices) — live run 1 evidence.
+                V41RequireData(V41Call(client, "provision_io_device", Args(
+                    "project_name", V41GateProject, "preset", "memory_disk",
+                    "io_device_name", "MemDev", "computer_name", V41StandaloneComputer),
+                    "provision_io_device(memory_disk,MemDev)"), "provision_io_device(memory_disk,MemDev)");
+
+                V41RequireData(V41Call(client, "provision_io_device", Args(
+                    "project_name", V41GateProject, "preset", "opc_ua",
+                    "io_device_name", "OpcUaDev", "computer_name", V41StandaloneComputer,
+                    "board_name", "OpcUaBd", "port_name", "OpcUaPort",
+                    "unit_overrides", Args("ADDR", "opc.tcp://127.0.0.1:4840")),
+                    "provision_io_device(opc_ua,OpcUaDev)"), "provision_io_device(opc_ua,OpcUaDev)");
+
+                V41RequireData(V41Call(client, "provision_io_device", Args(
+                    "project_name", V41GateProject, "preset", "siemens_s7_tcp",
+                    "io_device_name", "S7TcpDev", "computer_name", V41StandaloneComputer,
+                    "board_name", "S7TcpBd", "port_name", "S7TcpPort",
+                    "unit_overrides", Args("ADDR", "127.0.0.1")),
+                    "provision_io_device(siemens_s7_tcp,S7TcpDev)"), "provision_io_device(siemens_s7_tcp,S7TcpDev)");
+
+                V41RequireData(V41Call(client, "provision_io_device", Args(
+                    "project_name", V41GateProject, "preset", "siemens_s7",
+                    "io_device_name", "S7NtDev", "computer_name", V41StandaloneComputer,
+                    "board_name", "S7NtBd", "port_name", "S7ntPort",
+                    "unit_overrides", Args("ADDR", "Conn1")),
+                    "provision_io_device(siemens_s7,S7NtDev)"), "provision_io_device(siemens_s7,S7NtDev)");
+
+                V41RequireData(V41Call(client, "provision_io_device", Args(
+                    "project_name", V41GateProject, "preset", "ab_controllogix",
+                    "io_device_name", "AbClxDev", "computer_name", V41StandaloneComputer,
+                    "board_name", "AbClxBd", "port_name", "AbClxPort"),
+                    "provision_io_device(ab_controllogix,AbClxDev)"), "provision_io_device(ab_controllogix,AbClxDev)");
+
+                V41RequireData(V41Call(client, "provision_io_device", Args(
+                    "project_name", V41GateProject, "preset", "ab_slc",
+                    "io_device_name", "AbSlcDev", "computer_name", V41StandaloneComputer,
+                    "board_name", "TcpBd", "port_name", "AbSlcPort"),
+                    "provision_io_device(ab_slc,AbSlcDev,TcpBd)"), "provision_io_device(ab_slc,AbSlcDev,TcpBd)");
+
+                JObject dnpEnv = V41Call(client, "provision_io_device", Args(
+                    "project_name", V41GateProject, "preset", "dnp3",
+                    "io_device_name", "DnpDev", "computer_name", V41StandaloneComputer,
+                    "board_name", "TcpBd", "port_name", "DnpPort",
+                    "unit_overrides", Args("ADDR", "1")),
+                    "provision_io_device(dnp3,DnpDev,shared TcpBd)");
+                V41RequireData(dnpEnv, "provision_io_device(dnp3,shared TcpBd)");
+                List<string> dnpWarnings = V41WarningsOf(dnpEnv);
+                dnpWarnings.AddRange(V41WarningsOf(V31Obj(dnpEnv, "data")));
+                _output.WriteLine(
+                    "V41 shared-TCPIP-board provision warnings: ["
+                    + string.Join(" ;; ", dnpWarnings.ToArray()) + "].");
+                Assert.False(dnpWarnings.Any(w => w.IndexOf("Address 0 already used", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Sharing one TCPIP board must not raise the multi-board Address-0 warning. Warnings: "
+                    + string.Join(" ;; ", dnpWarnings.ToArray()));
+
+                V41RequireData(V41Call(client, "provision_io_device", Args(
+                    "project_name", V41GateProject, "preset", "snmp",
+                    "io_device_name", "SnmpDev", "computer_name", V41StandaloneComputer,
+                    "board_name", "SnmpBd", "port_name", "SnmpPort",
+                    "unit_overrides", Args("ADDR", "127.0.0.1 public")),
+                    "provision_io_device(snmp,SnmpDev)"), "provision_io_device(snmp,SnmpDev)");
+
+                List<Dictionary<string, string>> boards = V41ReadRows(gateDir, "BOARDS.DBF");
+                List<Dictionary<string, string>> tcpBoards = boards
+                    .Where(b => string.Equals(V41Field(b, "TYPE"), "TCPIP", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(V41Field(b, "SERVER"), V41StandaloneComputer, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                Dictionary<string, string> singleTcpBoard = Assert.Single(tcpBoards);
+                Assert.Equal("TcpBd", V41Field(singleTcpBoard, "NAME"));
+                List<Dictionary<string, string>> gatePorts = V41ReadRows(gateDir, "ports.DBF");
+                Assert.Equal("TcpBd", V41Field(gatePorts.First(p => string.Equals(V41Field(p, "NAME"), "AbSlcPort", StringComparison.OrdinalIgnoreCase)), "BOARD"));
+                Assert.Equal("TcpBd", V41Field(gatePorts.First(p => string.Equals(V41Field(p, "NAME"), "DnpPort", StringComparison.OrdinalIgnoreCase)), "BOARD"));
+                _output.WriteLine(
+                    "V41 multi-protocol presets PROVED in BOARDS/PORTS.DBF: exactly ONE shared TCPIP board 'TcpBd' carries AbSlcPort + DnpPort.");
+
+                // ---------- Rockwell .L5X import into AbClxDev ----------
+                string l5x =
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    + "<RSLogix5000Content><Controller Name=\"PLC1\"><Tags>"
+                    + "<Tag Name=\"PumpCmd\" Datatype=\"BOOL\"><Description>V41 pump command</Description></Tag>"
+                    + "<Tag Name=\"MotorSpeed\" Datatype=\"DINT\"><Description>V41 motor speed</Description></Tag>"
+                    + "<Tag Name=\"TankLevel\" Datatype=\"REAL\" Dimensions=\"3\"><Description>V41 tank level array</Description></Tag>"
+                    + "</Tags></Controller></RSLogix5000Content>";
+                JObject l5xDry = V41RequireData(V41Call(client, "import_io_list", Args(
+                    "project_name", V41GateProject, "format", "auto",
+                    "xml_content", l5x, "default_unit", "AbClxDev", "dry_run", true),
+                    "import_io_list(l5x,dry_run)"), "import_io_list(l5x,dry_run)");
+                Assert.Equal("l5x", V31Str(l5xDry, "detected_format"));
+                JArray l5xPlanned = V31Arr(l5xDry, "planned_changes");
+                _output.WriteLine("V41 L5X dry-run planned: " + (l5xPlanned == null ? "(null)" : l5xPlanned.ToString(Formatting.None)));
+                Assert.True(l5xPlanned != null && l5xPlanned.Any(p =>
+                        string.Equals(V31Str(p as JObject, "name"), "TankLevel_2", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(V31Str(p as JObject, "addr"), "TankLevel[2]", StringComparison.OrdinalIgnoreCase)),
+                    "L5X dry-run must plan TankLevel_2 at TankLevel[2]. Planned: "
+                    + (l5xPlanned == null ? "(null)" : l5xPlanned.ToString(Formatting.None)));
+                JObject l5xLive = V41RequireData(V41Call(client, "import_io_list", Args(
+                    "project_name", V41GateProject, "format", "auto",
+                    "xml_content", l5x, "default_unit", "AbClxDev"),
+                    "import_io_list(l5x,live)"), "import_io_list(l5x,live)");
+                _output.WriteLine(
+                    "V41 L5X live: detected_format=" + V31Str(l5xLive, "detected_format")
+                    + " rows_parsed=" + V31Int(l5xLive, "rows_parsed")
+                    + " tags_created=" + V31Int(l5xLive, "tags_created_count") + ".");
+                Assert.Equal(5, V31Int(l5xLive, "tags_created_count"));
+
+                // ---------- Siemens TIA CSV into S7NtDev (DB10,2 form) ----------
+                string tiaNtCsv =
+                    "Name,Data Type,Logical Address,Comment\n"
+                    + "S7NtWord,Int,%DB10.DBW2,V41 S7NT word DB10 byte 2\n"
+                    + "S7NtReal,Real,%DB10.DBD4,V41 S7NT real DB10 byte 4\n";
+                JObject tiaNtDry = V41RequireData(V41Call(client, "import_io_list", Args(
+                    "project_name", V41GateProject, "format", "tia_csv",
+                    "csv_content", tiaNtCsv, "default_unit", "S7NtDev", "dry_run", true),
+                    "import_io_list(tia_csv->S7NtDev,dry_run)"), "import_io_list(tia_csv->S7NtDev,dry_run)");
+                JArray ntPlanned = V31Arr(tiaNtDry, "planned_changes");
+                Assert.True(ntPlanned != null && ntPlanned.Any(p =>
+                        string.Equals(V31Str(p as JObject, "name"), "S7NtWord", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(V31Str(p as JObject, "addr"), "DB10,2", StringComparison.OrdinalIgnoreCase)),
+                    "TIA CSV into S7NT must emit Probe-1-locked DB10,2. Planned: "
+                    + (ntPlanned == null ? "(null)" : ntPlanned.ToString(Formatting.None)));
+                Assert.True(ntPlanned.Any(p =>
+                        string.Equals(V31Str(p as JObject, "name"), "S7NtReal", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(V31Str(p as JObject, "addr"), "DB10,4", StringComparison.OrdinalIgnoreCase)),
+                    "TIA CSV into S7NT must emit DB10,4. Planned: " + ntPlanned.ToString(Formatting.None));
+                JObject tiaNtLive = V41RequireData(V41Call(client, "import_io_list", Args(
+                    "project_name", V41GateProject, "format", "tia_csv",
+                    "csv_content", tiaNtCsv, "default_unit", "S7NtDev"),
+                    "import_io_list(tia_csv->S7NtDev,live)"), "import_io_list(tia_csv->S7NtDev,live)");
+                Assert.Equal(2, V31Int(tiaNtLive, "tags_created_count"));
+
+                // ---------- Siemens TIA CSV into S7TcpDev (DB10,REAL4 form) ----------
+                string tiaTcpCsv =
+                    "Name,Data Type,Logical Address,Comment\n"
+                    + "S7TcpReal,Real,%DB10.DBD4,V41 S7TCP real DB10 byte 4\n"
+                    + "S7TcpBool,Bool,%DB10.DBX0.0,V41 S7TCP bool DB10 bit 0.0\n";
+                JObject tiaTcpDry = V41RequireData(V41Call(client, "import_io_list", Args(
+                    "project_name", V41GateProject, "format", "tia_csv",
+                    "csv_content", tiaTcpCsv, "default_unit", "S7TcpDev", "dry_run", true),
+                    "import_io_list(tia_csv->S7TcpDev,dry_run)"), "import_io_list(tia_csv->S7TcpDev,dry_run)");
+                JArray tcpPlanned = V31Arr(tiaTcpDry, "planned_changes");
+                Assert.True(tcpPlanned != null && tcpPlanned.Any(p =>
+                        string.Equals(V31Str(p as JObject, "name"), "S7TcpReal", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(V31Str(p as JObject, "addr"), "DB10,REAL4", StringComparison.OrdinalIgnoreCase)),
+                    "TIA CSV into S7TCP must emit DB10,REAL4. Planned: "
+                    + (tcpPlanned == null ? "(null)" : tcpPlanned.ToString(Formatting.None)));
+                JObject tiaTcpLive = V41RequireData(V41Call(client, "import_io_list", Args(
+                    "project_name", V41GateProject, "format", "tia_csv",
+                    "csv_content", tiaTcpCsv, "default_unit", "S7TcpDev"),
+                    "import_io_list(tia_csv->S7TcpDev,live)"), "import_io_list(tia_csv->S7TcpDev,live)");
+                Assert.Equal(2, V31Int(tiaTcpLive, "tags_created_count"));
+                _output.WriteLine("V41 vendor imports PROVED: L5X->AbClxDev, TIA CSV->S7NtDev (DB10,2), TIA CSV->S7TcpDev (DB10,REAL4).");
+
+                // ---------- Canonical rows for the remaining protocols ----------
+                var canonicalRows = new List<object>
+                {
+                    Args("name", "OpcUaLiveTag", "type", "REAL", "unit", "OpcUaDev",
+                        "addr", "ns=2;s=OpcUaLiveTag", "cluster", V41Cluster,
+                        "comment", "V41 OPC UA live tag"),
+                    // Memory (DISK) addressing is type-prefixed (V3 live
+                    // lane evidence): REAL=Rnnn — "MemLive" fails E2014.
+                    Args("name", V41MemTag, "type", "REAL", "unit", "MemDev",
+                        "addr", "R1", "cluster", V41Cluster,
+                        "comment", "V41 memory tag for CtAPI readback"),
+                    Args("name", "AbSlcLiveTag", "type", "INT", "unit", "AbSlcDev",
+                        "addr", "N7:0", "cluster", V41Cluster,
+                        "comment", "V41 SLC file tag"),
+                    Args("name", "DnpLiveTag", "type", "DIGITAL", "unit", "DnpDev",
+                        "addr", "BI1.Val", "cluster", V41Cluster,
+                        "comment", "V41 DNP3 binary input"),
+                    Args("name", "SnmpLiveTag", "type", "LONG", "unit", "SnmpDev",
+                        "addr", "N100.1", "cluster", V41Cluster,
+                        "comment", "V41 SNMP table tag")
+                };
+                JObject canonicalData = V41RequireData(V41Call(client, "import_io_list", Args(
+                    "project_name", V41GateProject, "rows", canonicalRows),
+                    "import_io_list(canonical,remaining protocols)"), "import_io_list(canonical,remaining protocols)");
+                _output.WriteLine(
+                    "V41 canonical import: rows_parsed=" + V31Int(canonicalData, "rows_parsed")
+                    + " tags_created=" + V31Int(canonicalData, "tags_created_count")
+                    + " warnings=[" + string.Join(" ;; ", V41WarningsOf(canonicalData).ToArray()) + "].");
+                Assert.Equal(5, V31Int(canonicalData, "tags_created_count"));
+
+                // ---------- audit clean -> deliberate bad S7NT -> clean ----------
+                JObject audit1 = V41RequireData(V41Call(client, "audit_project", Args(
+                    "project_name", V41GateProject), "audit_project(clean)"), "audit_project(clean)");
+                JObject summary1 = V31Obj(audit1, "summary");
+                _output.WriteLine(
+                    "V41 audit clean: summary=" + (summary1 == null ? "(null)" : summary1.ToString(Formatting.None))
+                    + " counts_by_rule=" + (V31Obj(audit1, "counts_by_rule") == null ? "(null)" : V31Obj(audit1, "counts_by_rule").ToString(Formatting.None)) + ".");
+                Assert.True(summary1 != null && V31Int(summary1, "errors") == 0,
+                    "audit_project must report 0 errors on the multi-protocol project. Summary: "
+                    + (summary1 == null ? "(null)" : summary1.ToString(Formatting.None))
+                    + " Findings: " + V31Arr(audit1, "findings").ToString(Formatting.None));
+
+                JObject badEnv = V41Call(client, "bulk_upsert_variable_tags", Args(
+                    "project_name", V41GateProject,
+                    "tags", new List<object>
+                    {
+                        Args("name", V41BadS7Tag, "type", "INT", "io_device", "S7NtDev",
+                            "address", "DB1,INT2", "cluster", V41Cluster,
+                            "comment", "V41 deliberate bad S7NT address (E2014 lane)")
+                    }), "bulk_upsert_variable_tags(bad S7NT DB1,INT2)");
+                Assert.True(V31IsOk(badEnv),
+                    "Bad S7NT address must be a non-blocking warning, not a write failure. Verbatim: " + V31ErrText(badEnv));
+                List<string> badWarnings = V41WarningsOf(badEnv);
+                badWarnings.AddRange(V41WarningsOf(V31Obj(badEnv, "data")));
+                _output.WriteLine("V41 bad-S7NT upsert warnings: [" + string.Join(" ;; ", badWarnings.ToArray()) + "].");
+                Assert.True(badWarnings.Any(w => w.IndexOf("protocol_address_warning", StringComparison.OrdinalIgnoreCase) >= 0
+                        && w.IndexOf(V41BadS7Tag, StringComparison.OrdinalIgnoreCase) >= 0),
+                    "bulk_upsert must surface protocol_address_warning for the bad S7NT tag. Warnings: "
+                    + string.Join(" ;; ", badWarnings.ToArray()));
+
+                JObject auditBad = V41RequireData(V41Call(client, "audit_project", Args(
+                    "project_name", V41GateProject), "audit_project(bad S7NT induced)"), "audit_project(bad S7NT induced)");
+                JArray badFindings = V31Arr(auditBad, "findings");
+                JObject badFinding = null;
+                if (badFindings != null)
+                {
+                    foreach (JToken token in badFindings)
+                    {
+                        var f = token as JObject;
+                        if (f != null
+                            && string.Equals(V31Str(f, "rule_id"), "protocol_address_warning", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(V31Str(f, "symbol"), V41BadS7Tag, StringComparison.OrdinalIgnoreCase))
+                        {
+                            badFinding = f;
+                            break;
+                        }
+                    }
+                }
+
+                Assert.True(badFinding != null,
+                    "audit_project must flag protocol_address_warning for " + V41BadS7Tag + ". Findings: "
+                    + (badFindings == null ? "(null)" : badFindings.ToString(Formatting.None)));
+                Assert.Equal("warning", V31Str(badFinding, "severity"));
+                _output.WriteLine("V41 bad-S7NT audit finding PROVED: " + badFinding.ToString(Formatting.None) + ".");
+                Assert.Equal(0, V31Int(V31Obj(auditBad, "summary"), "errors"));
+
+                V41RequireData(V41Call(client, "delete_variable_tags", Args(
+                    "project_name", V41GateProject,
+                    "names", new List<object> { V41BadS7Tag }),
+                    "delete_variable_tags(bad S7NT)"), "delete_variable_tags(bad S7NT)");
+                JObject audit2 = V41RequireData(V41Call(client, "audit_project", Args(
+                    "project_name", V41GateProject), "audit_project(clean after bad-tag fix)"),
+                    "audit_project(clean after bad-tag fix)");
+                JObject summary2 = V31Obj(audit2, "summary");
+                Assert.True(summary2 != null && V31Int(summary2, "errors") == 0,
+                    "Final audit must be clean (0 errors). Summary: "
+                    + (summary2 == null ? "(null)" : summary2.ToString(Formatting.None)));
+                JArray findings2 = V31Arr(audit2, "findings");
+                Assert.False(findings2 != null && findings2.Any(f =>
+                        string.Equals(V31Str(f as JObject, "rule_id"), "protocol_address_warning", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(V31Str(f as JObject, "symbol"), V41BadS7Tag, StringComparison.OrdinalIgnoreCase)),
+                    "protocol_address_warning for the deleted bad tag must be gone. Findings: "
+                    + (findings2 == null ? "(null)" : findings2.ToString(Formatting.None)));
+                _output.WriteLine("V41 audit clean after bad-tag removal: summary=" + summary2.ToString(Formatting.None) + ".");
+
+                // ---------- .ctz export -> clone import (zero .RDB) ----------
+                string archiveDir = Path.Combine(_fixture.RootPath, "archives");
+                Directory.CreateDirectory(archiveDir);
+                string archivePath = Path.Combine(archiveDir, V41GateProject + ".ctz");
+                JObject exportData = V41RequireData(V41Call(client, "export_project_archive", Args(
+                    "project_name", V41GateProject, "output_path", archivePath),
+                    "export_project_archive"), "export_project_archive");
+                string exportHash = V31Str(exportData, "sha256");
+                _output.WriteLine(
+                    "V41 export: file_count=" + V31Int(exportData, "file_count")
+                    + " excluded_count=" + V31Int(exportData, "excluded_count")
+                    + " size_bytes=" + V31Int(exportData, "size_bytes") + " sha256='" + exportHash + "'.");
+                Assert.True(File.Exists(archivePath), "Exported .ctz must exist at " + archivePath + ".");
+                Assert.Equal(exportHash, FileSha256(archivePath), ignoreCase: true);
+                Assert.True(V31Int(exportData, "file_count") > 0, "Export file_count must be > 0.");
+
+                string cloneDir = Path.Combine(_fixture.UserRootPath, V41CloneProject);
+                JObject importArchiveData = V41RequireData(V41Call(client, "import_project_archive", Args(
+                    "archive_path", archivePath, "project_name", V41CloneProject),
+                    "import_project_archive(clone)"), "import_project_archive(clone)");
+                _output.WriteLine(
+                    "V41 import clone: project_directory='" + V31Str(importArchiveData, "project_directory")
+                    + "' file_count=" + V31Int(importArchiveData, "file_count")
+                    + " stale_indexes_removed=" + V31Int(importArchiveData, "stale_indexes_removed") + ".");
+                Assert.True(Directory.Exists(cloneDir), "Imported clone directory must exist: " + cloneDir + ".");
+                int cloneRdbBefore = Directory.GetFiles(cloneDir, "*.RDB").Length;
+                int cloneNdxBefore = Directory.GetFiles(cloneDir, "*.NDX").Length;
+                _output.WriteLine("V41 clone before compile: rdb_count=" + cloneRdbBefore + " ndx_count=" + cloneNdxBefore + " (both must be 0).");
+                Assert.Equal(0, cloneRdbBefore);
+                Assert.Equal(0, cloneNdxBefore);
+                // Issue #83 production hardening (live evidence): import
+                // restamps PROJECT.CIT to the clone name, so Studio does
+                // not refuse the clone as a duplicate-named project.
+                Assert.Equal(V41CloneProject, ProjectCitReader.TryReadInternalName(cloneDir));
+                _output.WriteLine("V41 clone PROJECT.CIT internal name restamped to '" + V41CloneProject + "' on import.");
+
+                // Same V3-lane registry hygiene as V40 (temp copy only),
+                // keeping the gate + clone + redundant rows registered
+                // so the select_builder_project lanes below see them.
+                V41FilterTempRegistry(new[]
+                {
+                    "System", "Include", "SA_Include", "SA_Library", "SA_Controls",
+                    V41GateProject, V41CloneProject, V41RedundantProject
+                });
+
+                // Fresh .ctz clones carry zero .NDX (stale indexes are
+                // stripped on import); Graphics Builder cannot open
+                // forms ("Get Fields Info / Cannot open file" loop,
+                // live run 3 evidence) until pack rebuilds them
+                // (ADR-0011). Pack offline now (no session yet); the
+                // tasked pack_first+force_full compile below re-packs
+                // idempotently before compiling.
+                JObject clonePack = V41RequireData(V41Call(client, "pack_project", Args(
+                    "project_name", V41CloneProject), "pack_project(clone,pre-session)"),
+                    "pack_project(clone,pre-session)");
+                int cloneNdxAfterPack = Directory.GetFiles(cloneDir, "*.NDX").Length;
+                _output.WriteLine(
+                    "V41 clone pre-session pack: removed_records=" + V31Int(clonePack, "removed_records")
+                    + " removed_indexes=" + V31Int(clonePack, "removed_indexes")
+                    + " ndx_count_after=" + cloneNdxAfterPack + ".");
+                Assert.True(cloneNdxAfterPack > 0,
+                    "pack_project must rebuild missing .NDX indexes on the fresh clone before Builder opens it.");
+
+                // ---------- select_builder_project lanes ----------
+                JObject unregEnv = V41Call(client, "select_builder_project", Args(
+                    "project_name", "NoSuchProjectXYZ"), "select_builder_project(unregistered)");
+                Assert.False(V31IsOk(unregEnv), "Unregistered project select must fail.");
+                Assert.Equal("not_found", V41ErrCode(unregEnv));
+                _output.WriteLine("V41 select unregistered PROVED: code=not_found verbatim=" + V31ErrText(unregEnv) + ".");
+
+                // Launch the clone session: temp ini LASTDATABASE is the
+                // clone and import restamped its PROJECT.CIT internal
+                // name to the clone name (see above), so the default
+                // poll verifies ProjectSelected == V41LiveClone.
+                _fixture.RelaunchStudioFirstSession();
+                Assert.True(_fixture.LaunchPairedBuilderAndPoll(),
+                    "Paired Builder launch did not verify ProjectSelected == '" + V41CloneProject + "'. Paired: "
+                    + _fixture.PairedDiagnostic);
+
+                JObject selectCloneEnv = V41Call(client, "select_builder_project", Args(
+                    "project_name", V41CloneProject), "select_builder_project(clone)");
+                JObject selectCloneData = V41RequireData(selectCloneEnv, "select_builder_project(clone)");
+                _output.WriteLine(
+                    "V41 select clone: selected_project='" + V31Str(selectCloneData, "selected_project")
+                    + "' previous_project='" + V31Str(selectCloneData, "previous_project")
+                    + "' switched=" + V31Bool(selectCloneData, "switched")
+                    + " readback='" + V31Str(selectCloneData, "project_selected_readback") + "'.");
+                Assert.Equal(V41CloneProject, V31Str(selectCloneData, "selected_project"));
+                Assert.False(V31Bool(selectCloneData, "switched"),
+                    "Clone is already selected (internal-name match); switched must be false. Data: "
+                    + selectCloneData.ToString(Formatting.None));
+
+                JObject selectGateEnv = V41Call(client, "select_builder_project", Args(
+                    "project_name", V41GateProject), "select_builder_project(gate,switch attempt)");
+                if (V31IsOk(selectGateEnv))
+                {
+                    JObject gateData = V31Obj(selectGateEnv, "data");
+                    string readback = V31Str(gateData, "project_selected_readback");
+                    _output.WriteLine(
+                        "V41 select gate branch=ok: readback='" + readback + "' switched="
+                        + V31Bool(gateData, "switched") + ".");
+                    Assert.True(string.Equals(readback, V41GateProject, StringComparison.OrdinalIgnoreCase),
+                        "Verified switch must read back " + V41GateProject + ". Data: " + gateData.ToString(Formatting.None));
+                }
+                else
+                {
+                    JObject details = V41ErrDetails(selectGateEnv);
+                    _output.WriteLine(
+                        "V41 select gate branch=mismatch: code=" + V41ErrCode(selectGateEnv)
+                        + " details=" + (details == null ? "(null)" : details.ToString(Formatting.None)) + ".");
+                    Assert.Equal("builder_project_mismatch", V41ErrCode(selectGateEnv));
+                    Assert.True(details != null && details["actual_project_before"] != null && details["actual_project_after"] != null,
+                        "Mismatch details must carry actual_project_before/after. Verbatim: " + V31ErrText(selectGateEnv));
+                }
+
+                // Restore the session to the clone for the page/compile
+                // lanes: if the gate select above verified a real switch
+                // (live run 4: switched=True — ProjectSelect moved, the
+                // honest ok branch), switch back; if it mismatched, this
+                // is an idempotent already-selected readback.
+                JObject reselectData = V41RequireData(V41Call(client, "select_builder_project", Args(
+                    "project_name", V41CloneProject), "select_builder_project(clone,restore)"),
+                    "select_builder_project(clone,restore)");
+                _output.WriteLine(
+                    "V41 select clone restore: selected_project='" + V31Str(reselectData, "selected_project")
+                    + "' switched=" + V31Bool(reselectData, "switched")
+                    + " readback='" + V31Str(reselectData, "project_selected_readback") + "'.");
+                Assert.Equal(V41CloneProject, V31Str(reselectData, "selected_project"));
+
+                // Page/compile lanes stay in the Studio-first session
+                // above: Builder-dispatched CtCmp32 only really compiles
+                // in this shape (standalone-shape dispatch is hollow —
+                // live runs 6-8), and compile_project's guard now allows
+                // pack_first/force_full here via companion-aware +
+                // verified-selected Builder probes (Issue #83 fix).
+
+                // Minimal startup page on the clone (resident session).
+                JObject templateData = V41RequireData(V41Call(client, "search_graphics_library", Args(
+                    "project_name", V41CloneProject, "kind", "template", "limit", 50),
+                    "search(kind=template,clone)"), "search(kind=template,clone)");
+                JArray templateEntries = V31Arr(templateData, "entries");
+                Assert.True(templateEntries != null && templateEntries.Count > 0, "Template search must return real Templates.");
+                JObject chosenTemplate = null;
+                foreach (JToken token in templateEntries)
+                {
+                    var e = token as JObject;
+                    if (e != null
+                        && string.Equals(V31Str(e, "name"), "blank@-HD1080", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(V31Str(e, "library"), "situational_awareness", StringComparison.OrdinalIgnoreCase))
+                    {
+                        chosenTemplate = e;
+                        break;
+                    }
+                }
+
+                if (chosenTemplate == null)
+                {
+                    foreach (JToken token in templateEntries)
+                    {
+                        var e = token as JObject;
+                        if (e != null && (V31Str(e, "name") ?? string.Empty).StartsWith("blank@", StringComparison.OrdinalIgnoreCase))
+                        {
+                            chosenTemplate = e;
+                            break;
+                        }
+                    }
+                }
+
+                if (chosenTemplate == null) chosenTemplate = templateEntries[0] as JObject;
+                string templateRef = V31Str(chosenTemplate, "library") + "." + V31Str(chosenTemplate, "name");
+                _output.WriteLine("V41 chosen clone template: '" + templateRef + "'.");
+                JObject createPageEnv = V41Call(client, "create_graphics_page", Args(
+                    "project_name", V41CloneProject, "page_name", V41Page, "template_name", templateRef),
+                    "create_graphics_page(Main,clone template)");
+                if (!V31IsOk(createPageEnv))
+                {
+                    _output.WriteLine("V41 templated page create failed verbatim: " + V31ErrText(createPageEnv)
+                        + "; falling back to blank page creation.");
+                    createPageEnv = V41Call(client, "create_graphics_page", Args(
+                        "project_name", V41CloneProject, "page_name", V41Page),
+                        "create_graphics_page(Main,clone blank fallback)");
+                }
+
+                V41RequireData(createPageEnv, "create_graphics_page(Main,clone)");
+                _output.WriteLine("V41 create_graphics_page(Main) on clone OK.");
+
+                // Production round-trip proof (Issue #83 fix): errlog.dbf
+                // must travel in the .ctz — without it CtCmp32 exits
+                // hollow (live runs 6-9: no .RDB, no summary advance).
+                string cloneErrlog = Path.Combine(cloneDir, "errlog.DBF");
+                _output.WriteLine("V41 clone errlog present after import: " + File.Exists(cloneErrlog) + ".");
+                Assert.True(File.Exists(cloneErrlog),
+                    "Imported clone must carry errlog.DBF from the archive (production export includes it, Issue #83).");
+
+                // ---------- force-full compile of the clone (session resident) ----------
+                // Two phases (Issue #83 live evidence): phase 1 compiles
+                // the clone exactly as imported (all 8 devices incl.
+                // Primary S7NT — the tasked proof). Phase 2 removes the
+                // external-protocol devices and recompiles MemDev-only
+                // for Runtime: this machine has no SIMATIC NET/SoftNet
+                // configuration and no physical PLC/OPC UA/SNMP endpoints,
+                // so each such driver modal-blocks IO Server startup at
+                // Runtime ("Driver 'S7NT' not initialized", DNPR
+                // ScadaAddress, "SNMPII: Error 0x12"...) and ctOpen never
+                // connects; a Standby-only S7NT is compile-invalid
+                // (E2102/E2100, live run 11). Removal happens only AFTER
+                // the phase-1 compile proof, inside the temp clone only.
+                for (int compilePhase = 1; compilePhase <= 2; compilePhase++)
+                {
+                // Retry lane (live run 6 evidence): the first dispatch in
+                // the standalone shape can return a hollow Passed report
+                // with zero emitted .RDB (warm-up COM session). Retry on
+                // success=false/rdb_count=0 as well as stale RCW, logging
+                // raw_text + both project dirs + errlog per attempt.
+                JObject compileEnv = null;
+                JObject compileData = null;
+                for (int compileAttempt = 1; compileAttempt <= 3; compileAttempt++)
+                {
+                    var compileWatch = Stopwatch.StartNew();
+                    compileEnv = V41Call(client, "compile_project", Args(
+                        "project_name", V41CloneProject, "pack_first", true, "force_full", true),
+                        "compile_project(clone,pack_first+force_full) attempt " + compileAttempt);
+                    compileWatch.Stop();
+                    if (!V31IsOk(compileEnv))
+                    {
+                        // Retry stale-RCW (800706BA) and the post-relaunch
+                        // studio_lockout first-attempt (bridge bind cache
+                        // still points at the previous session's Builder;
+                        // its bind-only verify resets and the next attempt
+                        // binds the relaunched session and passes).
+                        string errText = V31ErrText(compileEnv);
+                        if ((errText.IndexOf("800706BA", StringComparison.OrdinalIgnoreCase) >= 0
+                                || errText.IndexOf("studio_lockout", StringComparison.OrdinalIgnoreCase) >= 0)
+                            && compileAttempt < 3)
+                        {
+                            Thread.Sleep(3000);
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    compileData = V31Obj(compileEnv, "data");
+                    string rawHead = V31Str(compileData, "raw_text") ?? string.Empty;
+                    string errlogInfo = "(errlog unreadable)";
+                    try
+                    {
+                        errlogInfo = "clone errlog rows=" + V41ReadRows(cloneDir, "errlog.DBF").Count;
+                    }
+                    catch (Exception ex)
+                    {
+                        errlogInfo = "clone errlog unreadable (" + ex.GetType().Name + ": " + ex.Message + ")";
+                    }
+
+                    _output.WriteLine(
+                        "V41 compile attempt " + compileAttempt + ": elapsedMs=" + compileWatch.ElapsedMilliseconds
+                        + " success=" + V31Bool(compileData, "success")
+                        + " rdb_count=" + V31Int(compileData, "rdb_count")
+                        + " cloneRdbOnDisk=" + Directory.GetFiles(cloneDir, "*.RDB").Length
+                        + " gateRdbOnDisk=" + Directory.GetFiles(gateDir, "*.RDB").Length
+                        + " cloneSummary=" + File.Exists(Path.Combine(cloneDir, "compilersummary.xml"))
+                        + " " + errlogInfo
+                        + " raw_head='" + Head(rawHead, 800) + "'.");
+                    if (V31Bool(compileData, "success") && V31Int(compileData, "rdb_count") > 0) break;
+                    if (compileAttempt < 3) Thread.Sleep(3000);
+                }
+
+                compileData = V41RequireData(compileEnv, "compile_project(clone,pack_first+force_full)");
+                JArray diagnostics = V31Arr(compileData, "diagnostics");
+                string diagText = diagnostics == null ? "(none)" : diagnostics.ToString(Formatting.None);
+                _output.WriteLine(
+                    "V41 compile: success=" + V31Bool(compileData, "success")
+                    + " force_full=" + V31Bool(compileData, "force_full")
+                    + " force_full_applied=" + V31Bool(compileData, "force_full_applied")
+                    + " rdb_count=" + V31Int(compileData, "rdb_count")
+                    + " deleted_rdb_count=" + V31Int(compileData, "deleted_rdb_count")
+                    + " diagnostics=" + (diagnostics == null ? 0 : diagnostics.Count)
+                    + " verbatim=" + (diagText.Length > 1200 ? diagText.Substring(0, 1200) + "...(truncated)" : diagText) + ".");
+                Assert.True(V31Bool(compileData, "success"),
+                    "compile_project(pack_first+force_full) must succeed on the clone. Diagnostics: " + diagText);
+                Assert.True(V31Bool(compileData, "force_full"), "Compile response must carry force_full=true.");
+                Assert.True(V31Int(compileData, "rdb_count") > 0,
+                    "Force-full compile must regenerate .RDB binaries (rdb_count>0 from a zero-.RDB clone). Data: "
+                    + compileData.ToString(Formatting.None));
+                if (diagnostics != null)
+                {
+                    foreach (JToken token in diagnostics)
+                    {
+                        var d = token as JObject;
+                        string severity = d == null ? null : V31Str(d, "severity");
+                        Assert.False(
+                            string.Equals(severity, "ERROR", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(severity, "FATAL", StringComparison.OrdinalIgnoreCase),
+                            "Compile diagnostic must not be ERROR/FATAL: "
+                            + (d == null ? token.ToString(Formatting.None) : d.ToString(Formatting.None)));
+                    }
+                }
+
+                int cloneRdbAfter = Directory.GetFiles(cloneDir, "*.RDB").Length;
+                _output.WriteLine("V41 clone .RDB on disk after compile phase " + compilePhase + ": " + cloneRdbAfter + ".");
+                Assert.True(cloneRdbAfter > 0, "Clone directory must hold regenerated .RDB files after compile.");
+
+                if (compilePhase == 1)
+                {
+                    // Remove every external-protocol device (tags + units)
+                    // from the clone for the Runtime lane (Issue #83 live
+                    // evidence, runs 10-13): with no physical PLC/SoftNet/
+                    // OPC UA/SNMP endpoints on this machine each such
+                    // driver modal-blocks IO Server startup in turn
+                    // (S7NT not initialized, DNPR ScadaAddress missing,
+                    // SNMPII error opening SnmpPort...), so ctOpen never
+                    // connects. Phase-1 compile above already proved all
+                    // families CtCmp32-clean; phase-2 recompiles the
+                    // MemDev-only clone for Runtime. Boards/Ports rows
+                    // stay orphaned (units drive driver init).
+                    _fixture.CloseLaunchedSessionForPack();
+                    V41RequireData(V41Call(client, "delete_variable_tags", Args(
+                        "project_name", V41CloneProject,
+                        "names", new List<object>
+                        {
+                            "S7NtWord", "S7NtReal", "OpcUaLiveTag", "S7TcpReal", "S7TcpBool",
+                            "PumpCmd", "MotorSpeed", "TankLevel_0", "TankLevel_1", "TankLevel_2",
+                            "AbSlcLiveTag", "DnpLiveTag", "SnmpLiveTag"
+                        }),
+                        "delete_variable_tags(external tags,pre-runtime)"), "delete_variable_tags(external tags,pre-runtime)");
+                    foreach (string unit in new[] { "S7NtDev", "OpcUaDev", "S7TcpDev", "AbClxDev", "AbSlcDev", "DnpDev", "SnmpDev" })
+                    {
+                        V41RequireData(V41Call(client, "delete_record", Args(
+                            "project_name", V41CloneProject,
+                            "table", "io_device",
+                            "key", Args("SERVER", V41StandaloneComputer, "NAME", unit),
+                            "force", true),
+                            "delete_record(" + unit + ",pre-runtime)"), "delete_record(" + unit + ",pre-runtime)");
+                    }
+
+                    _output.WriteLine(
+                        "V41 external-protocol devices removed from clone for Runtime lane (no physical endpoints on this machine; "
+                        + "phase-1 compile already proved every family clean). Relaunching session for phase-2 compile.");
+                    _fixture.RelaunchStudioFirstSession();
+                    Assert.True(_fixture.LaunchPairedBuilderAndPoll(),
+                        "Paired Builder relaunch for phase-2 compile did not verify. Paired: " + _fixture.PairedDiagnostic);
+                }
+                }
+
+                // Session-independent lanes from here: startup params,
+                // Computer Setup, and Runtime (all Studio/Builder-closed).
+                _fixture.CloseLaunchedSessionForPack();
+                V41RequireData(V41Call(client, "bulk_upsert_parameters", Args(
+                    "project_name", V41CloneProject,
+                    "parameters", new List<object>
+                    {
+                        Args("section", "Page", "name", "Startup", "value", V41Page, "comment", "V41 gate startup page"),
+                        Args("section", "MultiMonitors", "name", "StartupPageScreen1", "value", V41Page, "comment", "V41 gate SA screen startup page")
+                    }), "bulk_upsert_parameters(Startup,clone)"), "bulk_upsert_parameters(Startup,clone)");
+
+                string iniPath = _fixture.TempIniPathValue;
+                Assert.True(!string.IsNullOrEmpty(iniPath) && File.Exists(iniPath),
+                    "Temp sibling Config\\citect.ini must exist. Got: '" + iniPath + "'.");
+                JObject cfgDry = V41RequireData(V41Call(client, "configure_computer_setup", Args(
+                    "project_name", V41CloneProject, "dry_run", true),
+                    "configure_computer_setup(clone,dry_run)"), "configure_computer_setup(clone,dry_run)");
+                Assert.Equal(V41Page, V31Str(cfgDry, "startup_page_from_param"));
+                JObject cfgLive = V41RequireData(V41Call(client, "configure_computer_setup", Args(
+                    "project_name", V41CloneProject, "dry_run", false),
+                    "configure_computer_setup(clone,live)"), "configure_computer_setup(clone,live)");
+                Assert.False(string.IsNullOrWhiteSpace(V31Str(cfgLive, "operation_id")));
+                _output.WriteLine(
+                    "V41 configure clone PROVED: startup_page_from_param='Main' operation_id='"
+                    + V31Str(cfgLive, "operation_id") + "'.");
+                Assert.Equal(masterHashBefore, FileSha256(realMasterPath));
+                Assert.Equal(iniHashBefore, FileSha256(realIniPath));
+                _output.WriteLine("V41 real-file hygiene mid-gate: MASTER.DBF + citect.ini byte-identical so far.");
+
+                // DNPR station address in the TEMP ini (live evidence):
+                // without [DNPR]ScadaAddress=<unit ADDR> the DNPR driver
+                // modal-blocks IO Server startup ("No Citect.ini
+                // [DNPR]ScadaAddress=x entry found"). The DnpDev unit
+                // ADDR is "1" (provisioned above); seed the matching
+                // entry into the temp ini copy only.
+                V41EnsureDnprStationAddress(iniPath, "1");
+
+                // ---------- Keyless Runtime via accept_demo_mode (zero watchdogs) ----------
+                List<int> runtimeBefore = _fixture.SnapshotRuntimePids();
+                _output.WriteLine("V41 runtime pids before: [" + string.Join(", ", runtimeBefore.Select(p => p.ToString()).ToArray()) + "].");
+                try
+                {
+                    JObject startEnv = V41Call(client, "runtime_start", Args(
+                        "project_name", V41CloneProject, "accept_demo_mode", true),
+                        "runtime_start(clone,accept_demo_mode:true)");
+                    if (!V31IsOk(startEnv))
+                    {
+                        string full = startEnv.ToString(Formatting.None);
+                        _output.WriteLine("V41 runtime_start failure envelope (full): "
+                            + (full.Length > 4000 ? full.Substring(0, 4000) + "...(truncated)" : full) + ".");
+                    }
+
+                    JObject startData = V41RequireData(startEnv, "runtime_start(clone,accept_demo_mode:true)");
+                    _output.WriteLine(
+                        "V41 runtime_start: started=" + V31Bool(startData, "started")
+                        + " demo_mode_accepted=" + V31Bool(startData, "demo_mode_accepted")
+                        + " data=" + startData.ToString(Formatting.None) + ".");
+                    Assert.True(V31Bool(startData, "started"),
+                        "runtime_start(accept_demo_mode:true) must report started=true. Data: " + startData.ToString(Formatting.None));
+                    Assert.True(V31Bool(startData, "demo_mode_accepted"),
+                        "Keyless machine must report demo_mode_accepted=true (production owned-PID handler clicked OK; "
+                        + "this gate installs NO external modal watchdog). Data: " + startData.ToString(Formatting.None));
+
+                    bool serving = false;
+                    string lastValue = "(none yet)";
+                    DateTime deadlineServe = DateTime.UtcNow.AddSeconds(180);
+                    while (DateTime.UtcNow < deadlineServe && !serving)
+                    {
+                        Dictionary<string, string> values = V41TryReadMemTag(client);
+                        if (values != null && values.ContainsKey(V41MemTag))
+                        {
+                            serving = true;
+                            lastValue = values[V41MemTag] ?? "(null value)";
+                        }
+
+                        if (!serving) Thread.Sleep(2000);
+                    }
+
+                    Assert.True(serving,
+                        "Runtime never served MemLive via CtAPI within 180s. Last value: " + lastValue
+                        + ". Server stderr tail: " + client.StderrTail());
+                    _output.WriteLine("V41 CtAPI readback PROVED: " + V41MemTag + "='" + lastValue + "' over live Runtime (no watchdog clicks).");
+                }
+                finally
+                {
+                    try
+                    {
+                        List<int> ownedAtStop = _fixture.SnapshotRuntimePids();
+                        if (ownedAtStop.Count > 0)
+                        {
+                            _output.WriteLine("V41 runtime windows at stop: " + _fixture.DescribeRuntimeWindows(ownedAtStop) + ".");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _output.WriteLine("V41 runtime window describe failed: " + ex.GetType().Name + ": " + ex.Message);
+                    }
+
+                    try
+                    {
+                        JObject stopEnv = V41Call(client, "runtime_stop", Args("project_name", V41CloneProject), "runtime_stop");
+                        _output.WriteLine("V41 runtime_stop verdict: ok=" + V31IsOk(stopEnv)
+                            + (V31IsOk(stopEnv) ? string.Empty : " verbatim=" + V31ErrText(stopEnv)) + ".");
+                    }
+                    catch (Exception ex)
+                    {
+                        _output.WriteLine("V41 runtime_stop threw (teardown backstop follows): " + ex.GetType().Name + ": " + ex.Message);
+                    }
+
+                    _fixture.TeardownRuntimeProcesses(runtimeBefore);
+                    List<int> runtimeAfter = _fixture.SnapshotRuntimePids();
+                    _output.WriteLine(
+                        "V41 runtime pids after teardown: [" + string.Join(", ", runtimeAfter.Select(p => p.ToString()).ToArray()) + "].");
+                    Assert.True(new HashSet<int>(runtimeAfter).SetEquals(runtimeBefore),
+                        "Runtime teardown must leave exactly the before-set (zero test-owned Citect processes).");
+                }
+            }
+
+            string masterHashAfter = FileSha256(realMasterPath);
+            string iniHashAfter = FileSha256(realIniPath);
+            _output.WriteLine("V41 real MASTER.DBF sha256(after)=" + masterHashAfter + " (unchanged=" + (masterHashAfter == masterHashBefore) + ").");
+            _output.WriteLine("V41 real citect.ini sha256(after)=" + iniHashAfter + " (unchanged=" + (iniHashAfter == iniHashBefore) + ").");
+            Assert.Equal(masterHashBefore, masterHashAfter);
+            Assert.Equal(iniHashBefore, iniHashAfter);
+
+            List<string> citectAfter = V32SnapshotCitectPids();
+            _output.WriteLine("V41 Citect processes after: [" + string.Join(", ", citectAfter.ToArray()) + "] (before: [" + string.Join(", ", citectBefore.ToArray()) + "]).");
+            Assert.True(new HashSet<string>(citectAfter, StringComparer.OrdinalIgnoreCase).SetEquals(citectBefore),
+                "Citect process after-set must equal the before-set.");
+            Assert.Empty(citectAfter);
+
+            if (pumpSimNameBefore != null)
+            {
+                using (Process pumpSim = Process.GetProcessById(pumpSimPid))
+                {
+                    Assert.Equal(pumpSimNameBefore, pumpSim.ProcessName);
+                    Assert.Equal(pumpSimStartBefore, pumpSim.StartTime);
+                }
+
+                _output.WriteLine("V41 pump simulator pid 9904 untouched (same process name + start time).");
+            }
+
+            _output.WriteLine("V41 gate complete: 66 tools, redundant topology + networked Primary/Standby/client dry-runs, 8 multi-protocol presets on one shared TCPIP board, .L5X + TIA CSV imports (S7NT DB10,2 / S7TCP DB10,REAL4), protocol audit warning lane, .ctz clone from zero .RDB, select_builder_project honest branches, pack+force-full compile rdb_count>0, keyless runtime_start(accept_demo_mode) + CtAPI MemLive readback with zero watchdogs — all proved.");
+        }
+
+        /// <summary>Normalize the TEMP ini copy so networked dry-run
+        /// diffs are deterministic regardless of the real ini's current
+        /// [LAN]/[Client] values (temp copy only; real ini untouched).</summary>
+        private void V41NormalizeTempIni(string iniPath)
+        {
+            Encoding ansi = Encoding.GetEncoding(1252);
+            string[] lines = File.ReadAllLines(iniPath, ansi);
+            var rebuilt = new List<string>();
+            string section = null;
+            bool lanSeen = false;
+            bool clientSeen = false;
+            foreach (string rawLine in lines)
+            {
+                string trimmed = rawLine.Trim();
+                if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                {
+                    section = trimmed.Substring(1, trimmed.Length - 2).Trim();
+                    if (string.Equals(section, "LAN", StringComparison.OrdinalIgnoreCase)) lanSeen = true;
+                    if (string.Equals(section, "Client", StringComparison.OrdinalIgnoreCase)) clientSeen = true;
+                    rebuilt.Add(rawLine);
+                    continue;
+                }
+
+                int equals = rawLine.IndexOf('=');
+                string key = equals > 0 ? rawLine.Substring(0, equals).Trim() : null;
+                if (string.Equals(section, "LAN", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(key, "TCPIP", StringComparison.OrdinalIgnoreCase))
+                {
+                    rebuilt.Add("TCPIP=0");
+                    continue;
+                }
+
+                if (string.Equals(section, "Client", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(key, "ComputerRole", StringComparison.OrdinalIgnoreCase))
+                {
+                    rebuilt.Add("ComputerRole=0");
+                    continue;
+                }
+
+                if (string.Equals(section, "Client", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(key, "Clusters", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                rebuilt.Add(rawLine);
+            }
+
+            if (!lanSeen)
+            {
+                rebuilt.Add("[LAN]");
+                rebuilt.Add("TCPIP=0");
+            }
+
+            if (!clientSeen)
+            {
+                rebuilt.Add("[Client]");
+                rebuilt.Add("ComputerRole=0");
+            }
+
+            File.WriteAllLines(iniPath, rebuilt.ToArray(), ansi);
+            _output.WriteLine("V41 temp ini normalized for dry-run determinism: [LAN]TCPIP=0, [Client]ComputerRole=0, Clusters removed (temp copy only).");
+        }
+
+        /// <summary>Ensure `[DNPR]ScadaAddress=&lt;station&gt;` in the TEMP
+        /// ini copy (Issue #83 live evidence; matching the DnpDev unit
+        /// ADDR). Replaces an existing entry or appends the section.</summary>
+        private void V41EnsureDnprStationAddress(string iniPath, string stationAddress)
+        {
+            Encoding ansi = Encoding.GetEncoding(1252);
+            string[] lines = File.ReadAllLines(iniPath, ansi);
+            var rebuilt = new List<string>();
+            string section = null;
+            bool written = false;
+            foreach (string rawLine in lines)
+            {
+                string trimmed = rawLine.Trim();
+                if (trimmed.StartsWith("[") && trimmed.EndsWith("]"))
+                {
+                    section = trimmed.Substring(1, trimmed.Length - 2).Trim();
+                    rebuilt.Add(rawLine);
+                    continue;
+                }
+
+                int equals = rawLine.IndexOf('=');
+                string key = equals > 0 ? rawLine.Substring(0, equals).Trim() : null;
+                if (string.Equals(section, "DNPR", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(key, "ScadaAddress", StringComparison.OrdinalIgnoreCase))
+                {
+                    rebuilt.Add("ScadaAddress=" + stationAddress);
+                    written = true;
+                    continue;
+                }
+
+                rebuilt.Add(rawLine);
+            }
+
+            if (!written)
+            {
+                rebuilt.Add("[DNPR]");
+                rebuilt.Add("ScadaAddress=" + stationAddress);
+            }
+
+            File.WriteAllLines(iniPath, rebuilt.ToArray(), ansi);
+            _output.WriteLine("V41 temp ini DNPR station seeded: [DNPR]ScadaAddress=" + stationAddress + " (temp copy only).");
+        }
+
+        /// <summary>Filter the TEMP registry copy to the V3 chain plus
+        /// the gate/clone/redundant projects (temp copy only; mirrors
+        /// the V40 filtered-registry lane so Studio opens cleanly).</summary>
+        private void V41FilterTempRegistry(IEnumerable<string> keepNames)
+        {
+            var keep = new HashSet<string>(keepNames, StringComparer.OrdinalIgnoreCase);
+            string masterPath = Path.Combine(_fixture.UserRootPath, "MASTER.DBF");
+            DbfTableFile table = DbfTableFile.ReadFromFile(masterPath);
+            var kept = new List<string>();
+            var pruned = new List<string>();
+            table.Records.RemoveAll(record =>
+            {
+                if (record.IsDeleted) return false;
+                string name = Convert.ToString(record.Values["NAME"]).Trim();
+                if (keep.Contains(name))
+                {
+                    kept.Add(name);
+                    return false;
+                }
+
+                pruned.Add(name);
+                return true;
+            });
+            File.WriteAllBytes(masterPath, table.ToBytes());
+            string ndxPath = Path.ChangeExtension(masterPath, ".NDX");
+            if (File.Exists(ndxPath)) File.Delete(ndxPath);
+            _output.WriteLine(
+                "V41 temp registry filtered: kept=[" + string.Join(", ", kept.ToArray())
+                + "] prunedCount=" + pruned.Count + ".");
+        }
+
         private static bool V31NameContains(string name, params string[] tokens)
         {
             string lowered = (name ?? string.Empty).ToLowerInvariant();
@@ -11553,13 +12910,29 @@ namespace CitechMcp.Tests
             }
 
             /// <summary>
+            /// Ticket #83 (V4.1 gate): prepare the temp sibling
+            /// `Data\Config\citect.ini` (the `--user-root`-isolated
+            /// resolver path) WITHOUT launching Studio/Builder or
+            /// filtering the temp registry, so the offline
+            /// `configure_computer_setup` dry-runs and DBF lanes can
+            /// run first (Studio Lockout would block them) and the
+            /// Builder session launches later via
+            /// <see cref="RelaunchStudioFirstSession"/> on the same ini.
+            /// </summary>
+            public string PrepareTempIniOnly()
+            {
+                _tempIniPath = PrepareAltIni();
+                return _tempIniPath;
+            }
+
+            /// <summary>
             /// Relaunch the Studio-first temp-ini session after the pack
             /// split: dispose the stale bridge (it caches a dead
             /// application object), swap in a fresh production
             /// bridge/context, launch Studio with the existing temp ini,
             /// and bind-only verify ProjectSelected == Live17Proj.
             /// </summary>
-            public void RelaunchStudioFirstSession()
+            public void RelaunchStudioFirstSession(string expectedProjectName = null)
             {
                 IDisposable disposable = _bridge as IDisposable;
                 if (disposable != null)
@@ -11609,7 +12982,7 @@ namespace CitechMcp.Tests
                 string lastError = "(none)";
                 for (int attempt = 1; attempt <= 4 && !verified; attempt++)
                 {
-                    verified = PollBindOnly(30, out string chunkTimeline, out string chunkError);
+                    verified = PollBindOnly(30, expectedProjectName, out string chunkTimeline, out string chunkError);
                     timeline = (timeline + " | attempt" + attempt + ": " + chunkTimeline).Trim();
                     lastError = chunkError;
                     if (!verified)
@@ -11630,7 +13003,8 @@ namespace CitechMcp.Tests
                     "Relaunched session verify: " + verified + " timeline=" + timeline + ".");
                 Assert.True(
                     verified,
-                    "Relaunched session did not verify ProjectSelected == '" + EffectiveProjectName
+                    "Relaunched session did not verify ProjectSelected == '"
+                    + (string.IsNullOrWhiteSpace(expectedProjectName) ? EffectiveProjectName : expectedProjectName.Trim())
                     + "'. Last error: " + lastError + ". Timeline: " + timeline);
                 LastAttemptVerified = verified;
                 _output.WriteLine("Builder PID identity after relaunch: " + _builderPid + ".");
@@ -13418,7 +14792,7 @@ namespace CitechMcp.Tests
             /// `ProjectSelected == Live17Proj`. Bridge attach calls
             /// remain forbidden during the poll.
             /// </summary>
-            public bool LaunchPairedBuilderAndPoll()
+            public bool LaunchPairedBuilderAndPoll(string expectedProjectName = null)
             {
                 foreach (string name in new[] { "CitectIDE", "CtDraw32" })
                 {
@@ -13462,7 +14836,7 @@ namespace CitechMcp.Tests
                         "Paired launch: Studio-spawned CtDraw32 PID " + _builderPid + " already present; not relaunched.");
                 }
 
-                bool verified = PollBindOnly(120, out string timeline, out string lastError);
+                bool verified = PollBindOnly(120, expectedProjectName, out string timeline, out string lastError);
 
                 // Phase E Experiment 2b — at most ONE documented
                 // variant: the Extensibility-help ProjectSelect
@@ -13476,11 +14850,14 @@ namespace CitechMcp.Tests
                 string variantResult = "(not attempted)";
                 if (!verified && CurrentBuilderPids().Count > 0)
                 {
-                    variantResult = TrySelectProjectViaSta(EffectiveProjectName);
-                    _output.WriteLine("Paired variant ProjectSelect('" + EffectiveProjectName + "'): " + variantResult);
+                    string variantTarget = string.IsNullOrWhiteSpace(expectedProjectName)
+                        ? EffectiveProjectName
+                        : expectedProjectName.Trim();
+                    variantResult = TrySelectProjectViaSta(variantTarget);
+                    _output.WriteLine("Paired variant ProjectSelect('" + variantTarget + "'): " + variantResult);
                     if (!verified)
                     {
-                        bool repoll = PollBindOnly(30, out string repollTimeline, out string repollError);
+                        bool repoll = PollBindOnly(30, expectedProjectName, out string repollTimeline, out string repollError);
                         timeline = (timeline ?? string.Empty) + " | variant: " + variantResult
                             + " | repoll: " + repollTimeline;
                         lastError = repollError;
@@ -14632,6 +16009,25 @@ namespace CitechMcp.Tests
             /// </summary>
             private bool PollBindOnly(int timeoutSeconds, out string timelineSummary, out string lastErrorSummary)
             {
+                return PollBindOnly(timeoutSeconds, null, out timelineSummary, out lastErrorSummary);
+            }
+
+            /// <summary>
+            /// Ticket #83 (V4.1 gate): like the default poll, but
+            /// verifies `ProjectSelected` against an explicit expected
+            /// name. The `.ctz`-imported clone keeps the source
+            /// Project's PROJECT.CIT internal name, so its Builder
+            /// session reports the source (gate) name while the
+            /// registry/folder name is the clone — the ADR-0009/0025
+            /// internal-name tolerance the production attach also
+            /// honours. Default (null) keeps every existing lane's
+            /// exact EffectiveProjectName verification.
+            /// </summary>
+            private bool PollBindOnly(int timeoutSeconds, string expectedProjectName, out string timelineSummary, out string lastErrorSummary)
+            {
+                string expectedSelected = string.IsNullOrWhiteSpace(expectedProjectName)
+                    ? EffectiveProjectName
+                    : expectedProjectName.Trim();
                 var timeline = new List<string>();
                 object gate = new object();
                 Action<string> log = delegate (string message)
@@ -14700,10 +16096,10 @@ namespace CitechMcp.Tests
                                 lastSelected = selected;
                             }
 
-                            if (string.Equals(selected, EffectiveProjectName, StringComparison.OrdinalIgnoreCase))
+                            if (string.Equals(selected, expectedSelected, StringComparison.OrdinalIgnoreCase))
                             {
                                 verified = true;
-                                log("ProjectSelected verified == '" + EffectiveProjectName + "'.");
+                                log("ProjectSelected verified == '" + expectedSelected + "'.");
                                 break;
                             }
                         }

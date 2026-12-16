@@ -25,7 +25,11 @@ namespace CitechMcp.Core.Projects
     /// Project directory into a sibling temp ZIP and atomically moves it to
     /// the requested <c>.ctz</c> output, excluding compiled/transient
     /// artifacts (<c>.rdb</c>, <c>.ndx</c>, <c>.bak</c>, <c>.tmp</c>,
-    /// <c>.old</c>, <c>errlog.dbf</c>) unless <c>include_compiled</c> is set.
+    /// <c>.old</c>) unless <c>include_compiled</c> is set.
+    /// <c>errlog.dbf</c> is NOT excluded (Issue #83 amendment):
+    /// CtCmp32 silently aborts without it, hollowing compiles of
+    /// freshly imported clones; its stale contents are harmless
+    /// (readers mtime-guard Errlog.dbf).
     ///
     /// Import is <b>brand-new Project name ONLY</b> (strict ADR-0024 rule):
     /// it refuses System Projects, names already registered in
@@ -348,6 +352,17 @@ namespace CitechMcp.Core.Projects
                     Directory.Move(stagingDirectory, destination);
                     destinationCreated = true;
                     stagingDirectory = null;
+
+                    // Issue #83 live-gate hardening: restamp the
+                    // PROJECT.CIT internal name to the NEW Project name
+                    // (mirrors create_project's starter-clone stamp).
+                    // An archive keeps its source Project's internal
+                    // name; imported under a different name it collided
+                    // in Citect Studio ("project ... has a name that
+                    // already exists") and blocked Builder entirely.
+                    // Archives without a readable PROJECT.CIT keep the
+                    // historical import-as-is behaviour.
+                    StampImportedProjectCit(destination, projectName, archiveFullPath);
 
                     using (ProjectWriteLock registryLock = AcquireRegistryLockOnlyOrThrow())
                     {
@@ -769,6 +784,66 @@ namespace CitechMcp.Core.Projects
                 });
         }
 
+        /// <summary>
+        /// Restamp the imported Project's PROJECT.CIT internal name to
+        /// the new Project name (Issue #83). No-op when the archive
+        /// carries no PROJECT.CIT or its internal name already matches;
+        /// an unreadable/unstampable CIT fails the import validation,
+        /// and the caller's rollback removes the created destination.
+        /// </summary>
+        private static void StampImportedProjectCit(string destination, string projectName, string archiveFullPath)
+        {
+            string citPath = ProjectCitReader.FindProjectCit(destination);
+            if (citPath == null)
+            {
+                return;
+            }
+
+            try
+            {
+                byte[] original = File.ReadAllBytes(citPath);
+                string current = ProjectCitReader.ReadInternalName(original);
+                if (string.Equals(current, projectName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                byte[] stamped = ProjectCitReader.StampInternalName(original, projectName);
+                File.WriteAllBytes(citPath, stamped);
+                string verified = ProjectCitReader.TryReadInternalName(destination);
+                if (!string.Equals(verified, projectName, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ProjectCitFormatException(
+                        "PROJECT.CIT internal-name stamp could not be verified after writing (read back '"
+                        + (verified ?? "(null)") + "').");
+                }
+            }
+            catch (ProjectCitFormatException ex)
+            {
+                throw ArchiveValidation(
+                    "Imported Project PROJECT.CIT could not be restamped to '" + projectName + "': " + ex.Message,
+                    "project_cit_stamp_failed",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "archive_path", archiveFullPath },
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(ex.Message, "archive_path")) }
+                    });
+            }
+            catch (IOException ex)
+            {
+                throw ArchiveValidation(
+                    "Imported Project PROJECT.CIT could not be read/written for restamping: " + ex.Message,
+                    "project_cit_stamp_failed",
+                    new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        { "archive_path", archiveFullPath },
+                        { "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(ex.Message, "archive_path")) }
+                    });
+            }
+        }
+
         private static ToolException ArchiveValidation(string message, string reason, Dictionary<string, object> details)
         {
             Dictionary<string, object> full = new Dictionary<string, object>(details);
@@ -808,12 +883,10 @@ namespace CitechMcp.Core.Projects
 
         private static bool IsExcludedFromExport(string fullPath)
         {
+            // Issue #83 amendment: errlog.dbf deliberately stays in the
+            // archive (see class summary) — CtCmp32 requires its
+            // presence and otherwise exits hollow with no diagnostics.
             string fileName = Path.GetFileName(fullPath);
-            if (string.Equals(fileName, "errlog.dbf", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
             string extension = Path.GetExtension(fileName);
             return extension != null && ExcludedExtensions.Contains(extension);
         }

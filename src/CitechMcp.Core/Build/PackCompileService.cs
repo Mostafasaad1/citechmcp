@@ -108,7 +108,25 @@ namespace CitechMcp.Core.Build
                 // in the order system-block -> studio_lockout ->
                 // runtime_lockout -> write lock; a plain Compile itself
                 // is never lockout-blocked.
-                ThrowIfStudioRunning(projectName);
+                //
+                // Issue #83 live-gate hardening: the lockout probe here
+                // is companion-aware AND verified-Builder-aware.
+                // Compile dispatches through the resident Graphics
+                // Builder: in the standalone shape its CitectIDE
+                // Project Editor companion is a CtDraw32 child (not an
+                // independent Studio, ticket #61 probe), and in the
+                // Studio-first shape the IDE is the Builder's parent
+                // host — the very session whose Builder COM dispatch
+                // compiles (live-proven lane). With the plain probe,
+                // pack_first/force_full could run in neither shape
+                // live. So: companion IDE passes outright, and an
+                // IDE-parented Builder passes only when the bridge
+                // bind-only verification proves that resident Builder
+                // has THIS Project selected (checked before any pack
+                // or .RDB deletion). Any other Studio still blocks;
+                // pack_project keeps the plain probe (its DBF rewrites
+                // must never race a resident Builder session).
+                ThrowIfStudioRunningForCompile(projectName);
                 ThrowIfRuntimeRunning(projectName);
             }
 
@@ -639,6 +657,57 @@ namespace CitechMcp.Core.Build
                         { "reason", "studio_running" }
                     });
             }
+        }
+
+        /// <summary>
+        /// Studio Lockout for the compile lane only (Issue #83):
+        /// passes when no independent Studio runs (companion-aware
+        /// probe), and also when the resident Graphics Builder is
+        /// bind-only-verified to have THIS Project selected — the
+        /// Studio-first host session the compile dispatches through.
+        /// Verification never launches Builder and runs before any
+        /// pack/.RDB side effect. Mirrors
+        /// <see cref="ThrowIfStudioRunning"/>'s fail-closed
+        /// host-missing behaviour and error shape.
+        /// </summary>
+        private void ThrowIfStudioRunningForCompile(string projectName)
+        {
+            if (_context == null || _context.HostEnvironment == null)
+            {
+                throw new ToolException(
+                    ToolErrorCode.InternalError,
+                    "Pack/Compile tools require a host environment, which is not configured.");
+            }
+
+            if (!_context.HostEnvironment.IsCitectStudioRunningOutsideGraphicsBuilder())
+            {
+                return;
+            }
+
+            bool verified = false;
+            try
+            {
+                verified = _context.GraphicsBuilder != null
+                    && _context.GraphicsBuilder.VerifyActiveProject(projectName);
+            }
+            catch (Exception)
+            {
+                verified = false;
+            }
+
+            if (verified)
+            {
+                return;
+            }
+
+            throw new ToolException(
+                ToolErrorCode.StudioLockout,
+                "Citect Studio is running; Pack rewrites configuration tables and is blocked (Studio Lockout).",
+                new Dictionary<string, object>
+                {
+                    { "project_name", projectName },
+                    { "reason", "studio_running" }
+                });
         }
 
         private void ThrowIfRuntimeRunning(string projectName)

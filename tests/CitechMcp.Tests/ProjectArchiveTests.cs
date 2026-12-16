@@ -372,8 +372,10 @@ namespace CitechMcp.Tests
 
             Assert.Equal("ArchiveSource", data["project_name"]);
             Assert.Equal(output, data["archive_path"]);
-            Assert.Equal(6, data["file_count"]);
-            Assert.Equal(7, data["excluded_count"]);
+            // Issue #83: errlog.dbf now travels in the archive (7 files,
+            // 6 excluded) because CtCmp32 silently aborts without it.
+            Assert.Equal(7, data["file_count"]);
+            Assert.Equal(6, data["excluded_count"]);
             Assert.False((bool)data["include_compiled"]);
             Assert.Equal(new FileInfo(output).Length, data["size_bytes"]);
             Assert.Equal(Sha256Hex(output), data["sha256"]);
@@ -390,7 +392,7 @@ namespace CitechMcp.Tests
             Assert.DoesNotContain(entries, e => e.EndsWith(".bak", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(entries, e => e.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(entries, e => e.EndsWith(".old", StringComparison.OrdinalIgnoreCase));
-            Assert.DoesNotContain(entries, e => string.Equals(e, "errlog.dbf", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(entries, e => string.Equals(e, "errlog.dbf", StringComparison.OrdinalIgnoreCase));
 
             // No temp residue beside the archive.
             Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(output), "*.citechmcp-tmp-*"));
@@ -526,7 +528,7 @@ namespace CitechMcp.Tests
 
             Assert.Equal("ClonedProj", data["project_name"]);
             Assert.Equal(ProjectDir("ClonedProj"), data["project_directory"]);
-            Assert.Equal(6, data["file_count"]);
+            Assert.Equal(7, data["file_count"]); // includes errlog.dbf (Issue #83)
             Assert.Equal(0, data["stale_indexes_removed"]);
             Assert.Equal(
                 new List<string> { "Tab_Style_Include", "GhostLib" },
@@ -563,6 +565,37 @@ namespace CitechMcp.Tests
         private static string result_Warnings(Dictionary<string, object> data)
         {
             return string.Join("\n", ObjectList(data, "warnings").Select(i => Convert.ToString(i)));
+        }
+
+        // Issue #83 live-gate hardening: an imported clone kept the
+        // source Project's PROJECT.CIT internal name, so Citect Studio
+        // refused it as a duplicate project name and Builder never
+        // opened. Import must restamp PROJECT.CIT to the new name.
+        [Fact]
+        public void Import_RestampsProjectCitInternalNameToNewProject()
+        {
+            string archive = BuildProjectArchive("citclone.ctz",
+                new[] { "Tab_Style_Include" },
+                Tuple.Create("PROJECT.CIT", TestCfbBuilder.BuildProjectCit("ArchiveSource")),
+                Tuple.Create("keep.txt", Encoding.ASCII.GetBytes("keep")));
+
+            Dictionary<string, object> data = DataOf(Call("import_project_archive", Args(
+                "archive_path", archive,
+                "project_name", "CitCloneProj")));
+
+            Assert.Equal("CitCloneProj", data["project_name"]);
+            Assert.Equal(
+                "CitCloneProj",
+                ProjectCitReader.TryReadInternalName(ProjectDir("CitCloneProj")));
+
+            // A second import of the same archive under yet another name
+            // restamps independently (no duplicate internal names left).
+            DataOf(Call("import_project_archive", Args(
+                "archive_path", archive,
+                "project_name", "CitCloneTwo")));
+            Assert.Equal(
+                "CitCloneTwo",
+                ProjectCitReader.TryReadInternalName(ProjectDir("CitCloneTwo")));
         }
 
         [Fact]

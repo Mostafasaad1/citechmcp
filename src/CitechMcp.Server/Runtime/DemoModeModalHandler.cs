@@ -26,8 +26,19 @@ namespace CitechMcp.Server.Runtime
     internal sealed class Win32DemoModeModalHandler : IDemoModeModalHandler
     {
         private const uint BmClick = 0x00F5;
-        private static readonly TimeSpan CloseVerifyTimeout = TimeSpan.FromSeconds(2);
+        private const uint SmtoAbortIfHung = 0x0002;
+        // Issue #83 live-gate hardening: a BM_CLICK posted during
+        // Client startup can take well over 2s to be pumped (the
+        // modal thread is still initializing components). The old
+        // 2s verify declared failure immediately and killed an
+        // otherwise-healthy start. Verify longer, and treat a slow
+        // close as accepted-but-pending: the adapter poll re-calls
+        // this handler (sticky accepted) until its own deadline,
+        // which remains the honest fail arbiter.
+        private static readonly TimeSpan CloseVerifyTimeout = TimeSpan.FromSeconds(10);
         private const int CloseVerifyPollMs = 100;
+
+        private bool _demoModeClickPosted;
 
         private sealed class DialogCapture
         {
@@ -45,6 +56,11 @@ namespace CitechMcp.Server.Runtime
             }
 
             var owned = new HashSet<int>(ownedPids);
+            if (_demoModeClickPosted)
+            {
+                result.DemoModeAccepted = true;
+            }
+
             // Bounded passes: click a verified Demo modal, then
             // re-enumerate so any remaining owned dialog (a second
             // component's Demo prompt, or the negative-control
@@ -74,15 +90,36 @@ namespace CitechMcp.Server.Runtime
                     return result;
                 }
 
-                NativeMethods.PostMessage(demo.DemoOkButtonHwnd, BmClick, IntPtr.Zero, IntPtr.Zero);
-                if (!WaitForWindowGone(demo.Hwnd))
+                // Issue #83 live evidence: PostMessage BM_CLICK alone
+                // was not acted on by the Client component's Demo
+                // dialog during this project's startup (modal still
+                // present after repeated clicks across the whole
+                // 30s start poll), while the same click worked in the
+                // ADR-0025 Probe-4/V40 lanes once the dialog was fully
+                // established. Send synchronously (bounded) so the
+                // click executes inside the dialog's modal loop when
+                // it pumps; on timeout fall back to the queued post.
+                IntPtr sendResult;
+                IntPtr sendReturn = NativeMethods.SendMessageTimeout(
+                    demo.DemoOkButtonHwnd, BmClick, IntPtr.Zero, IntPtr.Zero,
+                    SmtoAbortIfHung, 5000, out sendResult);
+                int sendError = Marshal.GetLastWin32Error();
+                bool sent = sendError != 1460 && sendError != 1400;
+                if (sendReturn == IntPtr.Zero && !sent)
                 {
-                    result.FailureReason = "Demo Mode modal on owned pid " + demo.Snapshot.OwnerPid
-                        + " did not close after clicking its OK button (control ID 1).";
-                    return result;
+                    NativeMethods.PostMessage(demo.DemoOkButtonHwnd, BmClick, IntPtr.Zero, IntPtr.Zero);
                 }
 
+                _demoModeClickPosted = true;
                 result.DemoModeAccepted = true;
+                if (!WaitForWindowGone(demo.Hwnd))
+                {
+                    // Slow close (Issue #83): the click is posted and
+                    // accept is sticky; return without FailureReason so
+                    // the adapter keeps polling (re-clicking on later
+                    // passes if the modal persists) until its deadline.
+                    return result;
+                }
             }
 
             return result;
@@ -194,6 +231,10 @@ namespace CitechMcp.Server.Runtime
 
             [DllImport("user32.dll", CharSet = CharSet.Unicode)]
             public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+            [DllImport("user32.dll", SetLastError = true)]
+            public static extern IntPtr SendMessageTimeout(
+                IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeoutMs, out IntPtr result);
 
             [DllImport("user32.dll", CharSet = CharSet.Unicode)]
             private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);

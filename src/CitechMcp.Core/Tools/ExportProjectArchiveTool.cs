@@ -19,7 +19,7 @@ namespace CitechMcp.Core.Tools
         {
             return new ToolDefinition(
                 ToolName,
-                "Export a registered Project into a portable .ctz ZIP archive (read-only on the source Project). Arguments: project_name, output_path (must end with .ctz and must not point inside the source Project directory; parent directory is created if needed), optional include_compiled (default false: excludes .rdb/.ndx/.bak/.tmp/.old and errlog.dbf), optional overwrite (default false: an existing archive fails with duplicate). Written via sibling temp file + atomic move. Returns archive_path, file_count, excluded_count, size_bytes, sha256, include_compiled, and the INCLUDE.DBF includes summary. Unknown Projects fail with not_found.",
+                "Export a registered Project into a portable .ctz ZIP archive (read-only on the source Project). Arguments: project_name, output_path (must end with .ctz and must not point inside the source Project directory; parent directory is created if needed), optional include_compiled (default false: excludes .rdb/.ndx/.bak/.tmp/.old; errlog.dbf always travels because CtCmp32 silently aborts without it, Issue #83), optional overwrite (default false: an existing archive fails with duplicate). Written via sibling temp file + atomic move. Returns archive_path, file_count, excluded_count, size_bytes, sha256, include_compiled, and the INCLUDE.DBF includes summary. Unknown Projects fail with not_found.",
                 new Dictionary<string, object>
                 {
                     { "type", "object" },
