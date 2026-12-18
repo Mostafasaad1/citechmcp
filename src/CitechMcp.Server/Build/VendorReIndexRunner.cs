@@ -167,19 +167,9 @@ namespace CitechMcp.Server.Build
 
         private string ResolveIniPath()
         {
-            try
-            {
-                string fromRegistry = new WindowsCitectRegistryReader().GetCitectScadaInfo().DefaultIniPath;
-                if (!string.IsNullOrWhiteSpace(fromRegistry) && File.Exists(fromRegistry))
-                {
-                    return fromRegistry;
-                }
-            }
-            catch
-            {
-                // Fall through to the sibling-config discovery below.
-            }
-
+            // Prefer the Config\citect.ini sibling of the active --user-root
+            // so isolated temp sessions never touch or depend on the real host
+            // registry DefaultINIPath.
             try
             {
                 string userRoot = _host.ResolveUserRoot();
@@ -194,6 +184,19 @@ namespace CitechMcp.Server.Build
                     {
                         return sibling;
                     }
+                }
+            }
+            catch
+            {
+                // Fall through to the registry DefaultINIPath lookup below.
+            }
+
+            try
+            {
+                string fromRegistry = new WindowsCitectRegistryReader().GetCitectScadaInfo().DefaultIniPath;
+                if (!string.IsNullOrWhiteSpace(fromRegistry) && File.Exists(fromRegistry))
+                {
+                    return fromRegistry;
                 }
             }
             catch

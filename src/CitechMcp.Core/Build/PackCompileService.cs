@@ -430,7 +430,7 @@ namespace CitechMcp.Core.Build
 
                 bool needsIndex = rewrittenStems.Contains(stem) || !existingNdxStems.Contains(stem);
                 string keyColumn;
-                if (!needsIndex || !ProjectIndexHelper.TryGetKeyColumn(stem, out keyColumn))
+                if (!needsIndex || !ProjectIndexHelper.TryGetKeyColumn(stem, item.Item3, out keyColumn))
                 {
                     continue;
                 }

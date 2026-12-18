@@ -258,7 +258,7 @@ namespace CitechMcp.Tests
         [InlineData("pgdynobj", "PAGE")]
         [InlineData("pgkey", "PAGE")]
         [InlineData("pglang", "NATIVE")]
-        [InlineData("pglibobj", "PAGE")]
+        [InlineData("pglibobj", "LIBPAGE")]
         [InlineData("pgnum", "PAGE")]
         [InlineData("pgsizmve", "PAGE")]
         [InlineData("pgslider", "PAGE")]
@@ -281,7 +281,7 @@ namespace CitechMcp.Tests
             string[] pageStems =
             {
                 "pgadv", "pgalmind", "pgansym", "pgbar", "pgbutton", "pgcol",
-                "pgdynobj", "pgkey", "pglibobj", "pgnum", "pgsizmve", "pgslider",
+                "pgdynobj", "pgkey", "pgnum", "pgsizmve", "pgslider",
                 "pgstr", "pgsym", "pgtext", "pgtouch", "pgtrend", "pgvertex"
             };
             foreach (string stem in pageStems)
@@ -290,6 +290,10 @@ namespace CitechMcp.Tests
                     new[] { "PAGE", "AN" }, new[] { 'C', 'C' }, new[] { 20, 8 },
                     new object[] { false, "Home", "1" });
             }
+
+            WriteDbf(Path.Combine(_projectDirectory, "pglibobj.DBF"),
+                new[] { "PAGE", "LIBPAGE" }, new[] { 'C', 'C' }, new[] { 20, 20 },
+                new object[] { false, "Home", "Sym1" });
 
             WriteDbf(Path.Combine(_projectDirectory, "pglang.DBF"),
                 new[] { "NATIVE" }, new[] { 'C' }, new[] { 20 },
@@ -310,8 +314,59 @@ namespace CitechMcp.Tests
             }
 
             Assert.Contains(rebuilder.Requests,
+                r => string.Equals(r.DbfFileName, "pglibobj.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "LIBPAGE");
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "pglibobj.NDX")));
+
+            Assert.Contains(rebuilder.Requests,
                 r => string.Equals(r.DbfFileName, "pglang.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "NATIVE");
             Assert.True(File.Exists(Path.Combine(_projectDirectory, "pglang.NDX")));
+        }
+
+        [Fact]
+        public void Pack_WithIndexRebuilder_RebuildsActiveXStarterAndLanguageIndexes()
+        {
+            WriteDbf(Path.Combine(_projectDirectory, "activex.DBF"),
+                new[] { "PAGE", "AN", "OBJ_NAME" }, new[] { 'C', 'C', 'C' }, new[] { 20, 8, 32 },
+                new object[] { false, "Overview", "1", "Trend1" });
+            WriteDbf(Path.Combine(_projectDirectory, "almmodes.DBF"),
+                new[] { "DISPNAME", "SHORTNAME" }, new[] { 'C', 'C' }, new[] { 20, 8 },
+                new object[] { false, "Mode1", "M1" });
+            WriteDbf(Path.Combine(_projectDirectory, "almprior.DBF"),
+                new[] { "PRIORITY", "DISPNAME" }, new[] { 'C', 'C' }, new[] { 8, 20 },
+                new object[] { false, "1", "High" });
+            WriteDbf(Path.Combine(_projectDirectory, "contype.DBF"),
+                new[] { "NAME", "COMMENT" }, new[] { 'C', 'C' }, new[] { 20, 20 },
+                new object[] { false, "C1", "Desc" });
+            WriteDbf(Path.Combine(_projectDirectory, "locvar.DBF"),
+                new[] { "NAME", "TYPE" }, new[] { 'C', 'C' }, new[] { 20, 8 },
+                new object[] { false, "L1", "INT" });
+            WriteDbf(Path.Combine(_projectDirectory, "modems.DBF"),
+                new[] { "SERVER", "NAME" }, new[] { 'C', 'C' }, new[] { 20, 20 },
+                new object[] { false, "IO1", "M1" });
+            WriteDbf(Path.Combine(_projectDirectory, "English.DBF"),
+                new[] { "NATIVE", "LOCAL" }, new[] { 'C', 'C' }, new[] { 32, 32 },
+                new object[] { false, "Run", "Run" });
+            WriteDbf(Path.Combine(_projectDirectory, "French(France).DBF"),
+                new[] { "NATIVE", "LOCAL" }, new[] { 'C', 'C' }, new[] { 32, 32 },
+                new object[] { false, "Run", "Marche" });
+
+            var rebuilder = new FakeProjectIndexRebuilder();
+            _context.IndexRebuilder = rebuilder;
+
+            ToolResult result = Dispatch("pack_project", Args(Project));
+
+            Assert.True(result.Ok);
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "activex.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "PAGE");
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "almmodes.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "DISPNAME");
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "almprior.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "PRIORITY");
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "contype.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "NAME");
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "locvar.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "NAME");
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "modems.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "SERVER");
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "English.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "NATIVE");
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "French(France).DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "NATIVE");
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "activex.NDX")));
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "English.NDX")));
+            Assert.True(File.Exists(Path.Combine(_projectDirectory, "French(France).NDX")));
         }
 
         /// <summary>

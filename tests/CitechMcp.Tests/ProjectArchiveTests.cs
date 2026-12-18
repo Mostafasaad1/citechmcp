@@ -971,6 +971,55 @@ namespace CitechMcp.Tests
             Assert.False(Directory.Exists(Path.Combine(importedDir, "WrappedProj")));
         }
 
+        [Fact]
+        public void Import_WithIndexRebuilder_RebuildsActiveXAndLanguageIndexesImmediately()
+        {
+            string sourceDir = ProjectDir("ArchiveSource");
+            WriteEmptyDbf(Path.Combine(sourceDir, "activex.DBF"), new[] { "PAGE", "AN" }, new[] { 20, 8 });
+            WriteEmptyDbf(Path.Combine(sourceDir, "English.DBF"), new[] { "NATIVE", "LOCAL" }, new[] { 32, 32 });
+
+            string archive = ExportSource("with-activex.ctz");
+            var rebuilder = new FakeProjectIndexRebuilder();
+            _context.IndexRebuilder = rebuilder;
+
+            Dictionary<string, object> data = DataOf(Call("import_project_archive", Args(
+                "archive_path", archive,
+                "project_name", "IndexedClone")));
+
+            string importedDir = Convert.ToString(data["project_directory"]);
+            Assert.True(Convert.ToInt32(data["indexes_rebuilt_count"]) >= 2);
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "activex.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "PAGE");
+            Assert.Contains(rebuilder.Requests, r => string.Equals(r.DbfFileName, "English.DBF", StringComparison.OrdinalIgnoreCase) && r.KeyColumn == "NATIVE");
+            Assert.True(File.Exists(Path.Combine(importedDir, "activex.NDX")));
+            Assert.True(File.Exists(Path.Combine(importedDir, "English.NDX")));
+        }
+
+        private static void WriteEmptyDbf(string path, string[] names, int[] widths)
+        {
+            int headerLength = 32 + (32 * names.Length) + 1;
+            int recordLength = 1 + widths.Sum();
+            using (var stream = new MemoryStream())
+            {
+                var header = new byte[32];
+                header[0] = 0x03;
+                Array.Copy(BitConverter.GetBytes((short)headerLength), 0, header, 8, 2);
+                Array.Copy(BitConverter.GetBytes((short)recordLength), 0, header, 10, 2);
+                stream.Write(header, 0, header.Length);
+                for (int i = 0; i < names.Length; i++)
+                {
+                    var field = new byte[32];
+                    byte[] nameBytes = Encoding.ASCII.GetBytes(names[i]);
+                    Array.Copy(nameBytes, 0, field, 0, Math.Min(10, nameBytes.Length));
+                    field[11] = (byte)'C';
+                    field[16] = (byte)widths[i];
+                    stream.Write(field, 0, field.Length);
+                }
+                stream.WriteByte(0x0D);
+                stream.WriteByte(0x1A);
+                File.WriteAllBytes(path, stream.ToArray());
+            }
+        }
+
         private static string LocateFixtureDirectory(string fixtureName)
         {
             string directory = AppDomain.CurrentDomain.BaseDirectory;

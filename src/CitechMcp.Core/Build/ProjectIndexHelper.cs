@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using CitechMcp.Core.Dbf;
 using CitechMcp.Core.Tools;
 using CitechMcp.Core.Topology;
 
@@ -84,7 +85,12 @@ namespace CitechMcp.Core.Build
             map["pgbar"] = "PAGE";
             map["pgcol"] = "PAGE";
             map["pgkey"] = "PAGE";
-            map["pglibobj"] = "PAGE";
+            // Live dBASE .NDX header inspection across all 22 installed
+            // Citect 2018 R2 projects + vendor ReIndex.exe SHA-256 check:
+            // vendor pglibobj.NDX keys on LIBPAGE (not PAGE; on empty
+            // tables both produce a 1024-byte index, hiding the mismatch
+            // from size-only checks).
+            map["pglibobj"] = "LIBPAGE";
             map["pgnum"] = "PAGE";
             map["pgsizmve"] = "PAGE";
             map["pgslider"] = "PAGE";
@@ -93,6 +99,25 @@ namespace CitechMcp.Core.Build
             map["pgtext"] = "PAGE";
             map["pgvertex"] = "PAGE";
             map["pglang"] = "NATIVE";
+            // V4.1 clean-room field test (2026-12-18): .ctz-imported projects
+            // start with zero .NDX files; Graphics Builder opens ActiveX
+            // Objects (activex.DBF + activex.NDX) during page save/compile
+            // and pops blocking "Get Fields Info / Form : ActiveX Objects /
+            // Cannot open file" modals when activex.NDX is missing. Exact
+            // vendor dBASE .NDX header byte-24 audit across all 22 installed
+            // Citect 2018 R2 projects + vendor ReIndex.exe verification locks
+            // the remaining non-pg* vendor-indexed DBF stems below.
+            map["activex"] = "PAGE";
+            map["almmodes"] = "DISPNAME";
+            map["almprior"] = "PRIORITY";
+            map["almtype"] = "NAME";
+            map["clients"] = "SERVER";
+            map["contype"] = "NAME";
+            map["locvar"] = "NAME";
+            map["modems"] = "SERVER";
+            map["oaddrnxt"] = "UNITTYPE";
+            map["scanner"] = "NAME";
+            map["trntype"] = "NAME";
             // Phase N live probe: vendor ReIndex rejects EQUIP on its
             // logical identity NAME (exit 9) and accepts CLUSTER
             // (exit 0, index created) — the vendor DbaIndexManager key
@@ -113,13 +138,146 @@ namespace CitechMcp.Core.Build
 
         public static bool TryGetKeyColumn(string stem, out string keyColumn)
         {
+            return TryGetKeyColumn(stem, null, out keyColumn);
+        }
+
+        /// <summary>
+        /// Resolves the vendor <c>ReIndex.exe</c> key column for a project DBF
+        /// table. Falls back to <c>NATIVE</c> for Citect language tables
+        /// (e.g. <c>English.DBF</c>, <c>chinese.DBF</c>, <c>French(France).DBF</c>)
+        /// whose exact two-column schema is <c>(NATIVE, LOCAL)</c>.
+        /// </summary>
+        public static bool TryGetKeyColumn(string stem, DbfTableFile table, out string keyColumn)
+        {
             keyColumn = null;
             if (string.IsNullOrWhiteSpace(stem))
             {
                 return false;
             }
 
-            return IndexKeyColumns.TryGetValue(stem, out keyColumn);
+            if (IndexKeyColumns.TryGetValue(stem, out keyColumn))
+            {
+                return true;
+            }
+
+            if (IsLanguageTable(table))
+            {
+                keyColumn = "NATIVE";
+                return true;
+            }
+
+            return false;
+        }
+
+        internal static bool IsLanguageTable(DbfTableFile table)
+        {
+            if (table == null || table.Fields == null || table.Fields.Count != 2)
+            {
+                return false;
+            }
+
+            return table.FindField("NATIVE") != null && table.FindField("LOCAL") != null;
+        }
+
+        /// <summary>
+        /// Rebuilds every missing vendor-indexed <c>.NDX</c> file in
+        /// <paramref name="projectDirectory"/> (used after <c>import_project_archive</c>
+        /// so imported <c>.ctz</c> projects are immediately safe to open in
+        /// Citect Studio / Graphics Builder without missing-index modals).
+        /// Best-effort: failures append warnings and never throw.
+        /// </summary>
+        public static List<string> RebuildMissingIndexesForDirectory(
+            ToolContext context,
+            string projectName,
+            string projectDirectory,
+            List<string> warnings)
+        {
+            var rebuilt = new List<string>();
+            IProjectIndexRebuilder rebuilder = context != null ? context.IndexRebuilder : null;
+            if (rebuilder == null || string.IsNullOrWhiteSpace(projectDirectory) || !Directory.Exists(projectDirectory))
+            {
+                return rebuilt;
+            }
+
+            var existingNdxStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string ndxFile in Directory.GetFiles(projectDirectory))
+            {
+                if (string.Equals(Path.GetExtension(ndxFile), ".ndx", StringComparison.OrdinalIgnoreCase))
+                {
+                    existingNdxStems.Add(Path.GetFileNameWithoutExtension(ndxFile));
+                }
+            }
+
+            var requests = new List<IndexRebuildRequest>();
+            var seenStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string dbfFile in Directory.GetFiles(projectDirectory)
+                .Where(file => string.Equals(Path.GetExtension(file), ".dbf", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(file => Path.GetFileName(file), StringComparer.OrdinalIgnoreCase)
+                .ThenBy(file => Path.GetFileName(file), StringComparer.Ordinal))
+            {
+                string fileName = Path.GetFileName(dbfFile);
+                string stem = Path.GetFileNameWithoutExtension(fileName);
+                if (!seenStems.Add(stem) || existingNdxStems.Contains(stem))
+                {
+                    continue;
+                }
+
+                string keyColumn;
+                if (!TryGetKeyColumn(stem, out keyColumn))
+                {
+                    DbfTableFile parsed = null;
+                    try
+                    {
+                        parsed = DbfTableFile.ReadFromFile(dbfFile);
+                    }
+                    catch
+                    {
+                        parsed = null;
+                    }
+
+                    if (!TryGetKeyColumn(stem, parsed, out keyColumn))
+                    {
+                        continue;
+                    }
+                }
+
+                requests.Add(new IndexRebuildRequest(fileName, keyColumn));
+            }
+
+            if (requests.Count == 0)
+            {
+                return rebuilt;
+            }
+
+            IndexRebuildResult result;
+            try
+            {
+                result = rebuilder.RebuildIndexes(projectDirectory, requests);
+            }
+            catch (Exception ex)
+            {
+                if (warnings != null)
+                {
+                    warnings.Add("Index rebuild failed for Project '" + projectName + "': " + ex.Message + ".");
+                }
+                return rebuilt;
+            }
+
+            if (result == null)
+            {
+                return rebuilt;
+            }
+
+            rebuilt.AddRange(result.RebuiltIndexes);
+            if (warnings != null)
+            {
+                foreach (IndexRebuildFailure failure in result.Failures)
+                {
+                    warnings.Add("Index rebuild failed for '" + failure.DbfFileName + "': " + failure.Reason + ".");
+                }
+            }
+
+            return rebuilt;
         }
 
         /// <summary>

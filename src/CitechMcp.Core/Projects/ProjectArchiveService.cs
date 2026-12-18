@@ -439,6 +439,13 @@ namespace CitechMcp.Core.Projects
                 warnings.Add("missing_include: Include '" + missing + "' from the imported Project is not registered locally; the import succeeded but the Include chain will be broken until it is present.");
             }
 
+            // Rebuild vendor .NDX indexes immediately after extracting a .ctz
+            // archive (which intentionally omits .NDX files) so Graphics Builder
+            // and Studio can open the imported Project cleanly without "Get
+            // Fields Info / Cannot open file" modals (e.g. activex.NDX).
+            List<string> rebuiltIndexes = ProjectIndexHelper.RebuildMissingIndexesForDirectory(
+                _context, projectName, destination, warnings);
+
             string backupId = BackupIdFromPath(backupPath);
 
             Dictionary<string, object> data = new Dictionary<string, object>
@@ -447,6 +454,8 @@ namespace CitechMcp.Core.Projects
                 { "project_directory", destination },
                 { "file_count", fileCount },
                 { "stale_indexes_removed", staleIndexesRemoved },
+                { "indexes_rebuilt", rebuiltIndexes.Cast<object>().ToList() },
+                { "indexes_rebuilt_count", rebuiltIndexes.Count },
                 { "includes", includes.Cast<object>().ToList() },
                 { "missing_includes", missingIncludes.Cast<object>().ToList() },
                 { "backup_id", backupId },
