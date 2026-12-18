@@ -12,3 +12,10 @@ examples/*/preview.bmp
 examples/*/*.log
 examples/*/logs/
 **/__pycache__/
+
+# Heavy showcase recordings (keep compact <10 MB README demo and docs/media assets)
+showcase/*-full.mp4
+showcase/*-4x.mp4
+showcase/*.ts
+showcase/*.mkv
+
