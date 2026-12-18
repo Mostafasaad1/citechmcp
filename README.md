@@ -10,14 +10,9 @@
 
 CitechMCP gives AI coding agents safe, deterministic, programmatic control over the complete Citect SCADA lifecycle — from cloning a starter project, provisioning standalone or redundant multi-cluster topologies, ingesting Rockwell `.L5X` or Siemens TIA Portal tag lists, authoring ISA-101 HMI graphics via Citect Graphics Builder COM automation, running pre-compile static audits, packing/compiling cleanly, configuring Computer Setup, launching Runtime, and executing live closed-loop FAT suites over CtAPI.
 
-<p align="center">
-  <img src="docs/media/desalination-live-motion.gif" alt="DesalinationPlantV41 live Citect Runtime HMI built autonomously by an AI agent via CitechMCP" width="900" />
-</p>
+https://github.com/user-attachments/assets/d72e3f89-549b-48de-9b46-06eca506b6a1
 
-<p align="center">
-  <em>Autonomous end-to-end build &amp; live commissioning of <strong>DesalinationPlantV41</strong> (Multi-Stage RO Desalination SCADA): Modbus TCP PLC, 19 tags, 4 alarms, 3 live trend pens, Cicode interlocks, ISA-101 dark HMI with animated tank fill levels, clean compile (0 errors, 186 RDBs), and 5/5 automated FAT.</em><br/>
-  <strong>Watch the full timelapse demo:</strong> <a href="showcase/citechmcp-v41-desalination-neon-readme-under10mb.mp4"><code>showcase/citechmcp-v41-desalination-neon-readme-under10mb.mp4</code></a> (720p, 1m 35s, 8.5 MB)
-</p>
+*Autonomous end-to-end build & live commissioning of **DesalinationPlantV41** (Multi-Stage RO Desalination SCADA): Modbus TCP PLC, 19 tags, 4 alarms, 3 live trend pens, Cicode interlocks, ISA-101 dark HMI with animated tank fill levels, clean compile (0 errors, 186 RDBs), and 5/5 automated FAT.*
 
 ---
 
@@ -33,7 +28,9 @@ CitechMCP drives `CtDraw32.exe` (`GraphicsBuilder.Application`) via a dedicated 
 
 ### 2. Live Runtime Motion & Opposite-Phase Tank Fill Proof
 
-Two live Runtime frames captured 7 seconds apart against the running Modbus TCP simulator (`127.0.0.1:1529`) showing `Feed Tank T-101` filling (`34.0% → 78.9%`), `Product Tank T-201` drawing down (`84.4% → 27.7%`), live KPI readouts ticking, and 3-pen process trends updating continuously:
+Live Runtime capture against the running Modbus TCP simulator (`127.0.0.1:1529`) showing `Feed Tank T-101` filling (`34.0% → 78.9%`), `Product Tank T-201` drawing down (`84.4% → 27.7%`), live KPI readouts ticking, and 3-pen process trends updating continuously:
+
+![DesalinationPlantV41 live Citect Runtime HMI motion](docs/media/desalination-live-motion.gif)
 
 | Live Runtime — `T = 0s` (`T-101: 34.0%`, `T-201: 84.4%`) | Live Runtime — `T + 7s` (`T-101: 78.9%`, `T-201: 27.7%`) |
 | :---: | :---: |
