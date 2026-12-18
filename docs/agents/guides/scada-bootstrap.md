@@ -196,7 +196,8 @@ blank page instead:
   pages, and missing/circular Includes. `find_tag_references` traces
   one tag across the DBF tables and `.ci` Cicode Files (comments and
   string literals never false-trigger); Graphics Page scanning is
-  opt-in (`include_graphics_pages: true`).
+  opt-in (`include_graphics_pages: true`, or pass `graphics_pages: ["Overview"]`
+  to scope scanning to your authored pages and skip unmodified starter templates).
 - **`export_project_archive` / `import_project_archive` (portable
   `.ctz`):** export a registered Project to a clean `.ctz` ZIP
   (compiled/transient artifacts excluded by default;

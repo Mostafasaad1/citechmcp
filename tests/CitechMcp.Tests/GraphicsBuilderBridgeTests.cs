@@ -1598,6 +1598,25 @@ namespace CitechMcp.Tests
             finally { Directory.Delete(directory, true); }
         }
 
+        [Fact]
+        public void AttachOrLaunchRetriesTransientRpc0x800706BaAndSucceedsOnColdStart()
+        {
+            _host.GraphicsBuilderRunning = false;
+            _invoker.BindThrows = true;
+            _invoker.OnSequence("ProjectSelected",
+                FakeComInvoker.Throws(unchecked((int)0x800706BA), "RPC server unavailable"),
+                FakeComInvoker.Returns("qq"));
+
+            using (GraphicsBuilderBridge bridge = CreateBridge())
+            {
+                bridge.AttachOrLaunch("qq");
+
+                Assert.True(bridge.SessionVerified);
+                Assert.Equal(2, _invoker.CallCount("LaunchApplication"));
+                Assert.Equal(2, _invoker.CallCount("ProjectSelected"));
+            }
+        }
+
         private static string CreateTempProjectDir(params string[] libraryFiles)
         {
             string directory = Path.Combine(Path.GetTempPath(), "citechmcp-bridge-tests-" + Guid.NewGuid().ToString("N"));

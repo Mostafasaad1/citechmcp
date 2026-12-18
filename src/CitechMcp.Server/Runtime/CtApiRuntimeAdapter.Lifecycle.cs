@@ -37,6 +37,7 @@ namespace CitechMcp.Server.Runtime
         private readonly ICitectHostEnvironment _hostEnvironment;
         private readonly IRuntimeProcessRunner _processRunner;
         private readonly IDemoModeModalHandler _demoModeModalHandler;
+        private readonly Func<IReadOnlyList<RuntimeServerProcess>> _helperProcessProbe;
         private volatile bool _demoModeAcceptedThisStart;
         private readonly ICitectIniStore _iniStore;
         private readonly Func<string> _backupsRootProvider;
@@ -55,6 +56,7 @@ namespace CitechMcp.Server.Runtime
         // PID for a foreign process, and runtime_stop must prove
         // identity before closing/killing anything.
         private List<OwnedProcessIdentity> _ownedIdentities = new List<OwnedProcessIdentity>();
+        private List<OwnedProcessIdentity> _ownedHelperIdentities = new List<OwnedProcessIdentity>();
 
         /// <summary>Owned session Project, or null when this adapter session owns no Runtime (test/diagnostic peek).</summary>
         internal string SessionProjectName
@@ -303,6 +305,7 @@ namespace CitechMcp.Server.Runtime
             result.Backups = backups;
 
             var baselinePids = new HashSet<int>(PidsOf(ProbeProcessesSafe()));
+            var baselineHelperPids = new HashSet<int>(PidsOf(ProbeHelperProcessesSafe()));
             int launchedPid = 0;
             try
             {
@@ -341,7 +344,7 @@ namespace CitechMcp.Server.Runtime
                 result.Pids = sessionPids;
                 if (sessionPids.Count > 0)
                 {
-                    RecordOwnedSession(request.ProjectName, sessionPids);
+                    RecordOwnedSession(request.ProjectName, sessionPids, NewHelperPidsFrom(baselineHelperPids));
                 }
 
                 return result;
@@ -352,6 +355,7 @@ namespace CitechMcp.Server.Runtime
             result.DemoModeAccepted = poll.DemoModeAccepted;
             result.UnexpectedDemoModeModal = poll.UnexpectedModal;
             List<int> session = SessionPidsFrom(result.ObservedProcesses, baselinePids, launchedPid);
+            List<int> ownedHelpers = NewHelperPidsFrom(baselineHelperPids);
 
             if (poll.Connected)
             {
@@ -360,7 +364,7 @@ namespace CitechMcp.Server.Runtime
                 result.LastError = null;
                 if (session.Count > 0)
                 {
-                    RecordOwnedSession(request.ProjectName, session);
+                    RecordOwnedSession(request.ProjectName, session, ownedHelpers);
                 }
 
                 return result;
@@ -372,7 +376,7 @@ namespace CitechMcp.Server.Runtime
             {
                 // Lingering launched/session processes stay owned so
                 // runtime_stop can terminate exactly them.
-                RecordOwnedSession(request.ProjectName, session);
+                RecordOwnedSession(request.ProjectName, session, ownedHelpers);
             }
 
             return result;
@@ -384,28 +388,27 @@ namespace CitechMcp.Server.Runtime
             IReadOnlyList<RuntimeServerProcess> lastServers = new List<RuntimeServerProcess>();
             string lastError = null;
             int exitedPolls = 0;
-            bool demoModeAccepted = false;
 
-            while (DateTime.UtcNow <= deadline)
+            var modalGate = new object();
+            bool demoModeAccepted = false;
+            DemoModeModalSnapshot unexpectedModal = null;
+            string modalFailureReason = null;
+
+            Action<IReadOnlyList<RuntimeServerProcess>> inspectDemoModeOnce = delegate(IReadOnlyList<RuntimeServerProcess> currentServers)
             {
-                IReadOnlyList<RuntimeServerProcess> servers = ProbeProcessesSafe();
-                lastServers = servers;
-                bool hasSession = false;
-                foreach (RuntimeServerProcess server in servers)
+                if (!acceptDemoMode || _demoModeModalHandler == null)
                 {
-                    if (!baselinePids.Contains(server.ProcessId))
-                    {
-                        hasSession = true;
-                        break;
-                    }
+                    return;
                 }
 
-                // Issue #82 (Probe 4): only on explicit
-                // accept_demo_mode:true, and only over owned PIDs.
-                // Default false never consults the handler at all.
-                if (acceptDemoMode && _demoModeModalHandler != null)
+                lock (modalGate)
                 {
-                    List<int> ownedPids = OwnedModalPids(servers, baselinePids, launchedPid);
+                    if (unexpectedModal != null || !string.IsNullOrEmpty(modalFailureReason))
+                    {
+                        return;
+                    }
+
+                    List<int> ownedPids = OwnedModalPids(currentServers, baselinePids, launchedPid);
                     DemoModeModalHandlingResult handling = null;
                     try
                     {
@@ -426,46 +429,107 @@ namespace CitechMcp.Server.Runtime
 
                         if (handling.UnexpectedModal != null)
                         {
-                            DemoModeModalSnapshot modal = handling.UnexpectedModal;
-                            return new StartPollOutcome
-                            {
-                                Connected = false,
-                                Servers = lastServers,
-                                DemoModeAccepted = demoModeAccepted,
-                                UnexpectedModal = modal,
-                                LastError = "Unexpected modal dialog on owned Runtime pid " + modal.OwnerPid
-                                    + " (class '" + (modal.ClassName ?? string.Empty) + "', title '"
-                                    + (modal.Title ?? string.Empty) + "': " + modal.Text
-                                    + ") was never clicked; only the exact Demo Mode modal ('Error', "
-                                    + "'No protection key found' / 'Demo Mode', OK control ID 1) may be auto-accepted."
-                            };
+                            unexpectedModal = handling.UnexpectedModal;
                         }
 
                         if (!string.IsNullOrEmpty(handling.FailureReason))
                         {
-                            return new StartPollOutcome
-                            {
-                                Connected = false,
-                                Servers = lastServers,
-                                DemoModeAccepted = demoModeAccepted,
-                                LastError = handling.FailureReason
-                            };
+                            modalFailureReason = handling.FailureReason;
                         }
                     }
+                }
+            };
+
+            while (DateTime.UtcNow <= deadline)
+            {
+                IReadOnlyList<RuntimeServerProcess> servers = ProbeProcessesSafe();
+                lastServers = servers;
+                bool hasSession = false;
+                foreach (RuntimeServerProcess server in servers)
+                {
+                    if (!baselinePids.Contains(server.ProcessId))
+                    {
+                        hasSession = true;
+                        break;
+                    }
+                }
+
+                // Issue #82 (Probe 4): only on explicit
+                // accept_demo_mode:true, and only over owned PIDs.
+                // Default false never consults the handler at all.
+                inspectDemoModeOnce(servers);
+                StartPollOutcome modalAbort = BuildModalAbortOutcome(
+                    modalGate, lastServers, ref demoModeAccepted, ref unexpectedModal, ref modalFailureReason);
+                if (modalAbort != null)
+                {
+                    return modalAbort;
                 }
 
                 if (hasSession)
                 {
                     exitedPolls = 0;
-                    RuntimeStatusSnapshot status = GetStatus();
+                    // Field-test fix: on cold startup, GetStatus() blocks in
+                    // ctOpen() for up to 15s while Citect's Client component
+                    // pops up the Demo Mode modal after 3-5s. Watch owned PIDs
+                    // concurrently during the blocking GetStatus() probe so
+                    // the modal is dismissed within ~250ms and ctOpen() can
+                    // succeed on the first cold attempt.
+                    RuntimeStatusSnapshot status;
+                    if (acceptDemoMode && _demoModeModalHandler != null)
+                    {
+                        using (var stopWatcher = new ManualResetEventSlim(false))
+                        {
+                            int watchIntervalMs = Math.Max(50, Math.Min(250, (int)_startPollInterval.TotalMilliseconds));
+                            var watcher = new Thread(delegate()
+                            {
+                                while (!stopWatcher.Wait(watchIntervalMs))
+                                {
+                                    try
+                                    {
+                                        inspectDemoModeOnce(ProbeProcessesSafe());
+                                    }
+                                    catch (Exception)
+                                    {
+                                        // Best-effort concurrent modal poll; main loop arbitrates.
+                                    }
+                                }
+                            });
+                            watcher.IsBackground = true;
+                            watcher.Name = "CitechMcp.DemoModeWatcher";
+                            watcher.Start();
+                            try
+                            {
+                                status = GetStatus();
+                            }
+                            finally
+                            {
+                                stopWatcher.Set();
+                                try { watcher.Join(1000); } catch (Exception) { }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        status = GetStatus();
+                    }
+
                     if (status != null && status.Servers != null && status.Servers.Count > 0)
                     {
                         lastServers = status.Servers;
                     }
 
+                    modalAbort = BuildModalAbortOutcome(
+                        modalGate, lastServers, ref demoModeAccepted, ref unexpectedModal, ref modalFailureReason);
+                    if (modalAbort != null)
+                    {
+                        return modalAbort;
+                    }
+
                     if (status != null && status.Connected)
                     {
-                        return new StartPollOutcome { Connected = true, Servers = lastServers, LastError = null, DemoModeAccepted = demoModeAccepted };
+                        bool acceptedSnapshot;
+                        lock (modalGate) { acceptedSnapshot = demoModeAccepted; }
+                        return new StartPollOutcome { Connected = true, Servers = lastServers, LastError = null, DemoModeAccepted = acceptedSnapshot };
                     }
 
                     lastError = status != null && !string.IsNullOrEmpty(status.LoadError)
@@ -489,7 +553,50 @@ namespace CitechMcp.Server.Runtime
                 SleepUntilDeadline(deadline, _startPollInterval);
             }
 
-            return new StartPollOutcome { Connected = false, Servers = lastServers, LastError = lastError, DemoModeAccepted = demoModeAccepted };
+            bool finalAccepted;
+            lock (modalGate) { finalAccepted = demoModeAccepted; }
+            return new StartPollOutcome { Connected = false, Servers = lastServers, LastError = lastError, DemoModeAccepted = finalAccepted };
+        }
+
+        private static StartPollOutcome BuildModalAbortOutcome(
+            object modalGate,
+            IReadOnlyList<RuntimeServerProcess> lastServers,
+            ref bool demoModeAccepted,
+            ref DemoModeModalSnapshot unexpectedModal,
+            ref string modalFailureReason)
+        {
+            lock (modalGate)
+            {
+                if (unexpectedModal != null)
+                {
+                    DemoModeModalSnapshot modal = unexpectedModal;
+                    return new StartPollOutcome
+                    {
+                        Connected = false,
+                        Servers = lastServers,
+                        DemoModeAccepted = demoModeAccepted,
+                        UnexpectedModal = modal,
+                        LastError = "Unexpected modal dialog on owned Runtime pid " + modal.OwnerPid
+                            + " (class '" + (modal.ClassName ?? string.Empty) + "', title '"
+                            + (modal.Title ?? string.Empty) + "': " + modal.Text
+                            + ") was never clicked; only the exact Demo Mode modal ('Error', "
+                            + "'No protection key found' / 'Demo Mode', OK control ID 1) may be auto-accepted."
+                    };
+                }
+
+                if (!string.IsNullOrEmpty(modalFailureReason))
+                {
+                    return new StartPollOutcome
+                    {
+                        Connected = false,
+                        Servers = lastServers,
+                        DemoModeAccepted = demoModeAccepted,
+                        LastError = modalFailureReason
+                    };
+                }
+
+                return null;
+            }
         }
 
         /// <summary>
@@ -557,11 +664,13 @@ namespace CitechMcp.Server.Runtime
         {
             string ownedProject;
             List<OwnedProcessIdentity> ownedIdentities;
+            List<OwnedProcessIdentity> ownedHelperIdentities;
             List<int> ownedPids;
             lock (_sessionGate)
             {
                 ownedProject = _ownedProjectName;
                 ownedIdentities = new List<OwnedProcessIdentity>(_ownedIdentities);
+                ownedHelperIdentities = new List<OwnedProcessIdentity>(_ownedHelperIdentities);
                 ownedPids = new List<int>();
                 foreach (OwnedProcessIdentity identity in ownedIdentities)
                 {
@@ -641,6 +750,11 @@ namespace CitechMcp.Server.Runtime
 
             if (remaining.Count == 0)
             {
+                // Clean up any SE.Scada.RuntimeManager.BackEndHost helpers
+                // spawned by this session (baseline-diffed at runtime_start,
+                // verified by OwnedProcessIdentity) so runtime_stop leaves
+                // zero orphan Runtime helper processes behind.
+                StopOwnedHelpersBestEffort(ownedHelperIdentities);
                 ClearOwnedSession();
                 result.Outcome = RuntimeStopOutcome.Stopped;
                 result.Pids = ownedPids;
@@ -651,7 +765,7 @@ namespace CitechMcp.Server.Runtime
 
             // Retain ownership of the remainder so a retry can finish it
             // (original captured identities, not re-captured bare PIDs).
-            RecordOwnedSession(ownedProject, remainingIdentities);
+            RecordOwnedSession(ownedProject, remainingIdentities, ownedHelperIdentities);
             result.Outcome = RuntimeStopOutcome.StopFailed;
             result.Pids = remaining;
             result.LastError = lastError ?? "Owned PIDs still running after graceful close and force kill: "
@@ -663,7 +777,7 @@ namespace CitechMcp.Server.Runtime
         // Session ownership
         // ------------------------------------------------------------------
 
-        private void RecordOwnedSession(string projectName, List<int> pids)
+        private void RecordOwnedSession(string projectName, List<int> pids, List<int> helperPids = null)
         {
             var identities = new List<OwnedProcessIdentity>();
             if (pids != null)
@@ -674,16 +788,31 @@ namespace CitechMcp.Server.Runtime
                 }
             }
 
-            RecordOwnedSession(projectName, identities);
+            var helperIdentities = new List<OwnedProcessIdentity>();
+            if (helperPids != null)
+            {
+                foreach (int pid in helperPids)
+                {
+                    helperIdentities.Add(CaptureIdentitySafe(pid));
+                }
+            }
+
+            RecordOwnedSession(projectName, identities, helperIdentities);
         }
 
-        private void RecordOwnedSession(string projectName, List<OwnedProcessIdentity> identities)
+        private void RecordOwnedSession(
+            string projectName,
+            List<OwnedProcessIdentity> identities,
+            List<OwnedProcessIdentity> helperIdentities = null)
         {
             lock (_sessionGate)
             {
                 _ownedProjectName = projectName;
                 _ownedIdentities = identities != null
                     ? new List<OwnedProcessIdentity>(identities)
+                    : new List<OwnedProcessIdentity>();
+                _ownedHelperIdentities = helperIdentities != null
+                    ? new List<OwnedProcessIdentity>(helperIdentities)
                     : new List<OwnedProcessIdentity>();
             }
         }
@@ -711,7 +840,68 @@ namespace CitechMcp.Server.Runtime
             {
                 _ownedProjectName = null;
                 _ownedIdentities = new List<OwnedProcessIdentity>();
+                _ownedHelperIdentities = new List<OwnedProcessIdentity>();
             }
+        }
+
+        private IReadOnlyList<RuntimeServerProcess> ProbeHelperProcessesSafe()
+        {
+            try
+            {
+                return _helperProcessProbe != null
+                    ? (_helperProcessProbe() ?? new List<RuntimeServerProcess>())
+                    : new List<RuntimeServerProcess>();
+            }
+            catch (Exception)
+            {
+                return new List<RuntimeServerProcess>();
+            }
+        }
+
+        private List<int> NewHelperPidsFrom(HashSet<int> baselineHelperPids)
+        {
+            var pids = new List<int>();
+            foreach (int pid in PidsOf(ProbeHelperProcessesSafe()))
+            {
+                if (!baselineHelperPids.Contains(pid) && !pids.Contains(pid))
+                {
+                    pids.Add(pid);
+                }
+            }
+
+            pids.Sort();
+            return pids;
+        }
+
+        private void StopOwnedHelpersBestEffort(List<OwnedProcessIdentity> helperIdentities)
+        {
+            if (helperIdentities == null || helperIdentities.Count == 0)
+            {
+                return;
+            }
+
+            // Give BackEndHost a brief moment to exit naturally after RuntimeManager stops.
+            List<OwnedProcessIdentity> remaining = WaitForProcessesToExit(
+                helperIdentities,
+                TimeSpan.FromMilliseconds(Math.Min(1500, Math.Max(0, (int)_stopGracefulTimeout.TotalMilliseconds))));
+            if (remaining.Count == 0)
+            {
+                return;
+            }
+
+            foreach (OwnedProcessIdentity identity in remaining)
+            {
+                try
+                {
+                    _processRunner.Kill(identity);
+                }
+                catch (Exception)
+                {
+                    // Best-effort helper cleanup; never turns a clean Runtime stop into a failure.
+                }
+            }
+
+            WaitForProcessesToExit(remaining, _stopForceTimeout);
         }
 
         // ------------------------------------------------------------------

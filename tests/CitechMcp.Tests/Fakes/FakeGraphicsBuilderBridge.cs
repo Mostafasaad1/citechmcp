@@ -188,6 +188,7 @@ namespace CitechMcp.Tests.Fakes
 
         public IReadOnlyList<GraphicsPageObject> EnumeratePageObjects(string projectName, string pageName)
         {
+            CallLog.Add("EnumeratePageObjects:" + projectName + "/" + pageName);
             return new List<GraphicsPageObject>(PageObjects);
         }
 

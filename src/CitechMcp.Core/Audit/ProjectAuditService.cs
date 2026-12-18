@@ -105,9 +105,10 @@ namespace CitechMcp.Core.Audit
             }
 
             bool includeChain = TopologyToolArguments.GetBool(arguments, "include_chain", false);
-            bool includeGraphics = TopologyToolArguments.GetBool(arguments, "include_graphics_pages", false);
+            bool includeGraphics;
+            List<string> graphicsPagesFilter = ParseGraphicsPagesFilter(arguments, projectName, out includeGraphics);
 
-            AuditSnapshot snapshot = BuildSnapshot(projectName, includeChain, includeGraphics);
+            AuditSnapshot snapshot = BuildSnapshot(projectName, includeChain, includeGraphics, graphicsPagesFilter);
 
             List<TargetTag> targets = new List<TargetTag>();
             HashSet<string> targetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -241,9 +242,10 @@ namespace CitechMcp.Core.Audit
         {
             string projectName = RequireProjectName(arguments);
             bool includeChain = TopologyToolArguments.GetBool(arguments, "include_chain", true);
-            bool includeGraphics = TopologyToolArguments.GetBool(arguments, "include_graphics_pages", false);
+            bool includeGraphics;
+            List<string> graphicsPagesFilter = ParseGraphicsPagesFilter(arguments, projectName, out includeGraphics);
 
-            AuditSnapshot snapshot = BuildSnapshot(projectName, includeChain, includeGraphics);
+            AuditSnapshot snapshot = BuildSnapshot(projectName, includeChain, includeGraphics, graphicsPagesFilter);
             List<AuditFinding> findings = new List<AuditFinding>();
 
             findings.AddRange(FindDuplicateIoAddresses(snapshot));
@@ -918,7 +920,11 @@ namespace CitechMcp.Core.Audit
         // Snapshot building
         // ------------------------------------------------------------------
 
-        private AuditSnapshot BuildSnapshot(string projectName, bool includeChain, bool includeGraphicsPages)
+        private AuditSnapshot BuildSnapshot(
+            string projectName,
+            bool includeChain,
+            bool includeGraphicsPages,
+            List<string> graphicsPagesFilter = null)
         {
             string userRoot = ResolveUserRootOrNull();
             RegistryLookup registry = LoadRegistry(userRoot);
@@ -958,7 +964,7 @@ namespace CitechMcp.Core.Audit
 
             if (includeGraphicsPages)
             {
-                LoadGraphicsExpressions(snapshot);
+                LoadGraphicsExpressions(snapshot, graphicsPagesFilter);
             }
 
             return snapshot;
@@ -1252,7 +1258,85 @@ namespace CitechMcp.Core.Audit
             }
         }
 
-        private void LoadGraphicsExpressions(AuditSnapshot snapshot)
+        private static List<string> ParseGraphicsPagesFilter(
+            IReadOnlyDictionary<string, object> arguments,
+            string projectName,
+            out bool includeGraphics)
+        {
+            bool explicitIncludeProvided = arguments != null
+                && arguments.ContainsKey("include_graphics_pages")
+                && arguments["include_graphics_pages"] != null;
+            includeGraphics = TopologyToolArguments.GetBool(arguments, "include_graphics_pages", false);
+
+            var pages = new List<string>();
+            if (arguments == null || !arguments.ContainsKey("graphics_pages") || arguments["graphics_pages"] == null)
+            {
+                return pages;
+            }
+
+            IList<object> rawList = arguments["graphics_pages"] as IList<object>;
+            if (rawList == null)
+            {
+                throw TopologyToolArguments.Validation(
+                    "Argument 'graphics_pages' must be an array of non-empty page name strings.",
+                    TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                    {
+                        { "project_name", projectName },
+                        {
+                            "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                "Argument 'graphics_pages' must be an array of strings.", "graphics_pages"))
+                        }
+                    }));
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < rawList.Count; i++)
+            {
+                string pageName = rawList[i] as string;
+                if (string.IsNullOrWhiteSpace(pageName))
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Each entry in 'graphics_pages' must be a non-empty page name string.",
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            {
+                                "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                    "Invalid empty or non-string entry in 'graphics_pages' at index " + i + ".", "graphics_pages[" + i + "]"))
+                            }
+                        }));
+                }
+
+                string trimmed = pageName.Trim();
+                if (seen.Add(trimmed))
+                {
+                    pages.Add(trimmed);
+                }
+            }
+
+            if (pages.Count > 0)
+            {
+                if (explicitIncludeProvided && !includeGraphics)
+                {
+                    throw TopologyToolArguments.Validation(
+                        "Argument 'graphics_pages' cannot be combined with 'include_graphics_pages: false'.",
+                        TopologyToolArguments.DetailsWithIssues(new Dictionary<string, object>
+                        {
+                            { "project_name", projectName },
+                            {
+                                "issues", TopologyToolArguments.Issues(TopologyToolArguments.Issue(
+                                    "Omit 'include_graphics_pages' or set it to true when specifying 'graphics_pages'.", "graphics_pages"))
+                            }
+                        }));
+                }
+
+                includeGraphics = true;
+            }
+
+            return pages;
+        }
+
+        private void LoadGraphicsExpressions(AuditSnapshot snapshot, List<string> graphicsPagesFilter)
         {
             IGraphicsBuilderBridge bridge = _context != null ? _context.GraphicsBuilder : null;
             if (bridge == null)
@@ -1261,6 +1345,14 @@ namespace CitechMcp.Core.Audit
                     + "but no Graphics Builder bridge is configured; Graphics Pages were not scanned.");
                 snapshot.GraphicsPagesScanned = 0;
                 return;
+            }
+
+            HashSet<string> filterSet = null;
+            HashSet<string> matchedRequested = null;
+            if (graphicsPagesFilter != null && graphicsPagesFilter.Count > 0)
+            {
+                filterSet = new HashSet<string>(graphicsPagesFilter, StringComparer.OrdinalIgnoreCase);
+                matchedRequested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             }
 
             snapshot.GraphicsPagesScanned = 0;
@@ -1273,6 +1365,16 @@ namespace CitechMcp.Core.Audit
                 if (!ReferenceEquals(page.Slot, snapshot.Own))
                 {
                     continue;
+                }
+
+                if (filterSet != null)
+                {
+                    if (!filterSet.Contains(page.Name))
+                    {
+                        continue;
+                    }
+
+                    matchedRequested.Add(page.Name);
                 }
 
                 snapshot.GraphicsPagesScanned++;
@@ -1312,6 +1414,19 @@ namespace CitechMcp.Core.Audit
                             Expression = expression.Value,
                             Location = page.Slot.Name + "/" + page.Name + " AN" + obj.AnimationNumber + " " + expression.Key
                         });
+                    }
+                }
+            }
+
+            if (graphicsPagesFilter != null && matchedRequested != null)
+            {
+                foreach (string requestedPage in graphicsPagesFilter)
+                {
+                    if (!matchedRequested.Contains(requestedPage))
+                    {
+                        snapshot.Warnings.Add("graphics_page_not_found: page '" + requestedPage
+                            + "' was requested in graphics_pages but was not found in Project '"
+                            + snapshot.Own.Name + "' PAGES.DBF.");
                     }
                 }
             }

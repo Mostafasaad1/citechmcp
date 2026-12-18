@@ -116,6 +116,7 @@ namespace CitechMcp.Server.Runtime
             RuntimeLifecycleOptions lifecycleOptions = lifecycle ?? new RuntimeLifecycleOptions();
             _processRunner = lifecycleOptions.ProcessRunner ?? new SystemRuntimeProcessRunner();
             _demoModeModalHandler = lifecycleOptions.DemoModeModalHandler ?? new Win32DemoModeModalHandler();
+            _helperProcessProbe = lifecycleOptions.HelperProcessProbe ?? DefaultHelperProcessProbe;
             // Ticket #37: the shared Core ICitectIniStore seam (production
             // FileCitectIniStore over the --user-root-isolated Core path
             // resolver) replaces the former Server-local file store.
@@ -1016,8 +1017,18 @@ namespace CitechMcp.Server.Runtime
         /// </summary>
         private static IReadOnlyList<RuntimeServerProcess> DefaultProcessProbe()
         {
+            return ProbeProcessesByNames(new[] { "Citect32", "RuntimeManager" });
+        }
+
+        private static IReadOnlyList<RuntimeServerProcess> DefaultHelperProcessProbe()
+        {
+            return ProbeProcessesByNames(new[] { OwnedProcessIdentity.BackEndHostProcessName });
+        }
+
+        private static IReadOnlyList<RuntimeServerProcess> ProbeProcessesByNames(string[] processNames)
+        {
             var servers = new List<RuntimeServerProcess>();
-            foreach (string name in new[] { "Citect32", "RuntimeManager" })
+            foreach (string name in processNames)
             {
                 Process[] processes;
                 try

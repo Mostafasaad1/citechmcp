@@ -60,6 +60,8 @@ recipes you can paste.
     tags, broken Cluster/IO Device/Alarm Category/Equipment links,
     missing startup pages, and broken Includes offline — fix findings
     before `pack_project` → `compile_project`, not after a failed compile.
+    To scan authored Graphics Pages without opening dozens of unmodified
+    starter templates, pass `graphics_pages: ["Overview"]`.
 13. **Portability:** `export_project_archive` writes a clean `.ctz`
     (compiled artifacts excluded by default); `import_project_archive`
     restores into a **brand-new Project name only** (never overwrites)

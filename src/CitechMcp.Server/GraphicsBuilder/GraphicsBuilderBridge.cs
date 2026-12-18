@@ -230,6 +230,10 @@ namespace CitechMcp.Server.GraphicsBuilder
 
         /// <summary>RPC_S_SERVER_UNAVAILABLE: Builder session lost mid-read (ADR 0015 Lane C).</summary>
         private const int RpcServerUnavailableHResult = unchecked((int)0x800706BA);
+
+        /// <summary>RPC_E_CALL_REJECTED / RPC_E_SERVERCALL_RETRYLATER: Builder COM server still initializing on cold launch.</summary>
+        private const int RpcCallRejectedHResult = unchecked((int)0x80010001);
+        private const int RpcServerCallRetryLaterHResult = unchecked((int)0x8001010A);
         private const string MemberPropertiesButtonPut = "PropertiesButtonPut";
         private const string MemberPropertiesDisplayValuePut = "PropertiesDisplayValuePut";
         private const string MemberPropertiesInputTouchPut = "PropertiesInputTouchPut";
@@ -7260,9 +7264,53 @@ namespace CitechMcp.Server.GraphicsBuilder
 
         private string ReadSelectedProjectOnSta()
         {
-            EnsureBoundOnSta();
-            object value = InvokeOnSta(MemberProjectSelected).ReturnValue;
-            return value as string;
+            // Field-test fix: on cold CtDraw32.exe launch or immediately after
+            // a prior Builder closed (stale RCW), the first ProjectSelected
+            // read can fail transiently with 0x800706BA / 0x800706BE /
+            // 0x80010001 / 0x8001010A before the COM server settles. Reset the
+            // stale RCW and re-bind/relaunch up to 3 total attempts so callers
+            // (including compile_project) do not have to retry manually.
+            const int MaxAttempts = 3;
+            for (int attempt = 1; ; attempt++)
+            {
+                EnsureBoundOnSta();
+                try
+                {
+                    object value = InvokeOnSta(MemberProjectSelected).ReturnValue;
+                    return value as string;
+                }
+                catch (ComInvocationException ex) when (attempt < MaxAttempts && IsTransientAttachRpcError(ex))
+                {
+                    LogWarning("Transient RPC error 0x" + ex.HResultCode.ToString("X8")
+                        + " reading ProjectSelected (attempt " + attempt + "/" + MaxAttempts + "); resetting COM session and retrying.");
+                    if (IsRpcSessionLoss(ex))
+                    {
+                        ResetComSessionOnSta();
+                        // Advance _staEpoch past the ResetComSessionOnSta
+                        // bump so this same in-flight RunSta recovery can
+                        // mark the freshly re-bound session verified.
+                        _staEpoch = System.Threading.Interlocked.Read(ref _unverifiedEpoch);
+                    }
+
+                    int backoffMs = _projectSelectPollIntervalMs > 1 ? _projectSelectPollIntervalMs : 0;
+                    if (backoffMs > 0)
+                    {
+                        Thread.Sleep(backoffMs);
+                    }
+                }
+            }
+        }
+
+        private static bool IsTransientAttachRpcError(ComInvocationException ex)
+        {
+            if (ex == null)
+            {
+                return false;
+            }
+
+            return IsRpcSessionLoss(ex)
+                || ex.HResultCode == RpcCallRejectedHResult
+                || ex.HResultCode == RpcServerCallRetryLaterHResult;
         }
 
         /// <summary>

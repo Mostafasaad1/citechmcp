@@ -146,6 +146,8 @@ namespace CitechMcp.Tests
             return false;
         }
 
+        public Action OnCtOpen { get; set; }
+
         public IntPtr CtOpen(out uint gle)
         {
             Record();
@@ -153,6 +155,12 @@ namespace CitechMcp.Tests
             {
                 OpenCount++;
                 CallSequence.Add("CtOpen");
+            }
+
+            Action onCtOpen = OnCtOpen;
+            if (onCtOpen != null)
+            {
+                onCtOpen();
             }
 
             if (OpenGle.HasValue)

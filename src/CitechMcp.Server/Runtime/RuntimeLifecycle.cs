@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using CitechMcp.Core.Runtime;
 using CitechMcp.Core.Seams;
@@ -37,10 +38,13 @@ namespace CitechMcp.Server.Runtime
         /// </summary>
         internal const int StartTimeToleranceSeconds = 1;
 
+        internal const string BackEndHostProcessName = "SE.Scada.RuntimeManager.BackEndHost";
+
         internal static bool IsCitectRuntimeProcessName(string processName)
         {
             return string.Equals(processName, "Citect32", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(processName, "RuntimeManager", StringComparison.OrdinalIgnoreCase);
+                || string.Equals(processName, "RuntimeManager", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(processName, BackEndHostProcessName, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -393,6 +397,9 @@ namespace CitechMcp.Server.Runtime
 
         /// <summary>Owned-PID Demo Mode modal seam (Issue #82); null ⇒ production Win32 handler. Only consulted when a start request accepts demo mode.</summary>
         public IDemoModeModalHandler DemoModeModalHandler { get; set; }
+
+        /// <summary>Optional probe for Runtime helper processes (<c>SE.Scada.RuntimeManager.BackEndHost</c>); null ⇒ production process probe. Baseline-diffed on <c>runtime_start</c> so <c>runtime_stop</c> only stops helpers spawned by this session.</summary>
+        public Func<IReadOnlyList<RuntimeServerProcess>> HelperProcessProbe { get; set; }
 
         /// <summary>Resolves <c>Bin\Citect32.exe</c>; null ⇒ adapter default (host install root).</summary>
         public Func<string> Citect32ExePathProvider { get; set; }

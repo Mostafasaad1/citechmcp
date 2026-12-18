@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using CitechMcp.Core.Runtime;
 using CitechMcp.Core.Seams;
 using CitechMcp.Server.Runtime;
 using CitechMcp.Tests.Fakes;
@@ -93,6 +94,11 @@ namespace CitechMcp.Tests
             var servers = new List<RuntimeServerProcess>();
             foreach (KeyValuePair<int, string> entry in _live.OrderBy(pair => pair.Key))
             {
+                if (string.Equals(entry.Value, OwnedProcessIdentity.BackEndHostProcessName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 servers.Add(new RuntimeServerProcess
                 {
                     ProcessName = entry.Value,
@@ -347,12 +353,16 @@ namespace CitechMcp.Tests
             FakeNativeCtApi native,
             FakeRuntimeProcessRunner runner,
             FakeCitectIniStore iniStore,
-            TimeSpan? startPollTimeout = null)
+            TimeSpan? startPollTimeout = null,
+            IDemoModeModalHandler demoModeHandler = null,
+            Func<IReadOnlyList<RuntimeServerProcess>> helperProcessProbe = null)
         {
             var options = new RuntimeLifecycleOptions
             {
                 ProcessRunner = runner,
                 IniStore = iniStore,
+                DemoModeModalHandler = demoModeHandler,
+                HelperProcessProbe = helperProcessProbe,
                 BackupsRootProvider = delegate { return _backupsRoot; },
                 Citect32ExePathProvider = delegate { return FakeExePath; },
                 StartPollTimeout = startPollTimeout ?? TimeSpan.FromMilliseconds(400),
@@ -989,6 +999,125 @@ namespace CitechMcp.Tests
             store.WriteAllBytesAtomic(target, replacement);
             Assert.True(BytesEqual(replacement, File.ReadAllBytes(target)));
             Assert.Empty(Directory.GetFiles(directory, "*.citechmcp-tmp-*"));
+        }
+
+        private sealed class ConcurrentDemoModeHandler : IDemoModeModalHandler
+        {
+            private readonly System.Threading.ManualResetEventSlim _modalAppeared;
+            private readonly System.Threading.ManualResetEventSlim _modalDismissed;
+            private int _dismissed;
+
+            public ConcurrentDemoModeHandler(
+                System.Threading.ManualResetEventSlim modalAppeared,
+                System.Threading.ManualResetEventSlim modalDismissed)
+            {
+                _modalAppeared = modalAppeared;
+                _modalDismissed = modalDismissed;
+            }
+
+            public DemoModeModalHandlingResult InspectAndHandle(IReadOnlyList<int> ownedPids)
+            {
+                if (_modalAppeared.IsSet && System.Threading.Interlocked.CompareExchange(ref _dismissed, 1, 0) == 0)
+                {
+                    _modalDismissed.Set();
+                    return new DemoModeModalHandlingResult { DemoModeAccepted = true };
+                }
+
+                return new DemoModeModalHandlingResult();
+            }
+        }
+
+        [Fact]
+        public void StartWithAcceptDemoModeDismissesModalConcurrentlyWhileCtOpenBlocks()
+        {
+            RewriteIni(_projectDirectory);
+            var runner = new FakeRuntimeProcessRunner();
+            var iniStore = new FakeCitectIniStore(_iniPath);
+            var modalAppeared = new System.Threading.ManualResetEventSlim(false);
+            var modalDismissed = new System.Threading.ManualResetEventSlim(false);
+            var handler = new ConcurrentDemoModeHandler(modalAppeared, modalDismissed);
+            var native = new FakeNativeCtApi
+            {
+                OnCtOpen = delegate
+                {
+                    // Simulate cold startup: Demo Mode modal appears AFTER ctOpen starts
+                    // blocking, and ctOpen only succeeds once the modal is clicked.
+                    modalAppeared.Set();
+                    if (!modalDismissed.Wait(2000))
+                    {
+                        throw new TimeoutException("Concurrent Demo Mode watcher did not dismiss modal during blocking ctOpen.");
+                    }
+                }
+            };
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(
+                native, runner, iniStore,
+                startPollTimeout: TimeSpan.FromSeconds(5),
+                demoModeHandler: handler))
+            {
+                var request = StartRequest(switchActiveProject: false);
+                request.AcceptDemoMode = true;
+                RuntimeStartResult started = adapter.StartRuntime(request);
+
+                Assert.Equal(RuntimeStartOutcome.Started, started.Outcome);
+                Assert.True(started.DemoModeAccepted);
+                Assert.True(modalDismissed.IsSet);
+            }
+        }
+
+        [Fact]
+        public void StopTerminatesOwnedBackEndHostHelperWhileLeavingBaselineHelperUntouched()
+        {
+            RewriteIni(_projectDirectory);
+            var runner = new FakeRuntimeProcessRunner();
+            var iniStore = new FakeCitectIniStore(_iniPath);
+            const int foreignHelperPid = 7001;
+            const int ownedHelperPid = 7002;
+            runner.AddLiveProcess(OwnedProcessIdentity.BackEndHostProcessName, foreignHelperPid);
+            bool ownedHelperSpawned = false;
+
+            Func<IReadOnlyList<RuntimeServerProcess>> helperProbe = delegate
+            {
+                var helpers = new List<RuntimeServerProcess>();
+                if (runner.IsRunning(foreignHelperPid))
+                {
+                    helpers.Add(new RuntimeServerProcess { ProcessId = foreignHelperPid, ProcessName = OwnedProcessIdentity.BackEndHostProcessName });
+                }
+
+                if (ownedHelperSpawned && runner.IsRunning(ownedHelperPid))
+                {
+                    helpers.Add(new RuntimeServerProcess { ProcessId = ownedHelperPid, ProcessName = OwnedProcessIdentity.BackEndHostProcessName });
+                }
+
+                return helpers;
+            };
+
+            var native = new FakeNativeCtApi
+            {
+                OnCtOpen = delegate
+                {
+                    if (!ownedHelperSpawned)
+                    {
+                        ownedHelperSpawned = true;
+                        runner.AddLiveProcess(OwnedProcessIdentity.BackEndHostProcessName, ownedHelperPid);
+                    }
+                }
+            };
+
+            using (CtApiRuntimeAdapter adapter = CreateAdapter(
+                native, runner, iniStore, helperProcessProbe: helperProbe))
+            {
+                RuntimeStartResult started = adapter.StartRuntime(StartRequest(switchActiveProject: false));
+                Assert.Equal(RuntimeStartOutcome.Started, started.Outcome);
+                Assert.True(runner.IsRunning(ownedHelperPid));
+                Assert.True(runner.IsRunning(foreignHelperPid));
+
+                RuntimeStopResult stopped = adapter.StopRuntime(null);
+
+                Assert.Equal(RuntimeStopOutcome.Stopped, stopped.Outcome);
+                Assert.False(runner.IsRunning(ownedHelperPid), "Session-spawned BackEndHost must be stopped.");
+                Assert.True(runner.IsRunning(foreignHelperPid), "Pre-existing baseline BackEndHost must stay untouched.");
+            }
         }
     }
 }

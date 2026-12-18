@@ -1105,6 +1105,34 @@ namespace CitechMcp.Tests
             Assert.DoesNotContain(_bridge.CallLog, call => call.IndexOf("VendorHelpPage", StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
+        [Fact]
+        public void AuditGraphicsPagesFilterScansOnlyRequestedPagesAndWarnsOnMissingPage()
+        {
+            ToolResult result = Call("audit_project", Args(
+                "project_name", MainProject,
+                "graphics_pages", new List<object> { "MainPage", "NoSuchPage" }));
+
+            Assert.True(result.Ok);
+            Dictionary<string, object> data = Assert.IsType<Dictionary<string, object>>(result.Data);
+            Assert.True((bool)data["include_graphics_pages"]);
+            Assert.Equal(1, Convert.ToInt32(data["graphics_pages_scanned"]));
+            Assert.Contains(_bridge.CallLog, call => call.IndexOf("MainPage", StringComparison.OrdinalIgnoreCase) >= 0);
+            Assert.DoesNotContain(_bridge.CallLog, call => call.IndexOf("SecondPage", StringComparison.OrdinalIgnoreCase) >= 0);
+            Assert.Contains(result.Warnings, w => w.IndexOf("graphics_page_not_found", StringComparison.Ordinal) >= 0 && w.IndexOf("NoSuchPage", StringComparison.Ordinal) >= 0);
+        }
+
+        [Fact]
+        public void AuditGraphicsPagesFilterWithIncludeGraphicsPagesFalseRejected()
+        {
+            ToolResult result = Call("audit_project", Args(
+                "project_name", MainProject,
+                "include_graphics_pages", false,
+                "graphics_pages", new List<object> { "MainPage" }));
+
+            Assert.False(result.Ok);
+            Assert.Equal(ToolErrorCode.ValidationFailed, result.Error.Code);
+        }
+
         // --------------------------------------------------------------
         // Tool registration / schema
         // --------------------------------------------------------------
@@ -1126,6 +1154,7 @@ namespace CitechMcp.Tests
             Assert.Contains("pattern", findProperties.Keys);
             Assert.Contains("include_chain", findProperties.Keys);
             Assert.Contains("include_graphics_pages", findProperties.Keys);
+            Assert.Contains("graphics_pages", findProperties.Keys);
 
             ToolDefinition audit = Assert.Single(registry.Definitions,
                 d => string.Equals(d.Name, "audit_project", StringComparison.Ordinal));
@@ -1136,6 +1165,7 @@ namespace CitechMcp.Tests
                 Assert.IsType<Dictionary<string, object>>(auditSchema["properties"]);
             Assert.Contains("include_chain", auditProperties.Keys);
             Assert.Contains("include_graphics_pages", auditProperties.Keys);
+            Assert.Contains("graphics_pages", auditProperties.Keys);
         }
     }
 }
