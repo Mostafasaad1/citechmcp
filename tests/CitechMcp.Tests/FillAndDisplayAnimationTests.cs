@@ -684,8 +684,34 @@ namespace CitechMcp.Tests
             GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
             Assert.Equal("up", applied.FillLevel.Direction);
             Assert.Equal(0, applied.FillLevel.DirectionCode);
+            Assert.Equal(0, applied.FillLevel.OffsetMin);
+            Assert.Equal(100, applied.FillLevel.OffsetMax);
             Assert.False(applied.FillLevel.BackgroundColor.IsPalette);
             Assert.Equal("#102030", applied.FillLevel.BackgroundColor.Hex);
+        }
+
+        [Fact]
+        public void FillLevelWithRangeBoundsEnablesRangeAutomaticallyAndDefaultsOffsetMaxTo100()
+        {
+            ToolResult result = MutateSetProps(new Dictionary<string, object>
+            {
+                {
+                    "fill_level", new Dictionary<string, object>
+                    {
+                        { "expression", "Plant_TankLevel" },
+                        { "range_min", 0.0 },
+                        { "range_max", 100.0 }
+                    }
+                }
+            });
+
+            Assert.True(result.Ok);
+            GraphicsPageMutation applied = Assert.Single(_bridge.AppliedMutations);
+            Assert.True(applied.FillLevel.RangeEnabled);
+            Assert.Equal(0.0, applied.FillLevel.RangeMin);
+            Assert.Equal(100.0, applied.FillLevel.RangeMax);
+            Assert.Equal(0, applied.FillLevel.OffsetMin);
+            Assert.Equal(100, applied.FillLevel.OffsetMax);
         }
 
         [Theory]

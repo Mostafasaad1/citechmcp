@@ -6431,6 +6431,14 @@ namespace CitechMcp.Server.GraphicsBuilder
                     (short)validated.OffsetMin, (short)validated.OffsetMax,
                     (short)validated.DirectionCode, backOn, backOff);
             }
+
+            // Fresh fillable shapes (SquareV3/CircleV2/Pipe/closed PolyLineV2)
+            // are unfilled by default: enable AttributeSetFill so fill_level
+            // renders visibly even when the caller did not pass filled:true.
+            if (IsAutoFillableShapeClassOnSta(objectClass))
+            {
+                PropertyPutOnSta(MemberAttributeSetFill, true);
+            }
         }
 
         private void ApplyDisplayStatesOnSta(GraphicsPageMutation mutation)

@@ -799,29 +799,54 @@ namespace CitechMcp.Core.Graphics
             }
 
             bool rangeEnabled = false;
+            bool rangeEnabledExplicit = false;
             double rangeMin = 0.0;
             double rangeMax = 0.0;
+            bool rangeBoundsProvided = false;
             object fieldValue;
-            if (TryGet(dictionary, "range_enabled", out fieldValue) && !TryParseBool(fieldValue, out rangeEnabled))
+            if (TryGet(dictionary, "range_enabled", out fieldValue))
             {
-                error = "'fill_level.range_enabled' must be a boolean.";
-                return false;
+                if (!TryParseBool(fieldValue, out rangeEnabled))
+                {
+                    error = "'fill_level.range_enabled' must be a boolean.";
+                    return false;
+                }
+
+                rangeEnabledExplicit = true;
             }
 
-            if (TryGet(dictionary, "range_min", out fieldValue) && !TryParseDouble(fieldValue, out rangeMin))
+            if (TryGet(dictionary, "range_min", out fieldValue))
             {
-                error = "'fill_level.range_min' must be a number.";
-                return false;
+                if (!TryParseDouble(fieldValue, out rangeMin))
+                {
+                    error = "'fill_level.range_min' must be a number.";
+                    return false;
+                }
+
+                rangeBoundsProvided = true;
             }
 
-            if (TryGet(dictionary, "range_max", out fieldValue) && !TryParseDouble(fieldValue, out rangeMax))
+            if (TryGet(dictionary, "range_max", out fieldValue))
             {
-                error = "'fill_level.range_max' must be a number.";
-                return false;
+                if (!TryParseDouble(fieldValue, out rangeMax))
+                {
+                    error = "'fill_level.range_max' must be a number.";
+                    return false;
+                }
+
+                rangeBoundsProvided = true;
             }
 
+            if (!rangeEnabledExplicit && rangeBoundsProvided)
+            {
+                rangeEnabled = true;
+            }
+
+            // Citect Fill Level maps the expression value across [offset_min% .. offset_max%]
+            // of the shape's fill span; default to 0..100% (matching Citect's dialog default)
+            // so omitting offset_max never silently collapses the bar to 0..0% (always empty).
             int offsetMin = 0;
-            int offsetMax = 0;
+            int offsetMax = 100;
             if (TryGet(dictionary, "offset_min", out fieldValue) && !TryParseInt(fieldValue, out offsetMin))
             {
                 error = "'fill_level.offset_min' must be an integer.";
